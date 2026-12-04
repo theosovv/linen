@@ -81,6 +81,7 @@ fn render_with_partitions(
         VmConfig {
             sample_rate: 48_000,
             block_size: maximum_block,
+            ..VmConfig::default()
         },
     )
     .expect("the manual bytecode and config should be valid");

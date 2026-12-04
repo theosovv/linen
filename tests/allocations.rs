@@ -159,3 +159,32 @@ fn spec_10_1_polyblep_render_and_reset_have_zero_steady_state_allocations() {
         "PolyBLEP render_into and reset must not allocate heap memory"
     );
 }
+
+#[test]
+fn spec_10_1_stage6_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for source in [
+        include_str!("../fixtures/valid/stage-06-filters.ln"),
+        include_str!("../fixtures/valid/stage-06-delay.ln"),
+        include_str!("../fixtures/valid/stage-06-feedback.ln"),
+    ] {
+        let program = compile(source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("the stage 6 allocation fixture must compile");
+        let mut vm = create_vm(&program).expect("stage 6 bytecode must create a VM");
+        let mut block = vec![0.0; program.config.block_size];
+        vm.render_into(&mut block).expect("warm-up must succeed");
+
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        for frames in [1, 7, 2, 128, 3, 0] {
+            vm.render_into(&mut block[..frames])
+                .expect("stage 6 steady-state rendering must succeed");
+        }
+        vm.reset();
+        let after = ALLOCATIONS.load(Ordering::Relaxed);
+        assert_eq!(after, before, "stage 6 render/reset must not allocate");
+    }
+}

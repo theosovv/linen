@@ -19,6 +19,7 @@ pub struct RenderConfig {
     pub sample_rate: u32,
     pub block_size: usize,
     pub max_output_seconds: u64,
+    pub max_delay_buffer_bytes: usize,
 }
 
 impl RenderConfig {
@@ -39,6 +40,7 @@ impl Default for RenderConfig {
             sample_rate: 48_000,
             block_size: 128,
             max_output_seconds: 600,
+            max_delay_buffer_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -163,6 +165,7 @@ pub fn render<W: io::Write>(
         VmConfig {
             sample_rate: program.config.sample_rate,
             block_size: program.config.block_size,
+            max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
         },
     )
     .map_err(RenderError::VmCreate)?;
@@ -230,6 +233,7 @@ enum InvalidParameter {
     SineFrequency,
     OscillatorFrequency,
     PanPosition,
+    NodeState,
 }
 
 fn map_vm_runtime_error(
@@ -257,6 +261,11 @@ fn map_vm_runtime_error(
             instruction,
             sample_index,
         } => (instruction, sample_index, InvalidParameter::PanPosition),
+        VmRuntimeError::NonFiniteState {
+            instruction,
+            sample_index,
+            ..
+        } => (instruction, sample_index, InvalidParameter::NodeState),
         VmRuntimeError::NonFiniteOutput { sample_index } => {
             return RenderError::Diagnostic(nonfinite_output(output_span, sample_index));
         }
@@ -284,6 +293,10 @@ fn map_vm_runtime_error(
         InvalidParameter::PanPosition => (
             "pan position contains NaN or infinity",
             "this argument produces the invalid position",
+        ),
+        InvalidParameter::NodeState => (
+            "audio node input, parameter, or state contains NaN or infinity",
+            "this expression cannot commit a finite audio state",
         ),
     };
     let mut diagnostic = Diagnostic::error(

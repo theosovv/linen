@@ -37,7 +37,7 @@ fn analytic_waveforms(builtin_id: BuiltinId) -> [f32; 8] {
 
 #[test]
 fn spec_5_5_stage_5_builtins_have_unique_complete_descriptors() {
-    assert_eq!(BUILTINS.len(), 12);
+    assert_eq!(BUILTINS.len(), 15);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);

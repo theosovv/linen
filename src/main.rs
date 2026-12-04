@@ -345,6 +345,7 @@ impl RunOptions {
             sample_rate: sample_rate.unwrap_or(48_000),
             block_size: block_size.unwrap_or(128),
             max_output_seconds: max_seconds.unwrap_or(600),
+            max_delay_buffer_bytes: 64 * 1024 * 1024,
         };
         config.validate().map_err(ArgumentError::Config)?;
 

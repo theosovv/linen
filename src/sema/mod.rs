@@ -8,6 +8,7 @@ pub use builtins::{
     RuntimeCapability, Statefulness, builtin_by_name, builtin_descriptor,
 };
 pub use check::check_program;
+pub(crate) use check::checked_delay_frames;
 pub use resolve::{BindingSymbol, FunctionSymbol, Scopes, SymbolStorage};
 pub use types::{
     BindingId, BuiltinId, FunctionId, FunctionLimits, Type, TypedBinding, TypedExpr, TypedExprKind,

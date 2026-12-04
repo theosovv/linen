@@ -4,7 +4,7 @@
 
 **linen** — исследовательский некоммерческий проект статически типизированного функционального языка для описания аудиосигналов. Цель разработки — собственные компилятор, блочная виртуальная машина, DSP-узлы и инструменты исследования звука на Rust.
 
-> Этапы 0, 1, корректирующий этап 1A, 2, 3, 4 и 5 завершены. По `SPEC.md` 0.6.0 работает production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, базовые осцилляторы, arithmetic builtins, `Stereo`/`pan` и deterministic `noise`. Все 239 integration tests, differential/properties, allocation harness и реальные CLI-сценарии проходят. PolyBLEP и другой anti-aliasing остаются отдельным подэтапом.
+> Этапы 0, 1, корректирующий этап 1A, 2, 3, 4, 5, подэтап 5D и этап 6 завершены. По `SPEC.md` 0.8.0 работает production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic `noise`, one-pole/RBJ lowpass, static `delay` и `feedback`. Все 297 integration + 3 allocation tests (300 total), differential/properties и реальные CLI-сценарии проходят.
 
 ## Что уже работает
 
@@ -17,17 +17,19 @@
 - Function graph-construction inlining с eager args/locals, evaluation roots, sharing, fresh per-call state, per-call Float checks и inner-to-outer call origins.
 - Типы `Float`/`Sig`/`Stereo`, checked compile-time arithmetic, явные `LiftFloatToSig`, аннотации и проверка `out`/`render`.
 - Typed IR с evaluation roots/sharing/origins, graph verifier, typed register bytecode, bytecode verifier и capability/resource metadata.
-- Блочная VM с preallocated scalar/audio registers, independent oscillator/noise state, variable frames, reset и structured runtime errors. Steady-state `render_into` и `reset` проверены allocation counter: 0 heap allocations.
-- `sine`, `phasor`, naive rising `saw`, 50% `square` и `triangle` с независимой `f64` phase, Euclidean modulo, reset и посемпловыми analytic vectors.
+- Блочная VM с preallocated scalar/audio registers, independent oscillator/filter/delay/feedback state, variable frames, reset и structured runtime errors. Steady-state `render_into` и `reset` проверены allocation counter: 0 heap allocations.
+- `sine`, `phasor`, naive rising `saw`, 50% `square` и `triangle` с независимой `f64` phase, Euclidean modulo, reset и посемпловыми analytic vectors. Отдельные `saw_polyblep`/`square_polyblep` реализуют явный 2-point PolyBLEP без изменения naive samples.
 - Arithmetic builtins `gain`/`mix` с one-time arguments и sharing; equal-power `pan` и явный `stereo(left, right)` без неявных channel conversions.
 - Детерминированный `noise(seed)` с checked seed, stable `RandomStreamId`, SplitMix64 и независимым состоянием каждого узла.
+- `one_pole_lowpass` и RBJ `biquad_lowpass` с реактивными cutoff/Q, `f64` history, endpoint rules и атомарными state updates при NaN/Inf.
+- Статический `delay(input, seconds)` с checked seconds → frames conversion, zeroed ring buffer, reset и configurable total 64 MiB memory budget; `feedback(previous, initial) { body }` с explicit initial и встроенной односемпловой задержкой.
 - Потоковая запись mono/stereo PCM16 RIFF/WAVE через `Write`, interleaved `L,R`, checked sizes, clipping и runtime diagnostics NaN/Inf с structured frame index.
 - Структурированные diagnostics с кодами, primary/secondary labels, notes и logical source names.
 - `linen check` с name/type/duration checks и `linen run` с `--output`, `--sample-rate`, `--block-size`, `--max-seconds` и `--force`.
 - Atomic publish через temporary file в output directory; существующий destination не перезаписывается без `--force`.
 - Integration/differential/property/compatibility tests, независимый reference interpreter, doctest, rustfmt, clippy и GitHub Actions CI.
 
-`inspect`, фильтры, anti-aliasing и пользовательские multi-file projects ещё не реализованы. Несколько источников поддерживаются на уровне synthetic in-memory compiler tests; модульная и пакетная функциональность отсутствует.
+`inspect` и пользовательские multi-file projects ещё не реализованы. Dynamic/fractional delay, другие filter modes и module/package infrastructure не входят в завершённый этап 6. Несколько источников поддерживаются на уровне synthetic in-memory compiler tests.
 
 ## Требования
 
@@ -134,6 +136,8 @@ linen/
 │   ├── vm/                 # preallocated block execution
 │   ├── dsp/
 │   │   ├── mod.rs
+│   │   ├── delay.rs
+│   │   ├── filter.rs
 │   │   ├── noise.rs
 │   │   └── oscillator.rs
 │   └── render/
@@ -154,6 +158,9 @@ linen/
 │   ├── properties.rs
 │   ├── compatibility.rs
 │   ├── audio.rs
+│   ├── filters.rs
+│   ├── delay.rs
+│   ├── feedback.rs
 │   ├── wav.rs
 │   └── reference.rs
 ├── test-support/
@@ -171,7 +178,7 @@ linen/
     └── workflows/ci.yml
 ```
 
-Текущий production corpus содержит 239 integration tests и отдельный allocation harness: все проходят, 0 ignored. Этап 5 добавляет 31 test, включая generated differential/properties, register corruption и computed-seed regression. Независимый reference находится только в `test-support` и не использует production VM или DSP как общий oracle. Test-only allocation counter подтверждает 0 heap allocations для steady-state mono/stereo `render_into`/`reset` на прежних и новых oscillator/pan/noise graphs; production library/binary сохраняют `forbid(unsafe_code)`.
+Текущий production corpus содержит 297 integration + 3 allocation tests: все 300 проходят, 0 ignored. Этап 6 добавляет analytic filter vectors, delay rounding/budget/corruption, feedback recurrence/scopes/origins, generated differential/properties, долгий WAV render и реальные CLI/atomic/repeated-process сценарии. Независимый reference находится только в `test-support` и не использует production VM или DSP как общий oracle. Test-only allocation counter подтверждает 0 heap allocations для steady-state `render_into`/`reset` на oscillator/pan/noise/filter/delay/feedback graphs; production library/binary сохраняют `forbid(unsafe_code)`.
 
 ## Разработка по спецификации
 
@@ -187,7 +194,9 @@ linen/
 - [`docs/development/stages/stage-03-ir-bytecode-vm.md`](docs/development/stages/stage-03-ir-bytecode-vm.md) — контракт, подготовительные результаты и DoD этапа 3.
 - [`docs/development/stages/stage-04-functions-blocks-pipeline.md`](docs/development/stages/stage-04-functions-blocks-pipeline.md) — контракт этапа 4, результаты подготовки и полный DoD для ручной реализации.
 - [`docs/development/stages/stage-05-basic-oscillators-stereo.md`](docs/development/stages/stage-05-basic-oscillators-stereo.md) — контракт этапа 5, историческая подготовка, review-исправления и финальная production-приёмка.
-- [`docs/adr/`](docs/adr/) — архитектурные решения, включая ADR 0004/0005 для IR/block VM, 0007 для function instantiation и 0013–0015 для этапа 5.
+- [`docs/development/stages/stage-05d-polyblep-anti-aliasing.md`](docs/development/stages/stage-05d-polyblep-anti-aliasing.md) — контракт и приёмка явных PolyBLEP-осцилляторов.
+- [`docs/development/stages/stage-06-filters-delay-feedback.md`](docs/development/stages/stage-06-filters-delay-feedback.md) — контракт, историческая подготовка, review-исправления и production-приёмка этапа 6.
+- [`docs/adr/`](docs/adr/) — архитектурные решения, включая ADR 0004/0005 для IR/block VM, 0007 для function instantiation, 0016 для PolyBLEP и 0008/0017 для этапа 6.
 - [`AGENTS.md`](AGENTS.md) — обязательные правила для ИИ-агентов.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — участие человека и делегирование задач агентам.
 
@@ -204,6 +213,8 @@ linen/
 | 3. IR, bytecode и блочная VM | Завершён | Production VM path, allocation harness и documented benchmark baseline |
 | 4. Функции, блоки и pipeline | Завершён | Lexical scopes, Typed AST, function inlining, eager roots, origins и expansion limits; 208/208 tests |
 | 5. Базовые осцилляторы и стерео | Завершён | Naive oscillators, `gain`/`mix`, `Stereo`/`pan`, interleaved VM/WAV и deterministic noise; 239/239 integration tests |
+| 5D. Явный PolyBLEP | Завершён | Отдельные `saw_polyblep`/`square_polyblep`, exact transitions и spectral acceptance; 254/254 integration + 2/2 allocation tests |
+| 6. Фильтры, delay и feedback | Завершён | One-pole/RBJ lowpass, static delay с memory budget и feedback; 297/297 integration + 3/3 allocation tests |
 
 Текущий Rust API использует `SourceSpan` с `SourceId`; слова `export`, `package`, `from` и `as` зарезервированы и отклоняются на месте identifiers обычным `E1100`. Следующие этапы начинаются только после отдельной задачи и выполненного DoD предыдущего этапа.
 

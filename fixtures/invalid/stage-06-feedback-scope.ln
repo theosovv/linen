@@ -1,0 +1,3 @@
+let out = feedback(previous, 0) { previous };
+let leaked = previous;
+render 1ms;

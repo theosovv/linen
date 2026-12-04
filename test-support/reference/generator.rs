@@ -125,3 +125,34 @@ pub fn stage5d_polyblep_program(seed: u64) -> String {
         "let saw = saw_polyblep({saw_frequency});\nlet square = square_polyblep({square_frequency});\nlet out = gain(mix(saw, square, 0.{balance}), 0.1);\nrender 1ms;\n"
     )
 }
+
+pub fn stage6_program(seed: u64) -> String {
+    let mut rng = FixedRng::new(seed);
+    let frequency = 180 + rng.below(9) * 40;
+    let cutoff = 800 + rng.below(8) * 500;
+    match rng.below(4) {
+        0 => format!(
+            "let input = sine({frequency}) * 0.1;\nlet out = one_pole_lowpass(input, {cutoff});\nrender 1ms;\n"
+        ),
+        1 => format!(
+            "let input = square({frequency}) * 0.1;\nlet out = biquad_lowpass(input, {cutoff}, 0.75);\nrender 1ms;\n"
+        ),
+        2 => {
+            let frames = 1 + rng.below(5);
+            format!(
+                "let input = triangle({frequency}) * 0.1;\nlet out = delay(input, {frames} / 48000);\nrender 1ms;\n"
+            )
+        }
+        _ => format!(
+            "let input = sine({frequency}) * 0.1;\nlet out = feedback(previous, 0) {{ input + previous * 0.25 }};\nrender 1ms;\n"
+        ),
+    }
+}
+
+pub fn stage6_function_program(seed: u64) -> String {
+    match seed % 3 {
+        0 => "let make = (input: Sig): Sig => one_pole_lowpass(input, 1200);\nlet first = make(sine(440));\nlet second = make(sine(880));\nlet out = first * 0.1 + second * 0.05;\nrender 1ms;\n".into(),
+        1 => "let make = (input: Sig): Sig => delay(input, 2 / 48000);\nlet first = make(sine(440));\nlet second = make(sine(880));\nlet out = first * 0.1 + second * 0.05;\nrender 1ms;\n".into(),
+        _ => "let make = (input: Sig): Sig => feedback(previous, 0) { input + previous * 0.25 };\nlet first = make(sine(440));\nlet second = make(sine(880));\nlet out = first * 0.1 + second * 0.05;\nrender 1ms;\n".into(),
+    }
+}

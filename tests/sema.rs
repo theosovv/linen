@@ -64,6 +64,16 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
             }
             assert_expression_spans(result, sources);
         }
+        TypedExprKind::Feedback {
+            name,
+            initial,
+            body,
+            ..
+        } => {
+            assert_valid_span(name.span, sources);
+            assert_expression_spans(initial, sources);
+            assert_expression_spans(body, sources);
+        }
     }
 }
 
@@ -79,7 +89,7 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_5_5_sine_has_a_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 12);
+    assert_eq!(BUILTINS.len(), 15);
     let descriptor = builtin_descriptor(BuiltinId::SINE).expect("sine must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::SINE);

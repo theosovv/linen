@@ -136,6 +136,7 @@ fn adr_0005_vm_configuration_matches_direct_vm_for_differential_cases() {
         VmConfig {
             sample_rate: 48_000,
             block_size: 3,
+            ..VmConfig::default()
         },
     )
     .expect("direct VM should be valid");
@@ -191,6 +192,22 @@ fn spec_7_5_generated_function_block_pipeline_corpus_matches_reference() {
 fn spec_7_5_generated_polyblep_corpus_matches_independent_reference() {
     for seed in 0..16 {
         let source = generator::stage5d_polyblep_program(seed);
+        compare_at_block_size(&source, 1 + seed as usize % 17);
+    }
+}
+
+#[test]
+fn spec_7_5_generated_stage6_corpus_matches_independent_reference() {
+    for seed in 0..16 {
+        let source = generator::stage6_program(seed);
+        compare_at_block_size(&source, 1 + seed as usize % 17);
+    }
+}
+
+#[test]
+fn spec_7_5_stage6_function_calls_preserve_fresh_state_and_reference_parity() {
+    for seed in 0..12 {
+        let source = generator::stage6_function_program(seed);
         compare_at_block_size(&source, 1 + seed as usize % 17);
     }
 }

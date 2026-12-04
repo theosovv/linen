@@ -729,8 +729,33 @@ impl<'tokens> Parser<'tokens> {
             }
             TokenKind::LeftParen => self.parse_group(),
             TokenKind::LeftBrace => self.parse_block_expr(),
+            TokenKind::Feedback => self.parse_feedback(),
             _ => Err(self.unexpected_token(Some(token), Some("an expression"))),
         }
+    }
+
+    fn parse_feedback(&mut self) -> Result<Expr, Diagnostic> {
+        let keyword = self.expect(TokenKind::Feedback)?;
+        let opening = self.expect(TokenKind::LeftParen)?;
+        let name = self.expect_identifier()?;
+
+        self.expect(TokenKind::Comma)?;
+
+        let initial = self.parse_nested_expression(opening.span)?;
+
+        self.expect(TokenKind::RightParen)?;
+
+        let body = self.parse_block_expr()?;
+        let span = self.span_between(keyword.span, body.span)?;
+        self.make_expr(
+            ExprKind::Feedback {
+                name,
+                initial: Box::new(initial),
+                body: Box::new(body),
+            },
+            span,
+            keyword.span,
+        )
     }
 
     fn parse_block_expr(&mut self) -> Result<Expr, Diagnostic> {

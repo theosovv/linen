@@ -131,10 +131,12 @@ fn error_codes_match_the_specification_and_are_unique() {
         (ErrorCode::InvalidFloat, "E2105"),
         (ErrorCode::FunctionExpansionLimit, "E2106"),
         (ErrorCode::InvalidNoiseSeed, "E2107"),
+        (ErrorCode::InvalidDelay, "E2108"),
         (ErrorCode::InvalidRenderConfiguration, "E4000"),
         (ErrorCode::NonFiniteOutput, "E4001"),
         (ErrorCode::RenderOverflow, "E4002"),
         (ErrorCode::RenderLimitExceeded, "E4003"),
+        (ErrorCode::DelayMemoryLimit, "E4004"),
         (ErrorCode::FileIo, "E5000"),
     ];
 

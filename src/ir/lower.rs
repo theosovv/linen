@@ -4,8 +4,8 @@ use crate::{
     SourceSpan,
     ir::{CallOrigin, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType},
     sema::{
-        BindingId, BuiltinId, FunctionId, Type, TypedBinding, TypedExpr, TypedFunction,
-        TypedProgram, TypedTopDecl,
+        BindingId, BuiltinId, FunctionId, Type, TypedBinding, TypedExpr, TypedExprKind,
+        TypedFunction, TypedProgram, TypedTopDecl, checked_delay_frames,
     },
     syntax::BinaryOp,
 };
@@ -18,6 +18,7 @@ struct Lowering<'a> {
     bindings: BTreeMap<BindingId, NodeId>,
     functions: Vec<&'a TypedFunction>,
     call_stack: Vec<CallOrigin>,
+    sample_rate: u32,
 }
 
 fn push_node(
@@ -127,6 +128,44 @@ fn lower_polyblep_builtin(
     };
 
     push_node(lowering, op, ValueType::Sig, frequency_expression.span)
+}
+
+fn lower_feedback(
+    value: &TypedExpr,
+    id: BindingId,
+    initial: &TypedExpr,
+    body: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> NodeId {
+    let initial_node = lower_expr(initial, program, lowering);
+    let read = push_node(
+        lowering,
+        NodeOp::FeedbackRead {
+            initial: initial_node,
+        },
+        ValueType::Sig,
+        value.span,
+    );
+    let previous = lowering.bindings.insert(id, read);
+    let body_value = lower_expr(body, program, lowering);
+    let write_origin = match &body.kind {
+        TypedExprKind::Block { result, .. } => result.span,
+        _ => body.span,
+    };
+    let write = push_node(
+        lowering,
+        NodeOp::FeedbackWrite {
+            state: read,
+            value: body_value,
+        },
+        ValueType::Sig,
+        write_origin,
+    );
+
+    restore_bindings(lowering, vec![(id, previous)]);
+
+    write
 }
 
 fn lower_builtin(
@@ -347,6 +386,51 @@ fn lower_builtin(
         BuiltinId::SAW_POLYBLEP | BuiltinId::SQUARE_POLYBLEP => {
             lower_polyblep_builtin(value, builtin, arguments, program, lowering)
         }
+        BuiltinId::ONE_POLE_LOWPASS => {
+            let input = lower_expr(&arguments[0], program, lowering);
+            let cutoff = lower_expr(&arguments[1], program, lowering);
+
+            push_node(
+                lowering,
+                NodeOp::OnePoleLowpass { input, cutoff },
+                ValueType::Sig,
+                value.span,
+            )
+        }
+        BuiltinId::BIQUAD_LOWPASS => {
+            let input = lower_expr(&arguments[0], program, lowering);
+            let cutoff = lower_expr(&arguments[1], program, lowering);
+            let q = lower_expr(&arguments[2], program, lowering);
+
+            push_node(
+                lowering,
+                NodeOp::BiquadLowpass { input, cutoff, q },
+                ValueType::Sig,
+                value.span,
+            )
+        }
+        BuiltinId::DELAY => {
+            let input = lower_expr(&arguments[0], program, lowering);
+            let seconds_expression = &arguments[1];
+            let seconds = lower_expr(seconds_expression, program, lowering);
+            let seconds_value = const_float_value(&lowering.nodes, seconds)
+                .expect("delay seconds must be a checked compile-time Float");
+            let frames =
+                checked_delay_frames(seconds_expression.span, seconds_value, lowering.sample_rate)
+                    .expect("delay seconds must be validated before lowering");
+
+            push_node(
+                lowering,
+                NodeOp::Delay {
+                    input,
+                    seconds,
+                    seconds_span: seconds_expression.span,
+                    frames,
+                },
+                ValueType::Sig,
+                value.span,
+            )
+        }
         _ => panic!("unknown builtin ID {}", builtin.index()),
     }
 }
@@ -416,10 +500,16 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
                 typed_expr.span,
             )
         }
+        crate::sema::TypedExprKind::Feedback {
+            id,
+            name: _,
+            initial,
+            body,
+        } => lower_feedback(value, *id, initial, body, program, lowering),
     }
 }
 
-pub fn lower(program: &TypedProgram) -> Graph {
+pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
     let functions = program.functions().collect();
     let mut lowering = Lowering {
         nodes: Vec::new(),
@@ -427,6 +517,7 @@ pub fn lower(program: &TypedProgram) -> Graph {
         bindings: BTreeMap::new(),
         functions,
         call_stack: Vec::new(),
+        sample_rate,
     };
 
     for declaration in &program.declarations {

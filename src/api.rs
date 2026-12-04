@@ -172,8 +172,9 @@ impl CompileSession {
                     .expect("typed output must refer to a binding")
                     .value
                     .span;
-                let graph = ir::lower(&typed);
+                let graph = ir::lower(&typed, render_config.sample_rate);
                 ir::verify(&graph, &self.sources)?;
+                ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
                 let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
                 bytecode::verify(&bytecode)?;
                 bytecode::verify_origins(&bytecode, &self.sources)?;
@@ -258,6 +259,7 @@ pub fn create_vm(program: &CompiledProgram) -> Result<Vm<'_>, VmCreateError> {
         VmConfig {
             sample_rate: program.config.sample_rate,
             block_size: program.config.block_size,
+            max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
         },
     )
 }

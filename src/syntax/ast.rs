@@ -138,6 +138,11 @@ pub enum ExprKind {
         bindings: Vec<LetDecl>,
         result: Box<Expr>,
     },
+    Feedback {
+        name: Identifier,
+        initial: Box<Expr>,
+        body: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -41,7 +41,7 @@ pub fn check_program(
     let mut declarations = Vec::with_capacity(program.declarations.len());
     let mut declared_names: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut functions = Vec::new();
-    let mut evaluator = ExpansionEvaluator::new(limits);
+    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate);
     let mut output = None;
 
     for top_declaration in &program.declarations {
@@ -85,6 +85,7 @@ pub fn check_program(
                     return Err(duplicate_declaration(&declaration.name, first_span));
                 }
 
+                let mut values = HashMap::new();
                 let value = check_expression(
                     &declaration.value,
                     &mut scopes,
@@ -92,6 +93,7 @@ pub fn check_program(
                     &constants,
                     &functions,
                     &mut evaluator,
+                    &mut values,
                 )?;
                 let value = apply_declaration_type(declaration, value, &constants)?;
                 let constant =
@@ -197,6 +199,13 @@ fn check_function(
             });
         }
 
+        let mut generic_values = HashMap::new();
+        for parameter in &parameters {
+            if parameter.annotation.kind == TypeName::Float {
+                generic_values.insert(parameter.id, None);
+            }
+        }
+
         let body = {
             let mut context = CheckContext {
                 scopes,
@@ -204,6 +213,7 @@ fn check_function(
                 constants,
                 functions,
                 evaluator,
+                values: &mut generic_values,
             };
             match &function.body.kind {
                 ExprKind::Block { bindings, result } => {
@@ -216,6 +226,7 @@ fn check_function(
                     context.constants,
                     context.functions,
                     context.evaluator,
+                    context.values,
                 )?,
             }
         };
@@ -226,12 +237,6 @@ fn check_function(
         };
         let body = coerce_to_type(body, result_type, Some(function.result.span), constants)?;
 
-        let mut generic_values = HashMap::new();
-        for parameter in &parameters {
-            if parameter.annotation.kind == TypeName::Float {
-                generic_values.insert(parameter.id, None);
-            }
-        }
         evaluator.evaluate(&body, constants, functions, &mut generic_values)?;
 
         let parameter_spans = parameters
@@ -266,6 +271,7 @@ struct CheckContext<'a> {
     constants: &'a HashMap<BindingId, f64>,
     functions: &'a [TypedFunction],
     evaluator: &'a mut ExpansionEvaluator,
+    values: &'a mut HashMap<BindingId, Option<f64>>,
 }
 
 fn check_block(
@@ -305,12 +311,27 @@ fn check_block_contents(
             context.constants,
             context.functions,
             context.evaluator,
+            context.values,
         )?;
         let value = apply_local_annotation(binding, value, context.constants)?;
+        let constant = if value.ty == Type::Float {
+            evaluate_during_check(
+                &value,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?
+        } else {
+            None
+        };
         let id = context
             .symbols
             .define(binding.name.name.clone(), value.ty, binding.name.span);
 
+        if value.ty == Type::Float {
+            context.values.insert(id, constant);
+        }
         context.scopes.define_value(binding.name.name.clone(), id);
         typed_bindings.push(TypedBinding {
             id,
@@ -328,6 +349,7 @@ fn check_block_contents(
         context.constants,
         context.functions,
         context.evaluator,
+        context.values,
     )?;
     let ty = typed_result.ty;
 
@@ -414,6 +436,7 @@ fn check_function_call(
             context.constants,
             context.functions,
             context.evaluator,
+            context.values,
         )?;
         typed_arguments.push(coerce_to_type(
             argument,
@@ -441,6 +464,7 @@ fn check_expression(
     constants: &HashMap<BindingId, f64>,
     functions: &[TypedFunction],
     evaluator: &mut ExpansionEvaluator,
+    values: &mut HashMap<BindingId, Option<f64>>,
 ) -> Result<TypedExpr, Diagnostic> {
     match &expression.kind {
         ExprKind::Number(value) => {
@@ -490,6 +514,7 @@ fn check_expression(
                         constants,
                         functions,
                         evaluator,
+                        values,
                     };
                     return check_function_call(expression, callee, arguments, &mut context);
                 }
@@ -521,8 +546,9 @@ fn check_expression(
 
             let mut typed_arguments = Vec::with_capacity(arguments.len());
             for (argument, expected) in arguments.iter().zip(builtin.signature.parameters.iter()) {
-                let argument =
-                    check_expression(argument, scopes, symbols, constants, functions, evaluator)?;
+                let argument = check_expression(
+                    argument, scopes, symbols, constants, functions, evaluator, values,
+                )?;
                 typed_arguments.push(coerce_to_type(argument, *expected, None, constants)?);
             }
 
@@ -537,8 +563,9 @@ fn check_expression(
             })
         }
         ExprKind::Unary { operator, operand } => {
-            let operand =
-                check_expression(operand, scopes, symbols, constants, functions, evaluator)?;
+            let operand = check_expression(
+                operand, scopes, symbols, constants, functions, evaluator, values,
+            )?;
             let ty = operand.ty;
             if ty == Type::Stereo {
                 return Err(type_mismatch(operand.span, Type::Sig, Type::Stereo, None));
@@ -561,8 +588,12 @@ fn check_expression(
             left,
             right,
         } => {
-            let left = check_expression(left, scopes, symbols, constants, functions, evaluator)?;
-            let right = check_expression(right, scopes, symbols, constants, functions, evaluator)?;
+            let left = check_expression(
+                left, scopes, symbols, constants, functions, evaluator, values,
+            )?;
+            let right = check_expression(
+                right, scopes, symbols, constants, functions, evaluator, values,
+            )?;
             if left.ty == Type::Stereo {
                 return Err(type_mismatch(left.span, Type::Sig, Type::Stereo, None));
             }
@@ -599,7 +630,9 @@ fn check_expression(
             Ok(result)
         }
         ExprKind::Group(inner) => {
-            let inner = check_expression(inner, scopes, symbols, constants, functions, evaluator)?;
+            let inner = check_expression(
+                inner, scopes, symbols, constants, functions, evaluator, values,
+            )?;
             let ty = inner.ty;
             Ok(TypedExpr {
                 kind: TypedExprKind::Group(Box::new(inner)),
@@ -614,10 +647,99 @@ fn check_expression(
                 constants,
                 functions,
                 evaluator,
+                values,
             };
             check_block(expression, bindings, result, context)
         }
+        ExprKind::Feedback {
+            name,
+            initial,
+            body,
+        } => {
+            let context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
+            };
+            check_feedback(expression, name, initial, body, context)
+        }
     }
+}
+
+fn check_feedback(
+    expression: &Expr,
+    name: &Identifier,
+    initial: &Expr,
+    body: &Expr,
+    mut context: CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let typed_initial = check_expression(
+        initial,
+        context.scopes,
+        context.symbols,
+        context.constants,
+        context.functions,
+        context.evaluator,
+        context.values,
+    )?;
+    let typed_initial = coerce_to_type(typed_initial, Type::Float, None, context.constants)?;
+    if let Some(value) = evaluate_during_check(
+        &typed_initial,
+        context.constants,
+        context.functions,
+        context.evaluator,
+        context.values,
+    )? && !(value as f32).is_finite()
+    {
+        return Err(invalid_lifted_float(typed_initial.span));
+    }
+
+    context.scopes.push_scope();
+
+    let result = (|| {
+        let id = context
+            .symbols
+            .define(name.name.clone(), Type::Sig, name.span);
+
+        context.scopes.define_value(name.name.clone(), id);
+
+        let ExprKind::Block { bindings, result } = &body.kind else {
+            panic!("feedback parser must produce a block body");
+        };
+
+        let typed_body = check_block_contents(body, bindings, result, &mut context)?;
+        let body_span = typed_body.span;
+        let TypedExprKind::Block { bindings, result } = typed_body.kind else {
+            panic!("checked feedback body must remain a block");
+        };
+        let result = coerce_to_type(*result, Type::Sig, None, context.constants)?;
+        let typed_body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings,
+                result: Box::new(result),
+            },
+            ty: Type::Sig,
+            span: body_span,
+        };
+
+        Ok(TypedExpr {
+            kind: TypedExprKind::Feedback {
+                id,
+                name: name.clone(),
+                initial: Box::new(typed_initial),
+                body: Box::new(typed_body),
+            },
+            ty: Type::Sig,
+            span: expression.span,
+        })
+    })();
+
+    context.scopes.pop_scope();
+
+    result
 }
 
 fn apply_declaration_type(
@@ -721,8 +843,22 @@ fn evaluate_known(
     evaluator.evaluate(expression, constants, &[], &mut HashMap::new())
 }
 
+fn evaluate_during_check(
+    expression: &TypedExpr,
+    constants: &HashMap<BindingId, f64>,
+    functions: &[TypedFunction],
+    evaluator: &ExpansionEvaluator,
+    values: &mut HashMap<BindingId, Option<f64>>,
+) -> Result<Option<f64>, Diagnostic> {
+    let mut validation =
+        ExpansionEvaluator::new_with_sample_rate(evaluator.limits, evaluator.sample_rate);
+    validation.expanded_nodes = evaluator.expanded_nodes;
+    validation.evaluate(expression, constants, functions, values)
+}
+
 struct ExpansionEvaluator {
     limits: FunctionLimits,
+    sample_rate: u32,
     call_depth: usize,
     expanded_nodes: usize,
     expansion_root: Option<SourceSpan>,
@@ -732,8 +868,13 @@ struct ExpansionEvaluator {
 
 impl ExpansionEvaluator {
     fn new(limits: FunctionLimits) -> Self {
+        Self::new_with_sample_rate(limits, 48_000)
+    }
+
+    fn new_with_sample_rate(limits: FunctionLimits, sample_rate: u32) -> Self {
         Self {
             limits,
+            sample_rate,
             call_depth: 0,
             expanded_nodes: 0,
             expansion_root: None,
@@ -796,16 +937,27 @@ impl ExpansionEvaluator {
             } => {
                 self.charge_node()?;
                 let mut noise_seed = None;
+                let mut delay_seconds = None;
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.evaluate_expression(argument, constants, functions, values)?;
                     if *builtin == super::BuiltinId::NOISE && index == 0 {
                         noise_seed = value;
+                    }
+                    if *builtin == super::BuiltinId::DELAY && index == 1 {
+                        delay_seconds = value;
                     }
                 }
                 if *builtin == super::BuiltinId::NOISE {
                     let seed_span = arguments[0].span;
                     validate_noise_seed(seed_span, noise_seed)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seed_span))?;
+                }
+                if *builtin == super::BuiltinId::DELAY
+                    && let Some(seconds) = delay_seconds
+                {
+                    let seconds_span = arguments[1].span;
+                    checked_delay_frames(seconds_span, seconds, self.sample_rate)
+                        .map_err(|diagnostic| self.with_call_chain(diagnostic, seconds_span))?;
                 }
                 Ok(None)
             }
@@ -892,6 +1044,21 @@ impl ExpansionEvaluator {
                         return Err(self.with_call_chain(diagnostic, expression.span));
                     }
                 }
+                Ok(None)
+            }
+            TypedExprKind::Feedback { initial, body, .. } => {
+                self.charge_node()?;
+                let initial_span = initial.span;
+                let initial_value =
+                    self.evaluate_expression(initial, constants, functions, values)?;
+                if let Some(value) = initial_value {
+                    let converted = value as f32;
+                    if !converted.is_finite() {
+                        let diagnostic = invalid_lifted_float(initial_span);
+                        return Err(self.with_call_chain(diagnostic, initial_span));
+                    }
+                }
+                self.evaluate_expression(body, constants, functions, values)?;
                 Ok(None)
             }
         }
@@ -1027,6 +1194,37 @@ impl ExpansionEvaluator {
     }
 }
 
+pub(crate) fn checked_delay_frames(
+    span: SourceSpan,
+    seconds: f64,
+    sample_rate: u32,
+) -> Result<usize, Diagnostic> {
+    if !seconds.is_finite() {
+        return Err(invalid_float(span));
+    }
+
+    if seconds <= 0.0 {
+        return Err(invalid_delay(span));
+    }
+
+    let scaled = seconds * f64::from(sample_rate);
+    if !scaled.is_finite() {
+        return Err(delay_overflow(span));
+    }
+
+    let rounded = scaled.round();
+    if rounded == 0.0 {
+        return Err(invalid_delay(span));
+    }
+
+    let upper_exclusive = 2.0_f64.powi(usize::BITS as i32);
+    if rounded >= upper_exclusive {
+        return Err(delay_overflow(span));
+    }
+
+    Ok(rounded as usize)
+}
+
 fn validate_noise_seed(span: SourceSpan, seed: Option<f64>) -> Result<(), Diagnostic> {
     let Some(seed) = seed else {
         return Ok(());
@@ -1058,6 +1256,25 @@ fn invalid_float(span: SourceSpan) -> Diagnostic {
         ErrorCode::InvalidFloat,
         "compile-time `Float` must be finite",
         DiagnosticLabel::new(span, "this expression evaluates to NaN or infinity"),
+    )
+}
+
+fn invalid_delay(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::InvalidDelay,
+        "invalid delay duration",
+        DiagnosticLabel::new(span, "expected positive seconds that round to at one frame"),
+    )
+}
+
+fn delay_overflow(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::RenderOverflow,
+        "delay duration exceeds frame-count limits",
+        DiagnosticLabel::new(
+            span,
+            "seconds multiplied by sample rate overflow the supported usize range",
+        ),
     )
 }
 

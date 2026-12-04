@@ -162,6 +162,35 @@ pub enum Instruction {
         stream: RandomStreamId,
         state: StateId,
     },
+    OnePoleLowpass {
+        dst: AudioRegister,
+        input: Operand,
+        cutoff: Operand,
+        state: StateId,
+    },
+    BiquadLowpass {
+        dst: AudioRegister,
+        input: Operand,
+        cutoff: Operand,
+        q: Operand,
+        state: StateId,
+    },
+    Delay {
+        dst: AudioRegister,
+        input: Operand,
+        frames: usize,
+        state: StateId,
+    },
+    FeedbackRead {
+        dst: AudioRegister,
+        initial: f32,
+        state: StateId,
+    },
+    FeedbackWrite {
+        dst: AudioRegister,
+        value: Operand,
+        state: StateId,
+    },
     SetOutput {
         src: AudioRegister,
     },

@@ -26,6 +26,7 @@ pub enum Statefulness {
 pub enum RuntimeCapability {
     CoreAudio,
     Multichannel,
+    Delay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,7 +88,28 @@ const fn phase_builtin(id: BuiltinId, name: &'static str) -> BuiltinDescriptor {
     }
 }
 
-pub const BUILTINS: [BuiltinDescriptor; 12] = [
+const ONE_POLE_RESOURCES: ResourceModel = ResourceModel {
+    scalar_registers: 0,
+    audio_registers: 1,
+    state_slots: 1,
+    state_bytes: size_of::<f64>(),
+};
+
+const BIQUAD_RESOURCES: ResourceModel = ResourceModel {
+    scalar_registers: 0,
+    audio_registers: 1,
+    state_slots: 1,
+    state_bytes: 4 * size_of::<f64>(),
+};
+
+const DELAY_RESOURCES: ResourceModel = ResourceModel {
+    scalar_registers: 0,
+    audio_registers: 1,
+    state_slots: 1,
+    state_bytes: size_of::<usize>(),
+};
+
+pub const BUILTINS: [BuiltinDescriptor; 15] = [
     phase_builtin(BuiltinId::SINE, "sine"),
     phase_builtin(BuiltinId::PHASOR, "phasor"),
     phase_builtin(BuiltinId::SAW, "saw"),
@@ -170,6 +192,48 @@ pub const BUILTINS: [BuiltinDescriptor; 12] = [
     },
     phase_builtin(BuiltinId::SAW_POLYBLEP, "saw_polyblep"),
     phase_builtin(BuiltinId::SQUARE_POLYBLEP, "square_polyblep"),
+    BuiltinDescriptor {
+        id: BuiltinId::ONE_POLE_LOWPASS,
+        name: "one_pole_lowpass",
+        signature: BuiltinSignature {
+            parameters: &[Type::Sig, Type::Sig],
+            result: Type::Sig,
+        },
+        purity: Purity::NoSideEffects,
+        determinism: Determinism::Deterministic,
+        statefulness: Statefulness::Stateful,
+        capability: RuntimeCapability::CoreAudio,
+        resources: ONE_POLE_RESOURCES,
+        documentation_name: "one_pole_lowpass",
+    },
+    BuiltinDescriptor {
+        id: BuiltinId::BIQUAD_LOWPASS,
+        name: "biquad_lowpass",
+        signature: BuiltinSignature {
+            parameters: &[Type::Sig, Type::Sig, Type::Sig],
+            result: Type::Sig,
+        },
+        purity: Purity::NoSideEffects,
+        determinism: Determinism::Deterministic,
+        statefulness: Statefulness::Stateful,
+        capability: RuntimeCapability::CoreAudio,
+        resources: BIQUAD_RESOURCES,
+        documentation_name: "biquad_lowpass",
+    },
+    BuiltinDescriptor {
+        id: BuiltinId::DELAY,
+        name: "delay",
+        signature: BuiltinSignature {
+            parameters: &[Type::Sig, Type::Float],
+            result: Type::Sig,
+        },
+        purity: Purity::NoSideEffects,
+        determinism: Determinism::Deterministic,
+        statefulness: Statefulness::Stateful,
+        capability: RuntimeCapability::Delay,
+        resources: DELAY_RESOURCES,
+        documentation_name: "delay",
+    },
 ];
 
 pub fn builtin_descriptor(id: BuiltinId) -> Option<&'static BuiltinDescriptor> {

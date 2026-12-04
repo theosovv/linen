@@ -1,0 +1,4 @@
+let input = saw_polyblep(220) * 0.1;
+let smooth = one_pole_lowpass(input, 1200);
+let out = biquad_lowpass(smooth, 1800, 0.75);
+render 1ms;

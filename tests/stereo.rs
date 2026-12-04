@@ -252,6 +252,7 @@ fn adr_0014_vm_interleaves_frames_and_rejects_invalid_slices_before_dispatch() {
         VmConfig {
             sample_rate: 48_000,
             block_size: 2,
+            ..VmConfig::default()
         },
     )
     .unwrap();

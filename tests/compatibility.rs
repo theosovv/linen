@@ -249,3 +249,60 @@ fn spec_9_stage_5d_polyblep_fixture_preserves_verified_compiler_contracts() {
         .expect("stage 5D origins must verify");
     assert_eq!(program.bytecode.state_count, 4);
 }
+
+#[test]
+fn spec_9_stage6_fixtures_preserve_the_common_compiler_contract() {
+    for source in [
+        include_str!("../fixtures/valid/stage-06-filters.ln"),
+        include_str!("../fixtures/valid/stage-06-delay.ln"),
+        include_str!("../fixtures/valid/stage-06-feedback.ln"),
+    ] {
+        let outcome = linen::compile(source, linen::RenderConfig::default()).unwrap();
+        let program = outcome
+            .result
+            .as_ref()
+            .expect("stage 6 fixture must compile");
+        linen::ir::verify(&program.ir, &outcome.sources).unwrap();
+        linen::bytecode::verify(&program.bytecode).unwrap();
+        linen::bytecode::verify_origins(&program.bytecode, &outcome.sources).unwrap();
+    }
+
+    for (source, code) in [
+        (
+            include_str!("../fixtures/invalid/stage-06-delay-zero.ln"),
+            linen::ErrorCode::InvalidDelay,
+        ),
+        (
+            include_str!("../fixtures/invalid/stage-06-delay-nonfinite.ln"),
+            linen::ErrorCode::InvalidFloat,
+        ),
+        (
+            include_str!("../fixtures/invalid/stage-06-feedback-scope.ln"),
+            linen::ErrorCode::UnknownName,
+        ),
+    ] {
+        let outcome = linen::check(source);
+        assert_eq!(outcome.result.unwrap_err().code(), code);
+    }
+}
+
+#[test]
+fn spec_9_stage6_debug_stripping_preserves_wav_bytes() {
+    for source in [
+        include_str!("../fixtures/valid/stage-06-filters.ln"),
+        include_str!("../fixtures/valid/stage-06-delay.ln"),
+        include_str!("../fixtures/valid/stage-06-feedback.ln"),
+    ] {
+        let outcome = compile(source, RenderConfig::default()).unwrap();
+        let mut program = outcome.result.expect("stage 6 fixture must compile");
+        let mut expected = Vec::new();
+        render(&program, &mut expected).expect("the retained-origin render must succeed");
+
+        program.bytecode.strip_debug_info();
+        assert!(program.bytecode.debug_origins.is_none());
+        linen::bytecode::verify(&program.bytecode).unwrap();
+        let mut actual = Vec::new();
+        render(&program, &mut actual).expect("the stripped render must succeed");
+        assert_eq!(actual, expected);
+    }
+}

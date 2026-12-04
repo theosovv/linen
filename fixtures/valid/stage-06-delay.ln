@@ -1,0 +1,8 @@
+let gate = (square(2) + 1) * 0.5;
+let input = sine(480) * gate * 0.1;
+
+let out = feedback(previous, 0) {
+  input + delay(previous, 0.3) * 0.4
+};
+
+render 1ms;

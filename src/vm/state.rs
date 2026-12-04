@@ -1,4 +1,7 @@
-use crate::dsp::{Noise, Phasor, Saw, SawPolyblep, Sine, Square, SquarePolyblep, Triangle};
+use crate::dsp::{
+    BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phasor, Saw, SawPolyblep, Sine, Square,
+    SquarePolyblep, Triangle,
+};
 
 #[derive(Debug)]
 pub(crate) enum NodeState {
@@ -10,6 +13,10 @@ pub(crate) enum NodeState {
     SquarePolyblep(SquarePolyblep),
     Triangle(Triangle),
     Noise(Noise),
+    OnePoleLowpass(OnePoleLowpass),
+    BiquadLowpass(BiquadLowpass),
+    Delay(Delay),
+    Feedback(Feedback),
 }
 
 impl NodeState {
@@ -23,6 +30,10 @@ impl NodeState {
             Self::SquarePolyblep(state) => state.reset(),
             Self::Triangle(state) => state.reset(),
             Self::Noise(state) => state.reset(),
+            Self::OnePoleLowpass(state) => state.reset(),
+            Self::BiquadLowpass(state) => state.reset(),
+            Self::Delay(state) => state.reset(),
+            Self::Feedback(state) => state.reset(),
         }
     }
 }

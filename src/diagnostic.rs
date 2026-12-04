@@ -51,15 +51,17 @@ pub enum ErrorCode {
     InvalidFloat,
     FunctionExpansionLimit,
     InvalidNoiseSeed,
+    InvalidDelay,
     InvalidRenderConfiguration,
     NonFiniteOutput,
     RenderOverflow,
     RenderLimitExceeded,
+    DelayMemoryLimit,
     FileIo,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::UnknownCharacter,
         Self::InvalidNumberOrDuration,
         Self::UnexpectedToken,
@@ -79,10 +81,12 @@ impl ErrorCode {
         Self::InvalidFloat,
         Self::FunctionExpansionLimit,
         Self::InvalidNoiseSeed,
+        Self::InvalidDelay,
         Self::InvalidRenderConfiguration,
         Self::NonFiniteOutput,
         Self::RenderOverflow,
         Self::RenderLimitExceeded,
+        Self::DelayMemoryLimit,
         Self::FileIo,
     ];
 
@@ -107,10 +111,12 @@ impl ErrorCode {
             Self::InvalidFloat => "E2105",
             Self::FunctionExpansionLimit => "E2106",
             Self::InvalidNoiseSeed => "E2107",
+            Self::InvalidDelay => "E2108",
             Self::InvalidRenderConfiguration => "E4000",
             Self::NonFiniteOutput => "E4001",
             Self::RenderOverflow => "E4002",
             Self::RenderLimitExceeded => "E4003",
+            Self::DelayMemoryLimit => "E4004",
             Self::FileIo => "E5000",
         }
     }
