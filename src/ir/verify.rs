@@ -1,7 +1,7 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    SourceMap, SourceSpan,
+    Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
     ir::{Node, NodeOp},
 };
 
@@ -37,6 +37,23 @@ pub enum IrVerifyError {
     },
     InvalidNoiseSeed {
         node: NodeId,
+    },
+    InvalidDelay {
+        node: NodeId,
+    },
+    InvalidFeedbackInitial {
+        node: NodeId,
+    },
+    InvalidFeedbackState {
+        node: NodeId,
+        state: NodeId,
+    },
+    DuplicateFeedbackWrite {
+        node: NodeId,
+        state: NodeId,
+    },
+    MissingFeedbackWrite {
+        read: NodeId,
     },
     UnsupportedStereoOperation {
         node: NodeId,
@@ -146,15 +163,34 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
         | NodeOp::Stereo(left, right)
-        | NodeOp::Pan(left, right) => {
+        | NodeOp::Pan(left, right)
+        | NodeOp::OnePoleLowpass {
+            input: left,
+            cutoff: right,
+        }
+        | NodeOp::FeedbackWrite {
+            state: left,
+            value: right,
+        } => {
             visit(*left);
             visit(*right);
         }
+        NodeOp::BiquadLowpass { input, cutoff, q } => {
+            visit(*input);
+            visit(*cutoff);
+            visit(*q);
+        }
         NodeOp::Noise { seed, .. } => visit(*seed),
+        NodeOp::Delay { input, seconds, .. } => {
+            visit(*input);
+            visit(*seconds);
+        }
+        NodeOp::FeedbackRead { initial } => visit(*initial),
     }
 }
 
 pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
+    let mut feedback_writes = Vec::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let expected = NodeId::new(index);
 
@@ -233,6 +269,68 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     return Err(IrVerifyError::InvalidNoiseSeed { node: node.id });
                 }
             }
+            NodeOp::OnePoleLowpass { input, cutoff } => {
+                expect_input(graph, node, *input, ValueType::Sig)?;
+                expect_input(graph, node, *cutoff, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig)?;
+            }
+            NodeOp::BiquadLowpass { input, cutoff, q } => {
+                expect_input(graph, node, *input, ValueType::Sig)?;
+                expect_input(graph, node, *cutoff, ValueType::Sig)?;
+                expect_input(graph, node, *q, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig)?;
+            }
+            NodeOp::Delay {
+                input,
+                seconds,
+                seconds_span,
+                frames,
+            } => {
+                expect_input(graph, node, *input, ValueType::Sig)?;
+                expect_input(graph, node, *seconds, ValueType::Float)?;
+                expect_result(node, ValueType::Sig)?;
+                let Some(seconds) = const_float_value(&graph.nodes, *seconds) else {
+                    return Err(IrVerifyError::InvalidDelay { node: node.id });
+                };
+                if *frames == 0 || !seconds.is_finite() || seconds <= 0.0 {
+                    return Err(IrVerifyError::InvalidDelay { node: node.id });
+                }
+                if !origin_is_valid(sources, *seconds_span) {
+                    return Err(IrVerifyError::InvalidOrigin {
+                        node: node.id,
+                        span: *seconds_span,
+                    });
+                }
+            }
+            NodeOp::FeedbackRead { initial } => {
+                expect_input(graph, node, *initial, ValueType::Float)?;
+                expect_result(node, ValueType::Sig)?;
+                let Some(initial) = const_float_value(&graph.nodes, *initial) else {
+                    return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                };
+                if !initial.is_finite() || !(initial as f32).is_finite() {
+                    return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                }
+            }
+            NodeOp::FeedbackWrite { state, value } => {
+                expect_input(graph, node, *state, ValueType::Sig)?;
+                expect_input(graph, node, *value, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig)?;
+                let state_node = &graph.nodes[state.index()];
+                if !matches!(state_node.op, NodeOp::FeedbackRead { .. }) {
+                    return Err(IrVerifyError::InvalidFeedbackState {
+                        node: node.id,
+                        state: *state,
+                    });
+                }
+                if feedback_writes.contains(&state.index()) {
+                    return Err(IrVerifyError::DuplicateFeedbackWrite {
+                        node: node.id,
+                        state: *state,
+                    });
+                }
+                feedback_writes.push(state.index());
+            }
         }
 
         if !origin_is_valid(sources, node.origin.primary) {
@@ -250,6 +348,14 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     span: call.call_span,
                 });
             }
+        }
+    }
+
+    for node in &graph.nodes {
+        if matches!(node.op, NodeOp::FeedbackRead { .. })
+            && !feedback_writes.contains(&node.id.index())
+        {
+            return Err(IrVerifyError::MissingFeedbackWrite { read: node.id });
         }
     }
 
@@ -299,6 +405,75 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
     }
 
     Ok(())
+}
+
+pub fn verify_delay_budget(graph: &Graph, limit: usize) -> Result<(), Diagnostic> {
+    let mut remaining = limit;
+
+    for node in &graph.nodes {
+        let NodeOp::Delay {
+            frames,
+            seconds_span,
+            ..
+        } = &node.op
+        else {
+            continue;
+        };
+
+        let Some(bytes) = frames.checked_mul(size_of::<f32>()) else {
+            let diagnostic = delay_buffer_overflow(*seconds_span);
+            return Err(with_delay_origins(diagnostic, node));
+        };
+
+        if bytes > remaining {
+            let diagnostic = delay_budget_exceeded(*seconds_span, bytes, remaining, limit);
+            return Err(with_delay_origins(diagnostic, node));
+        }
+
+        remaining -= bytes;
+    }
+
+    Ok(())
+}
+
+fn delay_buffer_overflow(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::RenderOverflow,
+        "delay buffer size overflows usize",
+        DiagnosticLabel::new(
+            span,
+            "delay frame count multiplied by f32 size exceeds supported range",
+        ),
+    )
+}
+
+fn delay_budget_exceeded(
+    span: SourceSpan,
+    bytes: usize,
+    remaining: usize,
+    limit: usize,
+) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::DelayMemoryLimit,
+        "total delay buffer memory limit exceeded",
+        DiagnosticLabel::new(
+            span,
+            format!(
+                "this delay requires {bytes} bytes, but only {remaining} bytes remain within the {limit}-byte budget"
+            ),
+        ),
+    )
+}
+
+fn with_delay_origins(mut diagnostic: Diagnostic, node: &Node) -> Diagnostic {
+    for call in &node.origin.inlined_from {
+        diagnostic = diagnostic.with_secondary(DiagnosticLabel::new(
+            call.call_span,
+            "inlined from this function call",
+        ));
+    }
+
+    diagnostic
 }
 
 fn valid_noise_seed(value: f64) -> bool {

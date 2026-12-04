@@ -468,3 +468,84 @@ fn spec_5_11_independent_run_processes_have_identical_wav_bytes() {
     );
     assert_eq!(fs::read(first_wav).unwrap(), fs::read(second_wav).unwrap());
 }
+
+#[test]
+fn spec_9_stage6_cli_check_run_and_wav_contracts() {
+    for (name, source_text, frames, block_size) in [
+        (
+            "stage6-filters",
+            include_str!("../fixtures/valid/stage-06-filters.ln"),
+            48_usize,
+            "1",
+        ),
+        (
+            "stage6-delay",
+            include_str!("../fixtures/valid/stage-06-delay.ln"),
+            48_usize,
+            "3",
+        ),
+        (
+            "stage6-feedback",
+            include_str!("../fixtures/valid/stage-06-feedback.ln"),
+            480_000_usize,
+            "128",
+        ),
+    ] {
+        let source = TempSource::new(name, source_text);
+        let check = run(&["check", source.path().to_str().unwrap()]);
+        assert!(check.status.success(), "stderr: {}", stderr(&check));
+        assert!(stdout(&check).is_empty());
+        assert!(stderr(&check).is_empty());
+
+        let (output, wav_path) = run_output(&source, "stage6.wav", &["--block-size", block_size]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains(&format!("samples: {frames}")));
+        let wav = fs::read(&wav_path).expect("the stage 6 WAV should exist");
+        assert_eq!(&wav[..4], b"RIFF");
+        assert_eq!(wav.len(), 44 + frames * 2);
+        assert_eq!(
+            u32::from_le_bytes(wav[40..44].try_into().unwrap()),
+            (frames * 2) as u32
+        );
+        assert_no_temporary_files(&source);
+    }
+}
+
+#[test]
+fn spec_9_stage6_independent_run_processes_have_identical_wav_bytes() {
+    let fixture = include_str!("../fixtures/valid/stage-06-delay.ln");
+    let first = TempSource::new("stage6-repeat", fixture);
+    let second = TempSource::new("stage6-repeat", fixture);
+    let (first_output, first_wav) = run_output(&first, "first.wav", &["--block-size", "1"]);
+    let (second_output, second_wav) = run_output(&second, "second.wav", &["--block-size", "256"]);
+
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        stderr(&first_output)
+    );
+    assert!(
+        second_output.status.success(),
+        "stderr: {}",
+        stderr(&second_output)
+    );
+    assert_eq!(fs::read(first_wav).unwrap(), fs::read(second_wav).unwrap());
+}
+
+#[test]
+fn spec_6_3_stage6_runtime_error_preserves_previous_output() {
+    let source = TempSource::new(
+        "stage6-runtime",
+        "let out = feedback(previous, 0) { 1 / (sine(480) + 1) + previous }; render 2ms;",
+    );
+    let wav_path = output_path(&source, "runtime.wav");
+    fs::write(&wav_path, b"original").expect("the existing output should be written");
+    let (output, _) = run_output(&source, "runtime.wav", &["--force", "--block-size", "3"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("error[E4001]"));
+    assert!(stderr(&output).contains("sample index: 75"));
+    assert_eq!(fs::read(&wav_path).unwrap(), b"original");
+    assert_no_temporary_files(&source);
+}

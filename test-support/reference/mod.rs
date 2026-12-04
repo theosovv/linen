@@ -10,6 +10,7 @@ use linen::syntax::{BinaryOp, UnaryOp};
 pub enum ReferenceErrorKind {
     NonFiniteFrequency,
     NonFinitePosition,
+    NonFiniteState,
     NonFiniteOutput,
 }
 
@@ -25,11 +26,17 @@ pub enum ReferenceFrame {
     Stereo([f32; 2]),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ReferenceNoiseState {
     seed: u64,
     state: u64,
     initialized: bool,
+    one_pole_history: f64,
+    biquad_history: [f64; 4],
+    delay_buffer: Vec<f32>,
+    delay_cursor: usize,
+    feedback_initial: f32,
+    feedback_current: f32,
 }
 
 pub struct ReferenceInterpreter {
@@ -93,6 +100,28 @@ enum ReferenceExprKind {
         seed: Box<ReferenceExpr>,
         state: usize,
     },
+    OnePoleLowpass {
+        input: Box<ReferenceExpr>,
+        cutoff: Box<ReferenceExpr>,
+        state: usize,
+    },
+    BiquadLowpass {
+        input: Box<ReferenceExpr>,
+        cutoff: Box<ReferenceExpr>,
+        q: Box<ReferenceExpr>,
+        state: usize,
+    },
+    Delay {
+        input: Box<ReferenceExpr>,
+        seconds: Box<ReferenceExpr>,
+        state: usize,
+    },
+    Feedback {
+        id: BindingId,
+        initial: Box<ReferenceExpr>,
+        body: Box<ReferenceExpr>,
+        state: usize,
+    },
     Unary {
         operator: UnaryOp,
         operand: Box<ReferenceExpr>,
@@ -140,6 +169,12 @@ impl ReferenceBuilder {
             seed: 0,
             state: 0,
             initialized: false,
+            one_pole_history: 0.0,
+            biquad_history: [0.0; 4],
+            delay_buffer: Vec::new(),
+            delay_cursor: 0,
+            feedback_initial: 0.0,
+            feedback_current: 0.0,
         });
         state
     }
@@ -178,6 +213,11 @@ impl ReferenceInterpreter {
         for state in &mut self.noise {
             state.initialized = false;
             state.state = state.seed;
+            state.one_pole_history = 0.0;
+            state.biquad_history = [0.0; 4];
+            state.delay_buffer.fill(0.0);
+            state.delay_cursor = 0;
+            state.feedback_current = state.feedback_initial;
         }
     }
 
@@ -342,6 +382,39 @@ fn lower_expr(
                     state: builder.noise(),
                 }
             }
+            BuiltinId::ONE_POLE_LOWPASS => {
+                assert_eq!(
+                    arguments.len(),
+                    2,
+                    "one-pole must have two checked arguments"
+                );
+                ReferenceExprKind::OnePoleLowpass {
+                    input: Box::new(lower_expr(&arguments[0], program, builder)),
+                    cutoff: Box::new(lower_expr(&arguments[1], program, builder)),
+                    state: builder.noise(),
+                }
+            }
+            BuiltinId::BIQUAD_LOWPASS => {
+                assert_eq!(
+                    arguments.len(),
+                    3,
+                    "biquad must have three checked arguments"
+                );
+                ReferenceExprKind::BiquadLowpass {
+                    input: Box::new(lower_expr(&arguments[0], program, builder)),
+                    cutoff: Box::new(lower_expr(&arguments[1], program, builder)),
+                    q: Box::new(lower_expr(&arguments[2], program, builder)),
+                    state: builder.noise(),
+                }
+            }
+            BuiltinId::DELAY => {
+                assert_eq!(arguments.len(), 2, "delay must have two checked arguments");
+                ReferenceExprKind::Delay {
+                    input: Box::new(lower_expr(&arguments[0], program, builder)),
+                    seconds: Box::new(lower_expr(&arguments[1], program, builder)),
+                    state: builder.noise(),
+                }
+            }
             _ => panic!("unsupported reference builtin"),
         },
         TypedExprKind::FunctionCall {
@@ -392,6 +465,20 @@ fn lower_expr(
         },
         TypedExprKind::LiftFloatToSig(inner) => {
             ReferenceExprKind::Lift(Box::new(lower_expr(inner, program, builder)))
+        }
+        TypedExprKind::Feedback {
+            id, initial, body, ..
+        } => {
+            builder.register(*id);
+            let initial = Box::new(lower_expr(initial, program, builder));
+            let state = builder.noise();
+            let body = Box::new(lower_expr(body, program, builder));
+            ReferenceExprKind::Feedback {
+                id: *id,
+                initial,
+                body,
+                state,
+            }
         }
     };
     ReferenceExpr { kind, ty: expr.ty }
@@ -567,6 +654,139 @@ fn eval(
             let sample = ((z >> 40) as u32) as f32 / 8_388_608.0 - 1.0;
             Ok(ReferenceValue::Signal(sample))
         }
+        ReferenceExprKind::OnePoleLowpass {
+            input,
+            cutoff,
+            state,
+        } => {
+            let input = signal_value(eval(
+                input,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let cutoff = signal_value(eval(
+                cutoff,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let sample = reference_one_pole_transition(
+                &mut noise[*state],
+                input,
+                cutoff,
+                sample_rate,
+                sample_index,
+            )?;
+            Ok(ReferenceValue::Signal(sample))
+        }
+        ReferenceExprKind::BiquadLowpass {
+            input,
+            cutoff,
+            q,
+            state,
+        } => {
+            let input = signal_value(eval(
+                input,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let cutoff = signal_value(eval(
+                cutoff,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let q = signal_value(eval(q, values, phases, noise, sample_index, sample_rate)?);
+            let sample = reference_biquad_transition(
+                &mut noise[*state],
+                input,
+                cutoff,
+                q,
+                sample_rate,
+                sample_index,
+            )?;
+            Ok(ReferenceValue::Signal(sample))
+        }
+        ReferenceExprKind::Delay {
+            input,
+            seconds,
+            state,
+        } => {
+            let input = signal_value(eval(
+                input,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let seconds = float_value(eval(
+                seconds,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let frames = (seconds * f64::from(sample_rate)).round();
+            assert!(frames.is_finite() && frames > 0.0);
+            let sample = reference_delay_transition(
+                &mut noise[*state],
+                input,
+                frames as usize,
+                sample_index,
+            )?;
+            Ok(ReferenceValue::Signal(sample))
+        }
+        ReferenceExprKind::Feedback {
+            id,
+            initial,
+            body,
+            state,
+        } => {
+            let initial = float_value(eval(
+                initial,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            let initial = initial as f32;
+            assert!(initial.is_finite());
+            if !noise[*state].initialized {
+                noise[*state].feedback_initial = initial;
+                noise[*state].feedback_current = initial;
+                noise[*state].initialized = true;
+            }
+            values[id.index()] = Some(ReferenceValue::Signal(noise[*state].feedback_current));
+            let current = signal_value(eval(
+                body,
+                values,
+                phases,
+                noise,
+                sample_index,
+                sample_rate,
+            )?);
+            if !current.is_finite() {
+                return Err(ReferenceError {
+                    kind: ReferenceErrorKind::NonFiniteState,
+                    sample_index,
+                });
+            }
+            noise[*state].feedback_current = current;
+            Ok(ReferenceValue::Signal(current))
+        }
         ReferenceExprKind::Unary { operator, operand } => {
             let operand = eval(operand, values, phases, noise, sample_index, sample_rate)?;
             match (operator, operand) {
@@ -649,6 +869,112 @@ fn eval(
             Ok(ReferenceValue::Signal(value as f32))
         }
     }
+}
+
+fn stage6_state_error(sample_index: u64) -> ReferenceError {
+    ReferenceError {
+        kind: ReferenceErrorKind::NonFiniteState,
+        sample_index,
+    }
+}
+
+fn reference_one_pole_transition(
+    state: &mut ReferenceNoiseState,
+    input: f32,
+    cutoff: f32,
+    sample_rate: u32,
+    sample_index: u64,
+) -> Result<f32, ReferenceError> {
+    if !input.is_finite() || !cutoff.is_finite() {
+        return Err(stage6_state_error(sample_index));
+    }
+
+    let input = f64::from(input);
+    let cutoff = f64::from(cutoff);
+    let nyquist = f64::from(sample_rate) / 2.0;
+    let (output, history) = if cutoff <= 0.0 {
+        (0.0, 0.0)
+    } else if cutoff >= nyquist {
+        (input, 0.0)
+    } else {
+        let coefficient =
+            1.0 - (-2.0 * std::f64::consts::PI * cutoff / f64::from(sample_rate)).exp();
+        let output = state.one_pole_history + coefficient * (input - state.one_pole_history);
+        (output, output)
+    };
+    let sample = output as f32;
+    if !output.is_finite() || !history.is_finite() || !sample.is_finite() {
+        return Err(stage6_state_error(sample_index));
+    }
+
+    state.one_pole_history = history;
+    Ok(sample)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reference_biquad_transition(
+    state: &mut ReferenceNoiseState,
+    input: f32,
+    cutoff: f32,
+    q: f32,
+    sample_rate: u32,
+    sample_index: u64,
+) -> Result<f32, ReferenceError> {
+    if !input.is_finite() || !cutoff.is_finite() || !q.is_finite() {
+        return Err(stage6_state_error(sample_index));
+    }
+
+    let input = f64::from(input);
+    let cutoff = f64::from(cutoff);
+    let q = f64::from(q).max(f64::from(f32::EPSILON));
+    let nyquist = f64::from(sample_rate) / 2.0;
+    let (output, history) = if cutoff <= 0.0 {
+        (0.0, [0.0; 4])
+    } else if cutoff >= nyquist {
+        (input, [0.0; 4])
+    } else {
+        let [x1, x2, y1, y2] = state.biquad_history;
+        let w0 = 2.0 * std::f64::consts::PI * cutoff / f64::from(sample_rate);
+        let alpha = w0.sin() / (2.0 * q);
+        let cosine = w0.cos();
+        let a0 = 1.0 + alpha;
+        let b0 = (1.0 - cosine) / 2.0 / a0;
+        let b1 = (1.0 - cosine) / a0;
+        let b2 = b0;
+        let a1 = -2.0 * cosine / a0;
+        let a2 = (1.0 - alpha) / a0;
+        let output = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        (output, [input, x1, output, y1])
+    };
+    let sample = output as f32;
+    if !output.is_finite() || !sample.is_finite() || history.iter().any(|value| !value.is_finite())
+    {
+        return Err(stage6_state_error(sample_index));
+    }
+
+    state.biquad_history = history;
+    Ok(sample)
+}
+
+fn reference_delay_transition(
+    state: &mut ReferenceNoiseState,
+    input: f32,
+    frames: usize,
+    sample_index: u64,
+) -> Result<f32, ReferenceError> {
+    if !input.is_finite() {
+        return Err(stage6_state_error(sample_index));
+    }
+    assert!(frames > 0);
+    if state.delay_buffer.len() != frames {
+        state.delay_buffer = vec![0.0; frames];
+    }
+    state.initialized = true;
+
+    let output = state.delay_buffer[state.delay_cursor];
+    state.delay_buffer[state.delay_cursor] = input;
+    state.delay_cursor = (state.delay_cursor + 1) % frames;
+    Ok(output)
 }
 
 fn reference_poly_blep(phase: f64, dt: f64) -> f64 {

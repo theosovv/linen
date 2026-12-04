@@ -3,8 +3,8 @@
 > Единый источник правды для разработки с ИИ-агентом. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Архитектурные решения дополнительно фиксируются в `docs/adr/`.
 
-- Версия спецификации: 0.7.0
-- Дата: 2026-11-22
+- Версия спецификации: 0.8.0
+- Дата: 2026-11-25
 - Рабочее название: **linen**
 - Репозиторий: `linen`
 - Расширение файлов: `.ln`
@@ -12,7 +12,7 @@
 - Основной язык реализации: **Rust**
 - Характер проекта: исследовательский некоммерческий проект для собственной разработки без дедлайна
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5 и корректирующий подэтап 5D завершены. По спецификации 0.7.0 реализованы naive phase oscillators, arithmetic builtins, `Stereo`/`pan`, interleaved VM/WAV, deterministic noise и отдельные `saw_polyblep`/`square_polyblep`; прежние naive samples сохранены. Все 254 integration + 2 allocation tests, общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены. По спецификации 0.8.0 реализованы naive и PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` с memory budget и `feedback` с односемпловой задержкой. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят
 
 ## 0. Как читать документ
 
@@ -496,7 +496,7 @@ render 4s;
 
 Повторный рендер того же скомпилированного графа после `reset()` обязан начинаться с исходного состояния. Случайные узлы будущих этапов должны иметь явный seed или получать его из явного `RenderConfig`. Скрытый системный random запрещён. Подробный state transition зафиксирован в ADR 0006.
 
-Циклы разрешены только через узлы с задержкой. Конструкция вида `let x = x + 1` невозможна из-за отсутствия forward reference. Будущий `feedback` обязан включать задержку минимум на один семпл и иметь явное начальное состояние.
+Циклы разрешены только через узлы с задержкой. Конструкция вида `let x = x + 1` невозможна из-за отсутствия forward reference. На этапе 6 `feedback` содержит обязательную односемпловую задержку и явное начальное состояние по §4.8.6 и ADR 0008.
 
 ### 4.8.1. Базовые осцилляторы и arithmetic builtins — этап 5
 
@@ -664,9 +664,114 @@ phase = (phase + phase_step).rem_euclid(1.0)
 
 Каждый вызов получает fresh state по общим function rules, shared binding сохраняет один узел, `reset()` возвращает phase к нулю. Каждый узел требует один audio register, один state slot и одну `f64` phase; capability — `CoreAudio`. Дополнительные tables, buffers, delay, latency и steady-state allocations отсутствуют. Origin узла — frequency expression с inner-to-outer call chain. Точная архитектура, граница будущей stdlib и spectral acceptance — ADR 0016.
 
+### 4.8.5. One-pole и RBJ lowpass — этап 6
+
+Этап 6 добавляет builtins:
+
+```text
+one_pole_lowpass(input: Sig, cutoff: Sig): Sig
+biquad_lowpass(input: Sig, cutoff: Sig, q: Sig): Sig
+```
+
+`Float` аргументы автоматически поднимаются в `Sig`. Каждый вызов и каждое function-body инстанцирование получают свежую историю; shared binding сохраняет один узел. Input и параметры проверяются на конечность на каждом frame в порядке объявления аргументов: input, затем cutoff, затем q. NaN/Inf возвращают `E4001` с primary span полного builtin call, inner-to-outer call origins и zero-based frame index; состояние не меняется.
+
+Для конечного cutoff используется `nyquist = sample_rate / 2`. При `cutoff <= 0` оба фильтра выдают ноль и очищают историю; при `cutoff >= nyquist` оба выдают input и очищают историю. Difference equations применяются только внутри открытого интервала `(0, nyquist)`. Для biquad конечный Q ограничивается снизу `Q = max(q, f32::EPSILON as f64)` без верхнего clamp.
+
+Внутренние вычисления и история фильтров используют `f64`; input переводится из `f32`, результат преобразуется в `f32` после вычисления. Новые output и все элементы истории проверяются на конечность, включая результат conversion, до одного атомарного state commit. Нечисловой результат даёт ту же `E4001` без изменения старого состояния. `reset()` очищает историю. Каждый узел требует один audio register, один state slot и capability `CoreAudio`; logical state — одна `f64` у one-pole и четыре `f64` у biquad.
+
+One-pole начинается с `y_prev = 0` и внутри рабочего диапазона использует:
+
+```text
+a = 1 − exp(−2π × cutoff / sample_rate)
+y = y_prev + a × (x − y_prev)
+y_prev = y
+```
+
+Для impulse `x = [1, 0, 0, ...]` внутри диапазона независимый expected — `y[n] = a × (1 − a)^n`.
+
+Biquad использует прямую RBJ lowpass form с начальным `x1 = x2 = y1 = y2 = 0`:
+
+```text
+w0 = 2π × cutoff / sample_rate
+alpha = sin(w0) / (2 × Q)
+cos_w0 = cos(w0)
+
+b0 = ((1 − cos_w0) / 2) / (1 + alpha)
+b1 = (1 − cos_w0) / (1 + alpha)
+b2 = b0
+a1 = (−2 × cos_w0) / (1 + alpha)
+a2 = (1 − alpha) / (1 + alpha)
+
+y = b0 × x + b1 × x1 + b2 × x2 − a1 × y1 − a2 × y2
+x2 = x1
+x1 = x
+y2 = y1
+y1 = y
+```
+
+Coefficient normalization выполняется именно через общий `a0 = 1 + alpha`; все промежуточные values — `f64`. Coefficient smoothing, highpass/bandpass и другие filters не добавляются. Origin обоих runtime nodes — полный builtin call. Подробная архитектура и проверки — ADR 0017.
+
+### 4.8.6. Статический delay и feedback — этап 6
+
+#### Delay
+
+```text
+delay(input: Sig, seconds: Float): Sig
+```
+
+`seconds` известен при graph construction и выражается в секундах; суффиксы `s`/`ms` вне `render` не добавляются. Общие `E2104`/`E2105` сохраняют приоритет для compile-time arithmetic и нечисловых значений. Конечное seconds обязано быть строго положительным. Frame count вычисляется как `round(seconds × sample_rate)` с половинами от нуля; ноль, отрицательное значение, `-0` и округление в ноль дают новую `E2108` с primary seconds expression и активной inner-to-outer call chain. Mathematical frame count обязан помещаться в `usize`, иначе возвращается `E4002` с тем же origin. `check` использует 48 000 Hz, compile/run — выбранный sample rate. Parameter-dependent seconds проверяются при каждой function конкретизации; известные values проверяются и в невызванных функциях.
+
+Delay владеет ring buffer ровно из `frames` нулевых `f32` и zero-based write cursor. На каждом frame сначала проверяется input. NaN/Inf возвращают `E4001` с primary полного delay call, call origins и absolute frame index без изменения buffer/cursor. Для конечного input:
+
+```text
+output = buffer[cursor]
+buffer[cursor] = input
+cursor = (cursor + 1) mod frames
+```
+
+Следовательно `y[n] = 0` при `n < frames`, затем `y[n] = x[n − frames]`; минимальная задержка — один frame. `reset()` заполняет buffer нулями и возвращает cursor к нулю без allocations. Каждый delay получает один audio register, один state slot, fixed cursor state и call-specific `delay_buffer_frames`; capability — `Delay`.
+
+`RenderConfig` и `VmConfig` содержат `max_delay_buffer_bytes: usize = 67_108_864` (64 MiB). Budget ограничивает сумму checked `frames × size_of::<f32>()` всех delay lines и не включает Rust enum/Vec overhead. Ноль разрешён и запрещает любой delay. Превышение при compile/run — `E4004` с primary seconds expression первого delay, который превышает оставшийся budget в canonical lowering order, и call chain. `check` этот protective budget не применяет. VM creation повторно проверяет budget ручного/повреждённого bytecode до выделения delay buffers и возвращает typed creation error. Frames не clamp’ятся, нового CLI flag нет.
+
+#### Feedback
+
+Грамматика primary expression расширяется:
+
+```ebnf
+feedback_expr = "feedback", "(", identifier, ",", expr, ")", block_expr ;
+primary_expr  = number | identifier | "(", expr, ")" | block_expr | feedback_expr ;
+```
+
+Пример:
+
+```linen
+let out = feedback(previous, 0) {
+  input + previous * 0.5
+};
+```
+
+Initial обязан иметь тип `Float` и проходит общие checked `f64` и checked `f32` conversion правила с `E2104`/`E2105`; Sig initial запрещён. Body ожидает `Sig`, поэтому Float body автоматически поднимается. Self-name имеет тип `Sig`, получает собственный `BindingId` и виден только в body; оно невидимо в initial и снаружи. Binder и locals непосредственно body образуют один scope, duplicate запрещён, shadowing внешнего имени и вложенные blocks следуют общим правилам. Feedback остаётся expression и не является function/higher-order call.
+
+Feedback содержит обязательную задержку ровно один frame. Для initial `i` и body `f(previous)`:
+
+```text
+state = i before first frame
+
+previous = state
+current = f(previous)
+state = current
+output = current
+```
+
+Таким образом `previous[0] = initial`, а `previous[n] = current[n − 1]` при `n > 0`. Отдельный `delay` для безопасности не обязателен и нужен только для более длинной истории. Мгновенный self-cycle отсутствует по построению; неиспользованный self-name не меняет protocol.
+
+IR получает paired `FeedbackRead`/`FeedbackWrite`, codegen — две instructions с общим `StateId`. Read создаётся до body и не зависит от текущего body; write ссылается на state identity и вычисленный body, возвращает current и сохраняет обычный canonical evaluation order. Verifier требует ровно один read и один write в правильном порядке для каждого feedback state; прежнее правило строго предшествующих inputs отклоняет повреждённые мгновенные циклы.
+
+Initial сохраняется как `f32`. Нечисловой current при write возвращает `E4001` с primary итогового body expression, call origins и absolute frame index; state не меняется. Read origin — полный feedback expression. Каждый feedback expression и каждое function инстанцирование получают fresh state, shared binding сохраняет одну pair, `reset()` восстанавливает initial. Пара требует один state slot и один `f32`; capability — `Delay`, дополнительные buffers и steady-state allocations отсутствуют. Подробная архитектура — ADR 0008.
+
 ### 4.9. Единицы измерения
 
-`Hz`, `Seconds`, `Samples` рассматриваются как будущие номинальные типы. Полноценная dimensional analysis в ближайшие этапы не входит. До отдельного ADR пользовательские частоты и время используют `Float`; суффиксы `s` и `ms` разрешены только в `render`.
+`Hz`, `Seconds`, `Samples` рассматриваются как будущие номинальные типы. Полноценная dimensional analysis в ближайшие этапы не входит. До отдельного ADR пользовательские частоты и время используют `Float`; суффиксы `s` и `ms` разрешены только в `render`, включая отсутствие duration-суффиксов у `delay` на этапе 6.
 
 ## 5. Архитектура
 
@@ -906,7 +1011,7 @@ CallOrigin
   function: FunctionId
   call_span: SourceSpan                  # полный direct/pipeline call
 
-NodeOp (этапы 3–5)
+NodeOp (этапы 3–6)
   ConstFloat(f64)
   LiftFloatToSig(NodeId)
   Neg(NodeId)
@@ -924,37 +1029,43 @@ NodeOp (этапы 3–5)
   Stereo(NodeId, NodeId)
   Pan(NodeId, NodeId)
   Noise { seed: NodeId, stream: RandomStreamId }
+  OnePoleLowpass { input: NodeId, cutoff: NodeId }
+  BiquadLowpass { input: NodeId, cutoff: NodeId, q: NodeId }
+  Delay { input: NodeId, seconds: NodeId, frames: usize }
+  FeedbackRead { initial: NodeId }
+  FeedbackWrite { state: NodeId, value: NodeId }  # state ссылается на FeedbackRead
 ```
 
 Требования:
 
 - `NodeId` — zero-based Vec index, стабильный только внутри одной конкретной версии графа; `Node.id` совпадает с фактическим index;
-- каждый input ссылается на существующий узел с индексом строго меньше consuming node, поэтому canonical graph ацикличен и не требует topological sort в codegen;
+- каждый input ссылается на существующий узел с индексом строго меньше consuming node, поэтому canonical graph ацикличен и не требует topological sort в codegen. `FeedbackWrite.state` также обязан ссылаться на строго предшествующий `FeedbackRead`; это state identity, а не чтение текущего body;
 - `ValueType` включает `Float`, `Sig` и начиная с этапа 5 `Stereo`. `ConstFloat` и scalar arithmetic имеют тип `Float`; `LiftFloatToSig` переводит `Float` в `Sig`; signal arithmetic сохраняет `Sig`; phase ops принимают и возвращают `Sig`; `Stereo`/`Pan` принимают `Sig` inputs и возвращают `Stereo`; `Noise.seed` — checked `Float` constant, а результат — `Sig`;
+- filter inputs имеют тип `Sig`, результат — `Sig`. `Delay.input` — `Sig`, `Delay.seconds` — checked `Float` constant, `frames > 0`, результат — `Sig`. Согласованность seconds/frames с выбранным sample rate проверяется lowering. `FeedbackRead.initial` — checked finite `Float` constant, представимый как `f32`; `FeedbackRead`/`FeedbackWrite` и `FeedbackWrite.value` имеют тип `Sig`; paired state разделяет один logical slot;
 - входы binary IR operation имеют одинаковый тип, совпадающий с результатом: mixed arithmetic уже содержит явные `LiftFloatToSig` nodes. `Stereo` не участвует в arithmetic/unary ops. Scalar arithmetic остаётся `f64`, audio channels — `f32`;
 - `roots` содержит value каждого top-level binding в declaration order, включая bindings, не используемые в `out`. Начиная с этапа 4 он также содержит value каждого user-call аргумента и каждого local `let` в момент eager-вычисления; внутренние roots предшествуют root enclosing binding. Это сохраняет вычисление и runtime-error ordering даже неиспользуемых parameters/locals. Несколько roots могут содержать один `NodeId` как sharing;
 - `output` — value binding `out`, обязан входить в `roots` и иметь тип `Sig` или `Stereo`; `render_samples` копируется из Typed AST и означает frames;
 - все узлы достижимы хотя бы из одного root. Unreachable nodes будущих passes требуют отдельного контракта; dead-node elimination отсутствует;
-- lowering обрабатывает declarations, arguments и operands слева направо. Identifier reference повторно использует `NodeId` resolved binding; `Group` прозрачен. User call инстанцирует тело по ADR 0007: args до входа в функцию, locals в исходном порядке, fresh body/state nodes на каждый вызов. Arithmetic sugar этапа 5 сохраняет one-time args и sharing. CSE, constant folding, reordering и другие optimizations не выполняются;
+- lowering обрабатывает declarations, arguments и operands слева направо. Identifier reference повторно использует `NodeId` resolved binding; `Group` прозрачен. User call инстанцирует тело по ADR 0007: args до входа в функцию, locals в исходном порядке, fresh body/state nodes на каждый вызов. Arithmetic sugar этапа 5 сохраняет one-time args и sharing. Feedback lowering создаёт read до body и write после body по ADR 0008. CSE, constant folding, reordering и другие optimizations не выполняются;
 - после оптимизирующего pass в будущем ID могут измениться;
 - каждый исходный IR-узел имеет валидный primary `SourceSpan`; origin не влияет на звук. Без inlining `inlined_from` пуст. При inlining chain упорядочен от внутреннего к внешнему вызову, каждый `CallOrigin` содержит resolved `FunctionId` и полный call span;
 - аргументы получают origin своего call-site/outer context, но не frame вызываемой ими функции. Shared/captured nodes не переписывают origin;
-- origin всех frequency-based oscillator nodes указывает на frequency expression; origin `Pan` — на position expression для стабильной `E4001`. Полный call span остаётся в Typed AST и `inlined_from`. Origin остальных и synthetic arithmetic nodes соответствует их Typed expression либо полному builtin call по ADR 0013;
+- origin всех frequency-based oscillator nodes указывает на frequency expression; origin `Pan` — на position expression для стабильной `E4001`. Origin filters/delay — полный builtin call; origin feedback read — полный feedback expression, write — итоговое body expression. Полный call span остаётся в Typed AST и `inlined_from`. Origin остальных и synthetic arithmetic nodes соответствует их Typed expression либо полному builtin call по ADR 0013;
 - `RandomStreamId` в `Noise` согласован с checked constant seed по ADR 0015 и не выводится из NodeId;
-- `verify` дополнительно проверяет каждый inline call span. `FunctionId` соответствие определению проверяется через Typed AST/`SymbolStorage` и lowering tests;
+- `verify` дополнительно проверяет каждый inline call span, delay domain/frames и feedback pairing/order. `FunctionId` соответствие определению проверяется через Typed AST/`SymbolStorage` и lowering tests;
 - после optimization нельзя сохранять заведомо ложный span: при объединении узлов сохраняется точный origin либо явный merged/unknown origin по правилам соответствующего ADR;
 - source origin используется diagnostics/debug info, но может отсутствовать в compact production bytecode;
 - сериализуемый стабильный формат IR на старте отсутствует.
 
-Каждый добавленный IR op имеет центральный descriptor с runtime capability и resource model. Существующие capabilities — `CoreAudio` и, начиная с этапа 5, `Multichannel` для `Stereo`/`Pan`; пустое перечисление будущих возможностей не создаётся. `ResourceModel` указывает scalar registers, audio registers, state slots и state bytes на node. Const/scalar ops требуют один scalar register; lift/signal ops — один audio register; каждый phase oscillator дополнительно требует один state slot и одну `f64` phase. `Stereo`/`Pan` требуют два audio registers без state; `Noise` — один audio register, один state slot и initial/current `u64`. Arithmetic sugar получает resources фактически lowered nodes. Metadata согласованы с builtin descriptors; buffer bytes дополнительно зависят от maximum block size.
+Каждый добавленный IR op имеет центральный descriptor с runtime capability и resource model. Существующие capabilities — `CoreAudio`, начиная с этапа 5 `Multichannel` для `Stereo`/`Pan` и начиная с этапа 6 `Delay` для delay/feedback; пустое перечисление будущих возможностей не создаётся. `ResourceModel` указывает scalar registers, audio registers, state slots и fixed logical state bytes на node. Const/scalar ops требуют один scalar register; lift/signal ops — один audio register; каждый phase oscillator дополнительно требует один state slot и одну `f64` phase. `Stereo`/`Pan` требуют два audio registers без state; `Noise` — один audio register, один state slot и initial/current `u64`. Filters требуют один audio register/state slot и одну либо четыре `f64`; feedback pair — один state slot/`f32`, причём только read учитывает slot в resource sum. `NodeDescriptor` отдельно сообщает `delay_buffer_frames`; checked bytes и total budget вычисляются без переполнения. Arithmetic sugar получает resources фактически lowered nodes. Metadata согласованы с builtin descriptors; audio buffer bytes дополнительно зависят от maximum block size.
 
-`verify(graph, sources)` возвращает структурированную ошибку и проверяет IDs, input references/order, типы, finite constants, roots/output и channel type, reachability, seed/stream consistency и разрешимость origins в исходной `SourceMap`, включая offsets и UTF-8 boundaries. Нарушение — internal compiler invariant с typed compile error и CLI exit `3`, а не source diagnostic, молчаливый fallback или panic на пользовательской программе. Подробная архитектура — ADR 0004, 0013–0016.
+`verify(graph, sources)` возвращает структурированную ошибку и проверяет IDs, input references/order, типы, finite constants, roots/output и channel type, reachability, seed/stream consistency, delay/feedback invariants и разрешимость origins в исходной `SourceMap`, включая offsets и UTF-8 boundaries. Нарушение — internal compiler invariant с typed compile error и CLI exit `3`, а не source diagnostic, молчаливый fallback или panic на пользовательской программе. Отдельная `verify_delay_budget(graph, limit)` возвращает source `E4004` до VM allocation по ADR 0008. Подробная архитектура — ADR 0004, 0008, 0013–0017.
 
 ### 5.7. Bytecode и VM
 
 VM регистровая и блочная. Различаются typed scalar registers (`f64`), audio registers (`f32` buffers), node state slots и один либо два dedicated output audio registers. `ScalarRegister`, `AudioRegister` и `StateId` имеют отдельные zero-based index spaces. Каждый audio register хранит один канал; `Stereo` value занимает явную пару registers.
 
-Bytecode этапов 3–5:
+Bytecode этапов 3–6:
 
 ```text
 Bytecode
@@ -984,23 +1095,29 @@ Triangle      dst_audio, freq_operand, state
 MakeStereo    dst_left, dst_right, src_left, src_right
 Pan           dst_left, dst_right, input_operand, position_operand
 Noise         dst_audio, stream: RandomStreamId, state
+OnePoleLowpass dst_audio, input_operand, cutoff_operand, state
+BiquadLowpass  dst_audio, input_operand, cutoff_operand, q_operand, state
+Delay         dst_audio, input_operand, frames: usize, state
+FeedbackRead  dst_audio, initial: f32, state
+FeedbackWrite dst_audio, value_operand, state
 SetOutput     src_audio
 SetStereoOutput src_left, src_right
 
 Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 ```
 
-Физический layout закреплён ADR 0005 и 0014 и не является stable ABI. Codegen выделяет scalar register на scalar node, один audio register на mono audio node и пару на stereo node в canonical order. Stateful nodes получают последовательные уникальные `StateId`; dedicated output layout получает один или два registers. Ровно одна финальная `SetOutput`/`SetStereoOutput` копирует каналы в dedicated output registers; другие instructions не пишут в них. Buffer reuse и optimizations отсутствуют.
+Физический layout закреплён ADR 0005, 0008, 0014 и 0017 и не является stable ABI. Codegen выделяет scalar register на scalar node, один audio register на mono audio node и пару на stereo node в canonical order. Oscillator/noise/filter/delay nodes получают последовательные уникальные `StateId`; каждая feedback read/write pair получает один общий `StateId`, связанный с `FeedbackRead` node identity. Dedicated output layout получает один или два registers. Ровно одна финальная `SetOutput`/`SetStereoOutput` копирует каналы в dedicated output registers; другие instructions не пишут в них. Buffer reuse и optimizations отсутствуют.
 
-Обычный codegen сохраняет explicit lifts и использует audio operands для signal arithmetic и oscillator/pan inputs. Verifier и VM также допускают scalar `Operand` у mono audio operations; scalar path и signal path обязаны согласовываться в пределах численного допуска. Скалярные вычисления используют `f64`, audio channels — `f32`; dynamic division сохраняет IEEE 754. `Noise` не получает runtime operand: checked stream ID переносится из IR.
+Обычный codegen сохраняет explicit lifts и использует audio operands для signal arithmetic и oscillator/pan/filter/delay/feedback inputs. Verifier и VM также допускают scalar `Operand` у mono audio operations; scalar path и signal path обязаны согласовываться в пределах численного допуска. Скалярные вычисления используют `f64`, audio channels — `f32`; dynamic division сохраняет IEEE 754. `Noise` не получает runtime operand: checked stream ID переносится из IR. `Delay` переносит checked positive frames, но не читает seconds во время render.
 
-`debug_origins = Some` содержит ровно один валидный `NodeOrigin` на instruction. Codegen получает origin полного out value для финальной output instruction отдельно от output node, поэтому oscillator/pan origin не подменяет полный out span. `None` обозначает compact bytecode. Stripping debug info не меняет instructions, state/register/channel layout или звук. Bytecode не считается стабильным ABI; любой сохраняемый формат, если появится отдельной задачей, имеет явную bytecode/VM version.
+`debug_origins = Some` содержит ровно один валидный `NodeOrigin` на instruction. Codegen получает origin полного out value для финальной output instruction отдельно от output node, поэтому oscillator/pan origin не подменяет полный out span. `None` обозначает compact bytecode. Stripping debug info не меняет instructions, state/register/channel/delay layout или звук. Bytecode не считается стабильным ABI; любой сохраняемый формат, если появится отдельной задачей, имеет явную bytecode/VM version.
 
 Правила bytecode verifier:
 
 - тип и диапазон каждого register index проверяются до исполнения; каждый input инициализирован предыдущей instruction;
 - operands соответствуют instruction, `ConstScalar` finite, dedicated output registers не записываются обычными instructions;
-- каждый `StateId` существует, принадлежит ровно одному stateful oscillator/noise instruction, и все state slots покрыты;
+- каждый `StateId` существует и все state slots покрыты. Oscillator/noise/filter/delay state принадлежит ровно одной instruction; feedback state — ровно одной `FeedbackRead` и одной последующей `FeedbackWrite`, без других consumers;
+- `Delay.frames > 0`; checked total `frames × size_of::<f32>()` не переполняется. Protective budget дополнительно проверяется с `VmConfig` перед runtime allocations;
 - существует ровно одна финальная output instruction с инициализированными src channels, согласованным `OutputLayout` и in-range dedicated outputs;
 - stereo instructions проверяют оба dst/src registers; noise stream является допустимым explicit ID;
 - structural verifier не требует `SourceMap`; origin verifier дополнительно проверяет количество и валидность retained spans в исходной карте;
@@ -1009,24 +1126,25 @@ Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 
 Правила VM:
 
-- `VmConfig` содержит validated `sample_rate` и `block_size`; последний является maximum frames и включает обязательные размеры `1`, `3`, `64`, `128`, `256`;
-- audio register содержит буфер максимальной frame length, выбранной при создании VM; все buffers/registers/state выделяются при создании, arithmetic overflow и Vec capacity limits проверяются до verifier metadata и runtime allocations;
+- `VmConfig` содержит validated `sample_rate`, `block_size` и `max_delay_buffer_bytes`; block size является maximum frames и включает обязательные размеры `1`, `3`, `64`, `128`, `256`; нулевой delay budget разрешён;
+- audio register содержит буфер максимальной frame length, выбранной при создании VM; все buffers/registers/state выделяются при создании, arithmetic overflow, Vec capacity limits и total delay budget проверяются до verifier metadata и runtime allocations;
 - `render_into(&mut [f32])` принимает mono samples либо interleaved stereo по ADR 0014. Пустой блок — no-op; odd stereo slice и превышение `block_size × channels` — typed error до dispatch;
 - для каждого frame instructions исполняются в Vec order, затем VM переходит к следующему frame. Scalar instructions повторяются на каждом frame без отдельной оптимизации. Это сохраняет fail-fast порядок reference и делает первый runtime diagnostic независимым от block partition;
-- состояние узла индексируется отдельным `StateId`, а не `NodeId` или номером инструкции;
+- состояние узла индексируется отдельным `StateId`, а не `NodeId` или номером инструкции; feedback read/write намеренно разделяют один проверенный ID;
 - каждый phase oscillator вызывает свой production DSP transition на каждом frame. Nonfinite frequency возвращает structured VM error с instruction/state/absolute frame index и не меняет phase ошибочного oscillator;
 - `Pan` аналогично сообщает nonfinite position с origin instruction и frame index. `Noise` продвигает explicit SplitMix64 stream один раз на frame;
+- filters, delay и feedback write проверяют вход/параметры/новое состояние по §4.8.5–§4.8.6. Нечисловое значение возвращает structured VM error с instruction/state/absolute frame index; state, delay buffer и cursor не меняются на ошибочном frame;
 - финальная output instruction возвращает structured `NonFiniteOutput` с absolute frame index до перехода к следующему frame. Stereo проверяет left, затем right. Все bindings текущего frame уже вычислены, поэтому прежний приоритет parameter errors над output error сохраняется;
 - VM отслеживает absolute zero-based frame index между variable-size calls. После успешного dispatch dedicated channels копируются в caller slice с interleaving;
-- `reset()` сбрасывает registers при необходимости, возвращает всё node/random state в начальное состояние и сбрасывает absolute frame index;
+- `reset()` сбрасывает registers при необходимости, возвращает всё node/random/filter/feedback state в начальное состояние, зануляет delay buffers/cursors без allocations и сбрасывает absolute frame index;
 - steady-state `render_into` не выделяет память и не обращается к файловой системе, stdout, environment, сети и системным часам;
 - VM не использует размер текущего блока для изменения алгоритма, кроме выбора эквивалентного vectorized/scalar пути в будущем;
 - VM core не импортирует CLI, `render` и не знает о WAV, VST, display, GPIO или конкретном windowing toolkit;
 - любая неподдерживаемая или повреждённая инструкция — ошибка verifier/runtime, не молчаливый fallback.
 
-VM errors не содержат source `Diagnostic`. Production renderer использует retained origins для `E4001` frequency/position diagnostic; structured nonfinite output он локализует полным span out value. Parameter diagnostic получает primary в определении и secondary labels из `inlined_from` в порядке inner-to-outer, сохраняя code и frame index. Отсутствие необходимого origin после stripping является явной internal/render error, а не поводом выбрать другой span. Обычный production compile сохраняет origins; mono diagnostics прежних программ не меняются.
+VM errors не содержат source `Diagnostic`. Production renderer использует retained origins для `E4001` frequency/position и stage-6 node-state diagnostics; structured nonfinite output он локализует полным span out value. Filter/delay errors используют полный builtin call, feedback write — body origin. Parameter diagnostic получает primary в определении и secondary labels из `inlined_from` в порядке inner-to-outer, сохраняя code и frame index. Отсутствие необходимого origin после stripping является явной internal/render error, а не поводом выбрать другой span. Обычный production compile сохраняет origins; mono diagnostics прежних программ не меняются.
 
-Renderer выделяет один interleaved scratch block вне steady-state loop, разбивает checked `render_samples` (frames) на variable chunks с учётом channel count и сохраняет protective limit, streaming WAV, PCM16 и atomic publish. Подробная архитектура — ADR 0005 и 0014.
+Renderer выделяет один interleaved scratch block вне steady-state loop, разбивает checked `render_samples` (frames) на variable chunks с учётом channel count и сохраняет protective output/delay limits, streaming WAV, PCM16 и atomic publish. Подробная архитектура — ADR 0005, 0008, 0014 и 0017.
 
 ### 5.8. Библиотечный facade
 
@@ -1090,6 +1208,7 @@ render(program, config, Write)
 14. `0014-stereo-output-and-interleaving.md` — этап 5.
 15. `0015-deterministic-noise-splitmix64.md` — этап 5.
 16. `0016-explicit-polyblep-oscillators.md` — подэтап 5D.
+17. `0017-one-pole-and-rbj-lowpass.md` — этап 6.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1240,10 +1359,12 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E2105` | Нечисловой compile-time `Float` или значение, которое нельзя представить конечным `f32` при lift |
 | `E2106` | Превышен лимит глубины или числа expression visits при инстанцировании пользовательских функций |
 | `E2107` | Finite `noise` seed не является целым в `0..=2^53−1` |
+| `E2108` | Finite `delay` seconds неположительны или округляются в ноль frames |
 | `E4000` | Некорректный sample rate, block size или numeric render option |
-| `E4001` | NaN/Inf в frequency/position параметре или на любом output channel |
-| `E4002` | Переполнение длительности, sample count или RIFF/PCM sizes |
+| `E4001` | NaN/Inf в audio parameter, на защищённом filter/delay/feedback transition или на любом output channel |
+| `E4002` | Переполнение длительности, sample/frame count или RIFF/PCM sizes |
 | `E4003` | Превышен protective `max_output_seconds` |
+| `E4004` | Превышен protective `max_delay_buffer_bytes` |
 | `E5000` | Файловая ошибка |
 
 После появления кода его смысл нельзя незаметно переиспользовать для другой ошибки. Точный текст можно улучшать, но snapshot обновляется осознанно и отдельным изменением.
@@ -1260,22 +1381,23 @@ Lexer и parser этапов 1 и 1A завершаются на первой о
 
 Структурные проверки выполняются после синтаксического разбора; сначала проверяется наличие и положение `render`, затем наличие и уникальность `out`. Поэтому пустой файл даёт `E2004`, а не `E2002`. Этот порядок и повторный результат не зависят от source physical path или hash randomization. Перед recovery/несколькими diagnostics их ordering получает отдельный явный контракт.
 
-Семантические проверки также fail-fast и начинаются только после успешных structural checks. Top-level values/functions обрабатываются в порядке исходника. Duplicate name сначала проверяется среди предыдущих пользовательских declarations, затем value/body разрешается без текущего declaration в scope и только после успеха binding/function добавляется в storage. Поэтому self/forward value reference — `E2001`, self/forward callee — `E2102`, а duplicate на текущем declaration имеет приоритет над ошибками value/body. Parameters проверяются слева направо до тела; тело функции проверяется при declaration даже без вызовов. Вызов сначала разрешает callee (`E2102`), затем проверяет arity (`E2101`), затем аргументы слева направо. После value проверяется аннотация binding; `render` проверяется последним.
+Семантические проверки также fail-fast и начинаются только после успешных structural checks. Top-level values/functions обрабатываются в порядке исходника. Duplicate name сначала проверяется среди предыдущих пользовательских declarations, затем value/body разрешается без текущего declaration в scope и только после успеха binding/function добавляется в storage. Поэтому self/forward value reference — `E2001`, self/forward callee — `E2102`, а duplicate на текущем declaration имеет приоритет над ошибками value/body. Parameters проверяются слева направо до тела; тело функции проверяется при declaration даже без вызовов. Вызов сначала разрешает callee (`E2102`), затем проверяет arity (`E2101`), затем аргументы слева направо. Feedback initial проверяется до введения self-name и body; binder/body затем образуют собственный scope по §4.8.6. После value проверяется аннотация binding; `render` проверяется последним.
 
 Primary `SourceSpan` семантических diagnostics детерминирован:
 
-- `E2000` — identifier повторного top-level binding/function, parameter или local; identifier первого пользовательского definition — secondary. Для функции, повторяющей любой builtin descriptor, primary — function identifier, source secondary отсутствует, note называет builtin;
-- `E2001` — unresolved value identifier, включая self/forward reference и function name в value position;
+- `E2000` — identifier повторного top-level binding/function, feedback binder, parameter или local; identifier первого пользовательского definition — secondary, если он существует. Для функции, повторяющей любой builtin descriptor, primary — function identifier, source secondary отсутствует, note называет builtin;
+- `E2001` — unresolved value identifier, включая self/forward reference, feedback self-name в initial/вне body и function name в value position;
 - `E2102` — unknown/self/forward callee identifier или value binding в callee position; `E2101` — callee identifier известной функции с неверной arity;
-- `E2100` в аргументе — expression аргумента; для user function соответствующая parameter annotation является secondary. При несовместимой обычной аннотации — value expression, annotation — secondary; для запрещённой явной `out: Float` — сама annotation. Если `out` аннотирован `Sig` или `Stereo`, а значение имеет другой audio type, primary — value expression, annotation — secondary. При несовпадении function result primary — итоговое body expression, return annotation — secondary;
-- `E2104` — zero divisor expression; `E2105` — нечисловой literal/unary/binary expression либо lifted expression, чья checked `f32` conversion переполняется;
+- `E2100` в аргументе — expression аргумента; для user function соответствующая parameter annotation является secondary. При несовместимой обычной аннотации — value expression, annotation — secondary; для запрещённой явной `out: Float` — сама annotation. Если `out` аннотирован `Sig` или `Stereo`, а значение имеет другой audio type, primary — value expression, annotation — secondary. При несовпадении function result primary — итоговое body expression, return annotation — secondary. Sig initial у feedback отклоняется по primary initial expression;
+- `E2104` — zero divisor expression; `E2105` — нечисловой literal/unary/binary expression, feedback initial либо lifted expression, чья checked `f32` conversion переполняется;
 - `E2107` — полное seed expression `noise` с finite fractional, negative или out-of-range значением; если ошибка выявлена конкретизацией, primary остаётся в теле определения;
-- если `E2104`/`E2105`/`E2107` выявлены конкретизацией вызова, primary остаётся в теле определения, а secondary содержат full call spans активного стека от внутреннего к внешнему;
+- `E2108` — полное seconds expression `delay` с finite non-positive или rounded-to-zero значением; `E4002` для delay frame overflow и `E4004` для превышения budget используют тот же primary;
+- если `E2104`/`E2105`/`E2107`/`E2108`/`E4002`/`E4004` выявлены конкретизацией вызова, primary остаётся в теле определения, а secondary содержат full call spans активного стека от внутреннего к внешнему;
 - `E2106` — полный direct/desugared pipeline call, чья конкретизация превысила depth/node budget; активные outer calls являются secondary в порядке inner-to-outer;
-- `E2103`, `E4002`, `E4003` — duration literal без optional minus;
-- `E4001` при нечисловом output channel — value expression `out`; при нечисловой frequency — expression соответствующего аргумента любого oscillator; при нечисловой pan position — position expression. Runtime origin добавляет secondary full call spans в порядке inner-to-outer. Все случаи содержат фактический zero-based `sample_index`, который начиная с этапа 5 означает frame index. Stereo output проверяется left перед right.
+- `E2103`, `E4002`, `E4003` для render — duration literal без optional minus; delay seconds использует собственное expression правило выше;
+- `E4001` при нечисловом output channel — value expression `out`; при нечисловой frequency — expression соответствующего аргумента любого oscillator; при нечисловой pan position — position expression; на filter/delay transition — полный builtin call; при feedback write — итоговое body expression. Runtime origin добавляет secondary full call spans в порядке inner-to-outer. Все случаи содержат фактический zero-based `sample_index`, который начиная с этапа 5 означает frame index. Stereo output проверяется left перед right.
 
-`E4003` проверяется после успешной компиляции и до записи WAV header. `E4000` и файловая `E5000` являются source-free host/configuration errors; для них не создаётся фиктивный span. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
+`E4003` проверяется после успешной компиляции и до записи WAV header. `E4004` проверяется при compile/run до VM delay allocation и, как protective limit, не применяется `check`. `E4000` и файловая `E5000` являются source-free host/configuration errors; для них не создаётся фиктивный span. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
 
 ### 6.3. WAV
 
@@ -1311,6 +1433,7 @@ Dithering отсутствует. Форматы кроме mono/stereo PCM16 д
 sample_rate: u32 = 48000
 block_size: usize = 128
 max_output_seconds: u64 = 600
+max_delay_buffer_bytes: usize = 67_108_864
 deterministic: true
 ```
 
@@ -1318,7 +1441,9 @@ deterministic: true
 
 `max_output_seconds` — защита CLI/render от случайного чрезмерно долгого рендера, а не ограничение языка. Значение может быть увеличено явной опцией; ноль допустим. Если фактическая `duration_seconds > max_output_seconds`, до записи возвращается `E4003` с primary span duration. `check` этот лимит не применяет.
 
-Текущий runtime всегда детерминирован; отдельного runtime switch, который мог бы отключить детерминизм, не существует. Поле `deterministic` в концептуальной модели означает инвариант, а не обязательный Rust-field до появления random. Изменение block size не меняет язык, начальное состояние или random seed.
+`max_delay_buffer_bytes` — защита compile/run и VM creation от чрезмерной delay-памяти по §4.8.6. Он ограничивает сумму `frames × 4` всех delay lines, допускает ноль и не применяется `check`. Превышение — `E4004` с primary соответствующего seconds expression; значение не приводит к clamp или изменению delay frames. CLI flag в этапе 6 не добавляется.
+
+Текущий runtime всегда детерминирован; отдельного runtime switch, который мог бы отключить детерминизм, не существует. Поле `deterministic` в концептуальной модели означает инвариант, а не обязательный Rust-field до появления random. Изменение block size не меняет язык, начальное состояние или random seed. Sample rate влияет только на явно определённые time/phase conversions, включая checked delay seconds → frames.
 
 ### 6.5. Стабильность контрактов
 
@@ -1472,6 +1597,8 @@ n = 100 →  0
 - 5D: independent reference реализует формулы §4.8.4 отдельно от production DSP и сам проходит fixed analytic vectors.
 
 Spectral acceptance 5D дополняет посемпловые tests. При sample rate 48 000 Hz, frequency 1001 Hz и 48 000 frames direct DFT сравнивает naive и PolyBLEP magnitudes на bins `[48, 96, 144, 857, 905, 953, 1049, 1097, 1145, 1858, 1906, 1954]`. Для каждой формы saw/square сумма квадратов magnitudes у PolyBLEP обязана быть не менее чем на 20 dB ниже naive. Нулевая alias energy, RMS-only comparison или изменение этого набора без обоснования не засчитываются как успешная проверка.
+
+Этап 6 требует независимые impulse/step vectors для обоих filters, analytic one-pole response и отдельно записанную RBJ recurrence; cutoff/Q endpoint и nonfinite/state-commit cases; delay seconds conversion, ring wrap, memory zero/exact/over boundaries; feedback initial/previous recurrence и read/write verifier corruption. Для каждого stateful узла проверяются block sizes `1/3/64/128/256`, variable partitions, reset, long render, sharing/fresh state, debug stripping и allocation-free steady-state. Independent reference реализует формулы §4.8.5–§4.8.6 отдельно от production и сам проходит fixed vectors.
 
 #### WAV
 
@@ -2080,34 +2207,41 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
 ### Этап 6 — Фильтры, delay и feedback
 
+**Статус:** завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017. Подготовительная задача, production filters/delay/feedback, review-исправления и полный DoD завершены.
+
 **Цель:** состояние сложнее фазы и безопасные циклы.
 
 **Production:**
 
-- сначала один простой фильтр с полностью записанной difference equation;
-- затем biquad как отдельный узел;
-- delay с явным buffer и начальным состоянием;
-- `feedback` только через задержку;
-- защита от нечисловых параметров и runaway state по определённому контракту;
-- probes на уровне внутренних tests, если нужны для диагностики состояния.
+- `one_pole_lowpass` с точной exponential difference equation и отдельный RBJ `biquad_lowpass` по §4.8.5;
+- dynamic Sig cutoff/Q, явные endpoint rules, `f64` history и atomic fail-fast state updates через `E4001`;
+- `delay(input, seconds: Float)` с checked static seconds → frames, zeroed ring buffer, `E2108` и существующими `E2105`/`E4002` по §4.8.6;
+- configurable total `max_delay_buffer_bytes` с default 64 MiB, `E4004` и повторной проверкой перед VM allocation;
+- `feedback(previous, initial) { body }` с обязательной встроенной односемпловой задержкой, paired read/write и checked `f32` initial;
+- descriptors, origins, verifier rules, capabilities/resources, independent reference и reset/block/allocation coverage;
+- probes на уровне внутренних tests, если нужны для диагностики состояния, без публичного probe backend/UI.
 
-**Агенту можно:**
+**Агенту можно по подготовительной задаче:**
 
-- рассчитать impulse/step response независимо;
-- добавить stability и block-invariance properties;
-- подготовить длинные рендеры и reset tests;
-- повреждать графы с мгновенными циклами для verifier tests;
-- добавить spectral acceptance tests после выбора фильтра.
+- зафиксировать SPEC/ADR/stage/task и compatibility breaks для имён новых builtins;
+- механически добавить descriptors, representations, config/codegen/verifier/VM plumbing и только девять заглушек, перечисленных в stage/task document;
+- рассчитать impulse/step response независимо и реализовать test-only reference;
+- добавить stability/block-invariance properties, длинные renders/reset, delay budget и feedback pairing/cycle corruption tests;
+- добавить analytic spectral/transfer acceptance после выбора фильтров без замены посемпловых tests.
 
 **DoD:**
 
-- impulse response совпадает с аналитическим;
-- поведение на границах cutoff задокументировано и проверено;
-- мгновенный цикл отклоняется verifier;
-- feedback имеет начальное состояние и задержку;
-- блоки любой допустимой длины не меняют фильтр;
-- после reset внутренние буферы не сохраняют старый сигнал;
-- все прошлые DSP fixtures проходят.
+- impulse/step responses совпадают с независимыми analytic/reference values на всех filter/cutoff/Q branches;
+- delay rounding, initial zeros, ring wrap, reset и memory zero/exact/over/overflow cases проверены;
+- мгновенный цикл и повреждённые feedback pairs отклоняются verifier;
+- feedback имеет explicit initial и встроенную односемпловую задержку, fresh/sharing/reset semantics и body-origin runtime errors;
+- NaN/Inf не записываются в filter/delay/feedback state, diagnostics сохраняют code/origin/frame и ошибочный transition не меняет state;
+- блоки любой допустимой длины и variable partitions не меняют samples или первый diagnostic;
+- independent reference, generated differential/properties, debug stripping и zero-allocation render/reset проходят;
+- все девять заглушек удалены, общий набор и real CLI/atomic/repeated-process scenarios проходят;
+- все прошлые DSP fixtures проходят без незадокументированных expected changes.
+
+Подробный контракт и разделение работ: `docs/development/stages/stage-06-filters-delay-feedback.md`. Dynamic delay, другие filters, duration literals вне render, modules/stdlib и этап 7 в этот diff не входят.
 
 ### Этап 7 — Variants, records и match
 
@@ -2268,7 +2402,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 - Function expansion: `CompileConfig.functions` содержит `FunctionLimits { max_call_depth = 128, max_expanded_nodes = 10_000 }`. Активный user call имеет глубину `1`, builtins глубину не увеличивают. Лимит `N` допускает `N` вложенных user calls, следующий даёт `E2106` до дальнейшего recursion.
 - Node budget подсчитывает каждый Typed expression visit при конкретизации пользовательского вызова, включая arguments/body, identifiers/groups/blocks и повторные visits в разных вызовах. Обычные expressions вне user call budget не расходуют. Лимит `N` допускает `N` visits, следующий даёт `E2106` до создания следующего expanded узла. Ноль для depth или nodes запрещает пользовательские вызовы, но не меняет программы только с builtins.
 - Budget применяется и к конкретизируемым вызовам внутри тел невызванных функций. Обход детерминирован: declarations в исходном порядке, args слева направо, locals затем result. Экспоненциальная композиция отклоняется до неконтролируемого allocation.
-- Runtime: sample count и размеры buffers проверяются на overflow до выделения.
+- Runtime: sample/frame count и размеры buffers проверяются на overflow до выделения. Каждый delay имеет checked positive static frames, а суммарный `frames × 4` ограничен `RenderConfig`/`VmConfig.max_delay_buffer_bytes` (default 64 MiB) до delay allocation; ноль запрещает delay, превышение — `E4004`, `check` protective budget не применяет.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
 
 ### 10.2. Benchmark methodology
@@ -2392,10 +2526,22 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 6. Этап 5 завершён 2026-11-22 по спецификации 0.6.0 и ADR 0013–0015: test-facing каркас, реализация 5A/5B/5C, review-исправления, 239 integration tests, allocation harness, общий набор и реальные CLI/atomic сценарии проходят. На момент той приёмки PolyBLEP/AA и этап 6 не начинались.
 7. Подэтап 5D специфицирован в 0.7.0 и ADR 0016; подготовительная задача завершена 2026-11-22, production lowering/DSP и полный DoD — 2026-11-24. Все три заглушки удалены; 254 integration + 2 allocation tests и реальные CLI-сценарии проходят. Контракт, исторический отчёт и фактическая приёмка: `docs/development/stages/stage-05d-polyblep-anti-aliasing.md`.
 8. Reference, block partitions, reset, origins, verifiers, determinism и differential generation проверены для прежнего языка и расширены новыми узлами в 5D. Allocation-counting harness реализован через отдельно разрешённый test-only `GlobalAlloc`; production library/binary сохраняют `forbid(unsafe_code)`.
-9. Модули, явно импортируемая stdlib, локальные packages, lockfile, instruments/presets, registry и device distribution выполнять только по отдельным этапам дорожной карты после их prerequisites; registry не начинать до воспроизводимых offline builds.
-10. Не обсуждать детальную реализацию real-time, GUI или JIT, пока базовая функциональная версия не стабильна.
+9. Этап 6 завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017: one-pole/RBJ lowpass, static-seconds delay с total memory budget и feedback со встроенной односемпловой задержкой реализованы; все девять заглушек удалены, review-дефекты исправлены с regression-покрытием. 297 integration + 3 allocation tests, общий набор и реальные CLI/atomic/repeated-process сценарии проходят. Историческая подготовка и финальная приёмка: `docs/development/stages/stage-06-filters-delay-feedback.md`.
+10. Модули, явно импортируемая stdlib, локальные packages, lockfile, instruments/presets, registry и device distribution выполнять только по отдельным этапам дорожной карты после их prerequisites; registry не начинать до воспроизводимых offline builds.
+11. Не обсуждать детальную реализацию real-time, GUI или JIT, пока базовая функциональная версия не стабильна.
 
 ## Changelog спецификации
+
+### 0.8.0 — 2026-11-25
+
+- Изменение: начат этап 6; добавлены `one_pole_lowpass`, RBJ `biquad_lowpass`, static-seconds `delay` и связанный `feedback` с обязательной односемпловой задержкой. Зафиксированы exact DSP equations/endpoints, checked delay conversion/budget, paired feedback read/write и fail-fast state protection. Добавлены ADR 0008/0017, stage/task documents, `E2108`, `E4004` и `RuntimeCapability::Delay`.
+- Причина: устранить roadmap-неоднозначности в filter equations, parameter boundaries, delay units/memory, feedback semantics, runtime state errors и verifier invariants до ручной production-реализации.
+- Затронутые контракты: §0, §4.8–§4.9, §5.5–§5.8, §5.10, §6.2–§6.5, §7.3–§7.6, §9 (этап 6), §10–§14; нестабильные Rust AST/Typed AST/IR/bytecode/VM/DSP/config representations расширяются.
+- Совместимость: прежние samples, WAV/PCM, CLI, block partitions и diagnostic codes/spans сохраняются. Сознательный break: пользовательские function declarations `one_pole_lowpass`, `biquad_lowpass` и `delay` отклоняются `E2000` как builtin replacements; value bindings остаются разрешёнными. Ранее reserved `feedback` получает новую grammar. `E4001` расширяется на защищённые stage-6 transitions без изменения прежних cases. Duration literals вне render не добавляются.
+- Новые/изменённые тесты: analytic impulse/step/filter boundary vectors, delay conversion/ring/budget, feedback recurrence/scopes/pairing, nonfinite unchanged-state, independent reference/differential/properties, partitions/reset/debug/allocation/compatibility.
+- Подготовительная приёмка 2026-12-02: добавлены 30 integration tests, один allocation test и шесть fixtures; ровно девять разрешённых заглушек, `unimplemented!()` и ignored tests отсутствуют. Aggregate — 284 integration + 3 allocation tests: 265 integration + 2 allocation passed, 20 ожидаемых failed только на заглушках, 0 ignored. Все 254 прежних integration + 2 allocation tests проходят. Compile/static/doctest/rustdoc/diff checks успешны. Production algorithms, real CLI и полный DoD этапа 6 не выполнены; этап не завершён.
+- Production-приёмка 2026-12-04: реализованы все filters/delay/feedback paths и удалены девять заглушек. После review исправлены порядок checked `f32` validation feedback initial и individual/total delay-size overflow в bytecode verifier; добавлены regression и CLI/WAV/long/debug/allocation coverage. Финальный corpus — 297 integration + 3 allocation tests, 300 passed, 0 failed, 0 ignored. Общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Полный DoD выполнен, этап 6 завершён.
+- Связанные ADR: `0008`, `0017`; сохраняются `0001`–`0007`, `0009`, `0011`–`0016`.
 
 ### 0.7.0 — 2026-11-22
 

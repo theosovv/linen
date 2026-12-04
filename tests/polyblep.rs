@@ -552,6 +552,7 @@ fn adr_0016_scalar_frequency_operand_matches_audio_operand_reference() {
             VmConfig {
                 sample_rate: 10_000,
                 block_size: 3,
+                ..VmConfig::default()
             },
         )
         .unwrap();

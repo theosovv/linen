@@ -87,12 +87,35 @@ pub enum NodeOp {
         seed: NodeId,
         stream: RandomStreamId,
     },
+    OnePoleLowpass {
+        input: NodeId,
+        cutoff: NodeId,
+    },
+    BiquadLowpass {
+        input: NodeId,
+        cutoff: NodeId,
+        q: NodeId,
+    },
+    Delay {
+        input: NodeId,
+        seconds: NodeId,
+        seconds_span: SourceSpan,
+        frames: usize,
+    },
+    FeedbackRead {
+        initial: NodeId,
+    },
+    FeedbackWrite {
+        state: NodeId,
+        value: NodeId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NodeDescriptor {
     pub capability: RuntimeCapability,
     pub resources: ResourceModel,
+    pub delay_buffer_frames: usize,
 }
 
 impl NodeOp {
@@ -121,6 +144,7 @@ impl NodeOp {
             state_slots: 1,
             state_bytes: size_of::<f64>(),
         };
+        let mut delay_buffer_frames = 0;
         let resources = match self {
             Self::ConstFloat(_) => scalar,
             Self::LiftFloatToSig(_) => audio,
@@ -145,15 +169,39 @@ impl NodeOp {
                 state_slots: 1,
                 state_bytes: 2 * size_of::<u64>(),
             },
+            Self::OnePoleLowpass { .. } => phase,
+            Self::BiquadLowpass { .. } => ResourceModel {
+                state_bytes: 4 * size_of::<f64>(),
+                ..phase
+            },
+            Self::Delay { frames, .. } => {
+                delay_buffer_frames = *frames;
+                ResourceModel {
+                    state_slots: 1,
+                    state_bytes: size_of::<usize>(),
+                    ..audio
+                }
+            }
+            Self::FeedbackRead { .. } => ResourceModel {
+                scalar_registers: 0,
+                audio_registers: 1,
+                state_slots: 1,
+                state_bytes: size_of::<f32>(),
+            },
+            Self::FeedbackWrite { .. } => audio,
         };
         let capability = match self {
             Self::Stereo(..) | Self::Pan(..) => RuntimeCapability::Multichannel,
+            Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackWrite { .. } => {
+                RuntimeCapability::Delay
+            }
             _ => RuntimeCapability::CoreAudio,
         };
 
         NodeDescriptor {
             capability,
             resources,
+            delay_buffer_frames,
         }
     }
 }

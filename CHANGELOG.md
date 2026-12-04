@@ -6,6 +6,12 @@
 
 ### Added
 
+- Production-реализация этапа 6: `one_pole_lowpass`, RBJ `biquad_lowpass`, static-seconds `delay` с checked total memory budget и `feedback` со встроенной односемпловой задержкой работают через source → Typed AST → IR → bytecode → VM → WAV. Все девять заглушек удалены. Финальный aggregate — 297 integration + 3 allocation tests, 300 passed, 0 failed, 0 ignored; общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Этап 6 завершён 2026-12-04.
+
+- Подготовительный test-facing каркас этапа 6: descriptors, AST/Typed AST/IR/bytecode/VM/DSP representations, delay config/budget plumbing, feedback read/write, independent filters/delay/feedback reference и fixed-seed generators. Добавлены 30 integration tests, один allocation test и шесть fixtures. Оставлены ровно девять документированные заглушки. Aggregate — 284 integration + 3 allocation tests: 265 integration + 2 allocation passed, 20 ожидаемых failed только на заглушках, 0 ignored. Все 254 прежних integration + 2 allocation tests проходят. Это не production-завершение этапа 6.
+
+- Спецификация 0.8.0 и ADR 0008/0017 для этапа 6: `one_pole_lowpass`, RBJ `biquad_lowpass`, static-seconds `delay` с checked memory budget и `feedback` со встроенной односемпловой задержкой. Добавлены `E2108`/`E4004`, `RuntimeCapability::Delay` и fail-fast state-protection contracts. Подготовительный scaffold/tests и production-алгоритмы записываются отдельно; этап не считается завершённым по одной спецификации.
+
 - Production-реализация 5D: `saw_polyblep`/`square_polyblep` работают через lowering, IR, bytecode, VM и WAV по точным формулам ADR 0016 без изменения naive-осцилляторов. Все три подготовительные заглушки удалены; добавлен regression для shifted-phase rounding. Финальный aggregate — 254 integration + 2 allocation tests, 256 passed, 0 failed, 0 ignored; общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Подэтап 5D завершён.
 
 - Подготовительный test-facing каркас 5D: два новых builtin/IR/bytecode/VM representations, descriptors, mechanical codegen/verifier/state plumbing, independent PolyBLEP reference/generator, 15 tests и три fixtures. Оставлены ровно три документированные заглушки для ручного lowering/DSP. Все 239 прежних integration tests и прежний allocation scenario проходят; aggregate — 253 integration + 2 allocation tests, 244 passed, 11 ожидаемых failed, 0 ignored. Это не production-завершение 5D.
@@ -53,6 +59,8 @@
 
 ### Fixed
 
+- Этап 6 после review: checked `f32` conversion для `feedback` initial выполняется до проверки тела для literal, computed/local и function-produced values; parameter-dependent values сохраняют per-call primary/call spans. Structural bytecode verifier дополнительно отклоняет per-delay и суммарное `frames × 4` overflow через `DelayBufferSizeOverflow`. Добавлены regression fixture и ручные corruption vectors.
+
 - Этап 5 после review: IR lowering и verifier используют согласованную оценку compile-time Float seed, поэтому `noise(-0)`, арифметические и per-call computed seeds больше не приводят к внутренней `InvalidNoiseSeed`. Добавлен regression fixture и посемпловая сверка с reference.
 - `MakeStereo` атомарно читает оба источника до записи destinations, а bytecode verifier отклоняет одинаковые left/right destinations у `MakeStereo`/`Pan` через `DuplicateStereoDestination`. Cross-alias regression больше не подменяет правый канал левым.
 
@@ -80,6 +88,8 @@
 
 ### Completed
 
+- Этап 6 завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017: one-pole/RBJ lowpass, static delay с total memory budget и feedback реализованы; все девять заглушек удалены, review-дефекты diagnostic order и delay-size overflow исправлены. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI/WAV/atomic/determinism сценарии проходят.
+
 - Этап 5 завершён 2026-11-22 по спецификации 0.6.0: naive oscillators, `gain`/`mix`, `Stereo`/`pan`, interleaved VM/WAV и deterministic noise реализованы; review-дефекты computed seeds и register aliasing исправлены. Все 239 integration tests, allocation harness, общий набор и реальные CLI/atomic/determinism сценарии проходят. Anti-aliasing не входит в этот этап.
 
 - Этап 4 завершён 2026-11-21 по спецификации 0.5.0: функции, lexical scopes, блоки, pipeline, eager roots, sharing/fresh state, call origins, per-call Float diagnostics и expansion limits реализованы. Все 208 integration tests, differential/properties, zero-allocation checks, общий набор и реальные CLI check/run/atomic-error сценарии проходят.
@@ -90,6 +100,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.8.0 добавляет сознательный contract break для пользовательских function declarations `one_pole_lowpass`, `biquad_lowpass` и `delay`: они отклоняются `E2000` как builtin replacements и требуют переименования. Одноимённые value bindings остаются допустимыми. Ранее reserved `feedback` получает grammar; прежние samples, WAV, CLI, block partitions и diagnostic codes/spans не меняются. `E4001` расширяется только на новые защищённые transitions.
 
 - Спецификация 0.7.0 добавляет сознательный contract break только для пользовательских function declarations с именами `saw_polyblep` и `square_polyblep`: они отклоняются `E2000` как builtin replacements. Value bindings с этими именами остаются допустимыми. Существующие naive samples, WAV, diagnostics и другие programs не меняются.
 

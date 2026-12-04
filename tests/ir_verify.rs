@@ -135,7 +135,7 @@ fn sources_get(sources: &SourceMap, span: SourceSpan) -> &linen::SourceFile {
 #[test]
 fn adr_0004_direct_lower_entry_point_uses_the_same_graph_contract() {
     let program = compile_program("let out = sine(480); render 1ms;");
-    let graph = lower(&program.typed);
+    let graph = lower(&program.typed, 48_000);
     assert_eq!(graph, program.ir);
 }
 

@@ -52,6 +52,9 @@ impl BuiltinId {
     pub const NOISE: Self = Self(9);
     pub const SAW_POLYBLEP: Self = Self(10);
     pub const SQUARE_POLYBLEP: Self = Self(11);
+    pub const ONE_POLE_LOWPASS: Self = Self(12);
+    pub const BIQUAD_LOWPASS: Self = Self(13);
+    pub const DELAY: Self = Self(14);
 
     pub const fn index(self) -> usize {
         self.0
@@ -184,4 +187,10 @@ pub enum TypedExprKind {
         result: Box<TypedExpr>,
     },
     LiftFloatToSig(Box<TypedExpr>),
+    Feedback {
+        id: BindingId,
+        name: Identifier,
+        initial: Box<TypedExpr>,
+        body: Box<TypedExpr>,
+    },
 }

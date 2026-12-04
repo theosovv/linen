@@ -81,6 +81,15 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
             }
             assert_expression_source(result, source);
         }
+        ExprKind::Feedback {
+            name,
+            initial,
+            body,
+        } => {
+            assert_eq!(name.span.source(), source);
+            assert_expression_source(initial, source);
+            assert_expression_source(body, source);
+        }
     }
 }
 

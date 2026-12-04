@@ -37,6 +37,24 @@ pub enum BytecodeVerifyError {
         instruction: usize,
         state: StateId,
     },
+    InvalidDelayFrames {
+        instruction: usize,
+    },
+    DelayBufferSizeOverflow {
+        instruction: usize,
+    },
+    NonFiniteFeedbackInitial {
+        instruction: usize,
+    },
+    InvalidFeedbackState {
+        instruction: usize,
+        state: StateId,
+    },
+    DuplicateFeedbackWrite {
+        instruction: usize,
+        state: StateId,
+    },
+    MissingFeedbackWrite(StateId),
     MissingState(StateId),
     InvalidNoiseStream {
         instruction: usize,
@@ -213,6 +231,9 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     let mut scalar_initialized = BTreeSet::new();
     let mut audio_initialized = BTreeSet::new();
     let mut state_used = BTreeSet::new();
+    let mut feedback_reads = Vec::new();
+    let mut feedback_writes = Vec::new();
+    let mut delay_buffer_bytes = 0_usize;
 
     check_output_registers(bytecode)?;
     check_final_output(bytecode)?;
@@ -345,6 +366,122 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
                 check_state(bytecode, &mut state_used, instruction_index, *state)?;
                 audio_initialized.insert(dst.index());
             }
+            Instruction::OnePoleLowpass {
+                dst,
+                input,
+                cutoff,
+                state,
+            } => {
+                check_audio_dst(bytecode, instruction_index, *dst)?;
+                for operand in [input, cutoff] {
+                    check_operand(
+                        bytecode,
+                        &scalar_initialized,
+                        &audio_initialized,
+                        instruction_index,
+                        *operand,
+                    )?;
+                }
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                audio_initialized.insert(dst.index());
+            }
+            Instruction::BiquadLowpass {
+                dst,
+                input,
+                cutoff,
+                q,
+                state,
+            } => {
+                check_audio_dst(bytecode, instruction_index, *dst)?;
+                for operand in [input, cutoff, q] {
+                    check_operand(
+                        bytecode,
+                        &scalar_initialized,
+                        &audio_initialized,
+                        instruction_index,
+                        *operand,
+                    )?;
+                }
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                audio_initialized.insert(dst.index());
+            }
+            Instruction::Delay {
+                dst,
+                input,
+                frames,
+                state,
+            } => {
+                check_audio_dst(bytecode, instruction_index, *dst)?;
+                check_operand(
+                    bytecode,
+                    &scalar_initialized,
+                    &audio_initialized,
+                    instruction_index,
+                    *input,
+                )?;
+                if *frames == 0 {
+                    return Err(BytecodeVerifyError::InvalidDelayFrames {
+                        instruction: instruction_index,
+                    });
+                }
+                let bytes = frames.checked_mul(size_of::<f32>()).ok_or(
+                    BytecodeVerifyError::DelayBufferSizeOverflow {
+                        instruction: instruction_index,
+                    },
+                )?;
+                delay_buffer_bytes = delay_buffer_bytes.checked_add(bytes).ok_or(
+                    BytecodeVerifyError::DelayBufferSizeOverflow {
+                        instruction: instruction_index,
+                    },
+                )?;
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                audio_initialized.insert(dst.index());
+            }
+            Instruction::FeedbackRead {
+                dst,
+                initial,
+                state,
+            } => {
+                check_audio_dst(bytecode, instruction_index, *dst)?;
+                if !initial.is_finite() {
+                    return Err(BytecodeVerifyError::NonFiniteFeedbackInitial {
+                        instruction: instruction_index,
+                    });
+                }
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                feedback_reads.push(state.index());
+                audio_initialized.insert(dst.index());
+            }
+            Instruction::FeedbackWrite { dst, value, state } => {
+                check_audio_dst(bytecode, instruction_index, *dst)?;
+                check_operand(
+                    bytecode,
+                    &scalar_initialized,
+                    &audio_initialized,
+                    instruction_index,
+                    *value,
+                )?;
+                if state.index() >= bytecode.state_count {
+                    return Err(BytecodeVerifyError::UnknownState {
+                        instruction: instruction_index,
+                        state: *state,
+                    });
+                }
+                if !feedback_reads.contains(&state.index()) {
+                    return Err(BytecodeVerifyError::InvalidFeedbackState {
+                        instruction: instruction_index,
+                        state: *state,
+                    });
+                }
+                if feedback_writes.contains(&state.index()) {
+                    return Err(BytecodeVerifyError::DuplicateFeedbackWrite {
+                        instruction: instruction_index,
+                        state: *state,
+                    });
+                }
+                feedback_writes.push(state.index());
+                audio_initialized.insert(dst.index());
+            }
             Instruction::SetOutput { src } => {
                 if instruction_index + 1 != bytecode.instructions.len() {
                     return Err(BytecodeVerifyError::NonFinalSetOutput {
@@ -374,6 +511,14 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
                 audio_initialized.insert(left.index());
                 audio_initialized.insert(right.index());
             }
+        }
+    }
+
+    for &state in &feedback_reads {
+        if !feedback_writes.contains(&state) {
+            return Err(BytecodeVerifyError::MissingFeedbackWrite(StateId::new(
+                state,
+            )));
         }
     }
 
