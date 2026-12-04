@@ -41,3 +41,13 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0015 — deterministic noise с explicit seed и SplitMix64](0015-deterministic-noise-splitmix64.md).
 - [0016 — явные PolyBLEP-осцилляторы и граница будущей stdlib](0016-explicit-polyblep-oscillators.md).
 - [0017 — one-pole и RBJ lowpass с защищённым состоянием](0017-one-pole-and-rbj-lowpass.md).
+
+### Решения о направлении Core 0.1 и продукта
+
+Следующие ADR приняты как границы и roadmap, а не как отчёты о реализации:
+
+- [0018 — универсальный Linen Core и Explainable FM как первый product scenario](0018-explainable-fm-direction.md).
+- [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
+- [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
+
+Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами.

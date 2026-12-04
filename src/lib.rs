@@ -2,8 +2,8 @@
 
 //! Public library facade for linen.
 //!
-//! The crate provides structured diagnostics, the source-aware syntax API and
-//! the unstable stage 2–5 representations used by the implementation.
+//! The crate provides structured diagnostics, source-aware compilation and
+//! unstable compiler, block VM and offline rendering representations.
 //!
 //! ```
 //! use linen::{Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan};

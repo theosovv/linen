@@ -7,5 +7,7 @@
 
 .idea/
 .vscode/
+.obsidian/
+*.base
 .DS_Store
 Thumbs.db

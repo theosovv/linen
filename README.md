@@ -1,44 +1,73 @@
-# linen
+# Linen
 
 [![CI](https://github.com/theosovv/linen/actions/workflows/ci.yml/badge.svg)](https://github.com/theosovv/linen/actions/workflows/ci.yml)
 
-**linen** — исследовательский некоммерческий проект статически типизированного функционального языка для описания аудиосигналов. Цель разработки — собственные компилятор, блочная виртуальная машина, DSP-узлы и инструменты исследования звука на Rust.
+**Linen is an experimental, statically typed functional DSP language with a verified compiler pipeline, deterministic block VM, and source-to-sample diagnostics.**
 
-> Этапы 0, 1, корректирующий этап 1A, 2, 3, 4, 5, подэтап 5D и этап 6 завершены. По `SPEC.md` 0.8.0 работает production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic `noise`, one-pole/RBJ lowpass, static `delay` и `feedback`. Все 297 integration + 3 allocation tests (300 total), differential/properties и реальные CLI-сценарии проходят.
+Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-## Что уже работает
+> **Current status:** stages 0–6 are complete. The implemented path is `source → Typed AST → IR → bytecode → block VM → WAV`. Corrective stage **6H is specified but not implemented**, and **Linen Core 0.1.0 has not been released**. The 0.9.0 specification documents the new direction; it does not claim new runtime functionality.
 
-- Rust library и binary в одном package без внешних зависимостей.
-- `SourceId`, `SourceFile`, `SourceMap` и `SourceSpan` с полуинтервальными byte offsets и Source identity через tokens, AST, Typed AST и diagnostics.
-- Предвычисленный line index с Unicode scalar columns, LF/CRLF, lone CR, tab и EOF boundaries.
-- Lexer, AST и recursive descent parser для Beep-синтаксиса, включая лимиты глубины и числа узлов и обработку смешанных synthetic token streams.
-- Name resolution с lexical scopes, детерминированные `BindingId`/`FunctionId`/`BuiltinId`, session-owned `SymbolStorage` и статические descriptors всех builtins.
-- Пользовательские функции с обязательными сигнатурами, local inference, nested blocks/shadowing и parser desugaring pipeline.
-- Function graph-construction inlining с eager args/locals, evaluation roots, sharing, fresh per-call state, per-call Float checks и inner-to-outer call origins.
-- Типы `Float`/`Sig`/`Stereo`, checked compile-time arithmetic, явные `LiftFloatToSig`, аннотации и проверка `out`/`render`.
-- Typed IR с evaluation roots/sharing/origins, graph verifier, typed register bytecode, bytecode verifier и capability/resource metadata.
-- Блочная VM с preallocated scalar/audio registers, independent oscillator/filter/delay/feedback state, variable frames, reset и structured runtime errors. Steady-state `render_into` и `reset` проверены allocation counter: 0 heap allocations.
-- `sine`, `phasor`, naive rising `saw`, 50% `square` и `triangle` с независимой `f64` phase, Euclidean modulo, reset и посемпловыми analytic vectors. Отдельные `saw_polyblep`/`square_polyblep` реализуют явный 2-point PolyBLEP без изменения naive samples.
-- Arithmetic builtins `gain`/`mix` с one-time arguments и sharing; equal-power `pan` и явный `stereo(left, right)` без неявных channel conversions.
-- Детерминированный `noise(seed)` с checked seed, stable `RandomStreamId`, SplitMix64 и независимым состоянием каждого узла.
-- `one_pole_lowpass` и RBJ `biquad_lowpass` с реактивными cutoff/Q, `f64` history, endpoint rules и атомарными state updates при NaN/Inf.
-- Статический `delay(input, seconds)` с checked seconds → frames conversion, zeroed ring buffer, reset и configurable total 64 MiB memory budget; `feedback(previous, initial) { body }` с explicit initial и встроенной односемпловой задержкой.
-- Потоковая запись mono/stereo PCM16 RIFF/WAVE через `Write`, interleaved `L,R`, checked sizes, clipping и runtime diagnostics NaN/Inf с structured frame index.
-- Структурированные diagnostics с кодами, primary/secondary labels, notes и logical source names.
-- `linen check` с name/type/duration checks и `linen run` с `--output`, `--sample-rate`, `--block-size`, `--max-seconds` и `--force`.
-- Atomic publish через temporary file в output directory; существующий destination не перезаписывается без `--force`.
-- Integration/differential/property/compatibility tests, независимый reference interpreter, doctest, rustfmt, clippy и GitHub Actions CI.
+## Direction
 
-`inspect` и пользовательские multi-file projects ещё не реализованы. Dynamic/fractional delay, другие filter modes и module/package infrastructure не входят в завершённый этап 6. Несколько источников поддерживаются на уровне synthetic in-memory compiler tests.
+The project is moving through:
 
-## Требования
+```text
+Linen Core 0.1.0
+  → two-operator Explainable FM Lab
+  → standalone FM synthesizer
+  → VST3
+  → hardware prototype
+```
 
-- [`rustup`](https://rustup.rs/) для автоматического выбора зафиксированного toolchain.
-- Внешние Rust-зависимости на данный момент отсутствуют.
+The intended product loop is **Observe → Explain → Explore**:
 
-Версия Rust и компоненты указаны в [`rust-toolchain.toml`](rust-toolchain.toml). Не обновляйте их независимо от задачи на изменение инфраструктуры.
+- **Observe** waveforms, spectra, envelopes, levels, and voice state.
+- **Explain** operator routes, sidebands, probe values, and source origins.
+- **Explore** parameter sweeps and A/B renders through reversible controls.
 
-## Сборка и проверка
+Core 0.1 is intended to provide the language, execution, diagnostics, probes, and inspection metadata needed by those products. The FM Lab GUI, MIDI, playable standalone, VST3, and hardware are explicitly **post-0.1**. See [the Explainable FM product concept](docs/explainable-fm.md).
+
+## What works today
+
+- A Rust library and binary in one package, currently with no external Rust dependencies.
+- Source-aware tokens, AST, Typed AST, IR, bytecode, and diagnostics using `SourceId`, `SourceMap`, and `SourceSpan`.
+- Unicode-aware source locations, deterministic map-local source IDs, and explicit `CompileSession` ownership.
+- Immutable `let` bindings, checked `Float`/`Sig`/`Stereo` types, explicit `Float → Sig` lifts, user functions, nested blocks, shadowing, and pipeline desugaring.
+- One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
+- Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
+- Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
+- `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
+- Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
+- One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
+- Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, and structured non-finite-sample diagnostics.
+- `linen check` and `linen run`, including configurable sample rate/block size/render limit and atomic output publication.
+- Integration, differential, property, compatibility, allocation, doctest, formatting, lint, and documentation checks, plus an independent test-only reference implementation.
+
+The stage-6 acceptance report recorded **297 integration tests + 3 allocation tests**. Those are historical baseline results, not a substitute for the corrective reliability work below.
+
+## Current limitations and reliability caveats
+
+A later audit identified the following required **6H** work:
+
+1. Long left-deep binary/pipeline chains are not covered by the current parser depth metric and can expose recursive compiler/drop paths to stack overflow.
+2. Isolated steady-state allocation scenarios report zero heap allocations, but the process-wide allocation suite has reproduced run-to-run instability. A universal “the allocation suite always proves zero allocations” claim is therefore not currently justified.
+3. The library renderer writes each PCM16 sample with a separate `write_all` call (BUF-001).
+4. Source-byte, lexing-time token, structural AST, and combined audio buffer/register budgets are incomplete.
+5. The VM needs an explicit post-error contract: preferably poisoned until `reset()`, or a separately justified transactional rollback.
+
+Release/platform/fuzz/documentation/benchmark verification also needs strengthening before Core 0.1. See the [current 6H stage document](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
+
+Not implemented yet: user multi-file modules, imports/exports, source stdlib, variants/records/`match`, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+
+## Requirements
+
+- [`rustup`](https://rustup.rs/) for the pinned toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
+- No external Rust dependencies are currently declared.
+
+Do not update the toolchain independently of an infrastructure task.
+
+## Build and verification
 
 ```bash
 rustup show
@@ -47,7 +76,7 @@ cargo test --all-targets --locked
 cargo test --doc --locked
 ```
 
-Полный проверочный набор:
+The full project check set is:
 
 ```bash
 cargo fmt --check
@@ -57,167 +86,88 @@ cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 ```
 
-Полный набор должен проходить без ignored tests перед завершением каждого этапа.
+A stage must not be marked complete with failing, newly ignored, or flaky checks.
 
-## Текущий CLI
+## Current CLI
 
-Проверка программы и создание Beep WAV:
+Check and render the Beep fixture:
 
 ```bash
 cargo run -- check fixtures/valid/stage-01-beep.ln
 cargo run -- run fixtures/valid/stage-01-beep.ln --output beep.wav
 ```
 
-После установки binary доступны эквивалентные команды `linen check input.ln` и `linen run input.ln --output output.wav`. Успешный `check` молчит. Успешный `run` печатает output path, число samples, sample rate и duration. Beep из примера создаёт файл размером `44 + 2 × 96000 = 192044` байта.
-
-Дополнительные опции `run`:
+After installation, the equivalent commands are:
 
 ```bash
+linen check input.ln
+linen run input.ln --output output.wav
 linen run input.ln --output output.wav --sample-rate 48000 --block-size 128
 linen run input.ln --output output.wav --max-seconds 600 --force
 ```
 
-`--force` обязателен для перезаписи существующего destination. При source, runtime или I/O ошибке temporary file удаляется, а прежний destination сохраняется. Source diagnostic возвращает код `1` и выводится в stderr; usage/config/I/O errors возвращают код `2`; нарушение внутреннего renderer invariant — код `3`. Source diagnostics используют logical `file_name`, а не absolute path.
+A successful `check` is silent. A successful `run` prints the output path, frame count, sample rate, and duration. The Beep example creates a `44 + 2 × 96000 = 192044`-byte mono PCM16 WAV.
 
-## Библиотечный API sources и diagnostics
+`--force` is required to replace an existing destination. Source, runtime, or I/O failure removes the temporary file and preserves the previous destination. Source diagnostics use logical file names rather than absolute paths. Exit codes are `1` for source/render errors, `2` for usage/config/I/O errors, and `3` for internal renderer/compiler invariants.
 
-```rust
-use linen::{Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan};
+The future `linen render` and `linen play` commands are **targets for 7D/7E, not currently available commands**. Compatibility of the existing `run` command will be decided during 7D.
 
-fn main() {
-    let mut sources = SourceMap::new();
-    let source = sources.add_source("input.ln", "let out = missing; render 1s;");
-    let span = SourceSpan::new(source, 10, 17).expect("this identifier span is valid");
-    let diagnostic = Diagnostic::error(
-        ErrorCode::UnknownName,
-        "unknown name `missing`",
-        DiagnosticLabel::new(span, "no previous binding defines `missing`"),
-    );
+## Library API overview
 
-    assert_eq!(diagnostic.code().as_str(), "E2001");
-    assert_eq!(diagnostic.primary().span(), span);
-}
-```
+The unstable Rust API currently exposes:
 
-`SourceSpan` — `SourceId` и полуинтервальный диапазон `[start, end)`. `SourceMap` выдаёт map-local IDs в порядке добавления и разрешает источники только по ID, допуская duplicate logical names внутри одной карты. Независимые карты могут выдавать равные ID: используйте ID только с создавшей его картой или её идентичной копией.
+- `check(source)` and `check_with_config`, returning a `CheckOutcome` that owns its `SourceMap`;
+- `compile(source, RenderConfig)` and session-based compilation, returning typed artifacts and verified IR/bytecode or structured errors;
+- `create_vm(&program)` for a preallocated block VM;
+- `render(&program, writer)` for streaming WAV through `std::io::Write`.
 
-`check(source)` создаёт одноисточниковую session и возвращает `CheckOutcome` с `SourceMap` и syntax AST либо diagnostic. `compile(source, RenderConfig)` возвращает `Result<CompileOutcome, RenderConfigError>`; `outcome.result` содержит `Result<CompiledProgram, CompileError>`, а программа включает Typed AST, verified IR и bytecode. `CompileError` различает source diagnostic и internal verifier invariant. `create_vm(&program)` создаёт предвыделенную блочную VM, а `render(&program, writer)` потоково записывает WAV через VM в переданный `Write`.
+`SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist.
 
-При session-based API caller сохраняет `CompileSession` и не передаёт IDs между sessions. Semantic compilation начинается с пустого `SymbolStorage`; typed results следует разрешать до следующей semantic compilation в той же session. Source-level outcomes сохраняют собственные sources и symbols, поэтому их независимые результаты можно удерживать одновременно.
+The future `ExecutableProgram → Engine → offline/realtime hosts` boundary is specified for 7D/7E but is not the current API.
 
-## Структура
+## Roadmap to Core 0.1.0
 
-```text
-linen/
-├── Cargo.toml
-├── Cargo.lock
-├── rust-toolchain.toml
-├── SPEC.md
-├── src/
-│   ├── lib.rs
-│   ├── main.rs
-│   ├── source.rs
-│   ├── api.rs
-│   ├── diagnostic.rs
-│   ├── syntax/
-│   │   ├── mod.rs
-│   │   ├── token.rs
-│   │   ├── lexer.rs
-│   │   ├── ast.rs
-│   │   └── parser.rs
-│   ├── sema/
-│   │   ├── mod.rs
-│   │   ├── resolve.rs
-│   │   ├── types.rs
-│   │   ├── builtins.rs
-│   │   └── check.rs
-│   ├── ir/                 # typed DAG, lowering и verifier
-│   ├── bytecode/           # typed instructions, codegen и verifiers
-│   ├── vm/                 # preallocated block execution
-│   ├── dsp/
-│   │   ├── mod.rs
-│   │   ├── delay.rs
-│   │   ├── filter.rs
-│   │   ├── noise.rs
-│   │   └── oscillator.rs
-│   └── render/
-│       ├── mod.rs
-│       └── wav.rs
-├── tests/
-│   ├── source.rs
-│   ├── cli.rs
-│   ├── diagnostics.rs
-│   ├── lexer.rs
-│   ├── parser.rs
-│   ├── sema.rs
-│   ├── ir_verify.rs
-│   ├── bytecode_verify.rs
-│   ├── vm.rs
-│   ├── allocations.rs
-│   ├── differential.rs
-│   ├── properties.rs
-│   ├── compatibility.rs
-│   ├── audio.rs
-│   ├── filters.rs
-│   ├── delay.rs
-│   ├── feedback.rs
-│   ├── wav.rs
-│   └── reference.rs
-├── test-support/
-│   └── reference/
-├── fixtures/
-│   ├── valid/
-│   ├── invalid/
-│   └── regression/
-├── docs/
-│   ├── linen — подготовка к экосистеме.md
-│   ├── adr/
-│   └── development/
-└── .github/
-    ├── ISSUE_TEMPLATE/
-    └── workflows/ci.yml
-```
+Every stage requires a separate task and file allowlist. “Specified” does not mean “implemented.”
 
-Текущий production corpus содержит 297 integration + 3 allocation tests: все 300 проходят, 0 ignored. Этап 6 добавляет analytic filter vectors, delay rounding/budget/corruption, feedback recurrence/scopes/origins, generated differential/properties, долгий WAV render и реальные CLI/atomic/repeated-process сценарии. Независимый reference находится только в `test-support` и не использует production VM или DSP как общий oracle. Test-only allocation counter подтверждает 0 heap allocations для steady-state `render_into`/`reset` на oscillator/pan/noise/filter/delay/feedback graphs; production library/binary сохраняют `forbid(unsafe_code)`.
+| Stage | Status | Intended result |
+| --- | --- | --- |
+| **6H — Reliability and release foundations** | **Next; specified, not implemented** | Stack/resource safety, stable allocation harness, buffered WAV, VM post-error contract |
+| **7A — Minimal modules** | Specified, not implemented | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
+| **7B — Structured graph construction** | Specified, not implemented | Variants, records, exhaustive graph-construction `match` |
+| **7C — Kernel/numeric/stdlib gate** | Specified, not implemented | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
+| **7D — Executable/Engine/offline host** | Specified, not implemented | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
+| **7E — Minimal realtime output** | Specified, not implemented | Target `play`, one reference backend, fake-device parity, audible RT-01 |
+| **7F — Baseline optimizer** | Specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
+| **7G — Dual source DSP migration** | Specified, not implemented | Initial source stdlib and native/source acceptance |
+| **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
+| **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
+| **8C — Offline events** | Specified, not implemented | Sample-accurate note/gate sequencing |
+| **8D — Offline polyphony** | Specified, not implemented | Bounded deterministic voice pool and independent voice state |
+| **9A — Probe core** | Specified, not implemented | Pass-through probes, capture, and summaries without output changes |
+| **9B — Analysis and export** | Specified, not implemented | Waveform data, peak/RMS, FFT/spectrum contracts |
+| **9C — Inspection manifest** | Specified, not implemented | Origins, probe/parameter/route/resource metadata |
+| **0.1 RC** | Not reached | FM-01/FM-02, RT-01, compatibility, release benchmarks and documentation |
 
-## Разработка по спецификации
+### After Core 0.1.0
 
-- [`SPEC.md`](SPEC.md) — единственный источник правды и полный план этапов.
-- [`docs/linen — подготовка к экосистеме.md`](docs/linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md) — архитектурные ограничения и будущая roadmap source libraries, instruments, packages и device artifacts; не текущий список функций.
-- [`docs/development/README.md`](docs/development/README.md) — spec-driven workflow.
-- [`docs/development/backlog.md`](docs/development/backlog.md) — обоснованные будущие улучшения, включая BUF-001 о PCM16 buffering.
-- [`docs/development/task-template.md`](docs/development/task-template.md) — шаблон проверяемой задачи с allowlist.
-- [`docs/development/stages/stage-00-foundation.md`](docs/development/stages/stage-00-foundation.md) — объём, traceability и DoD этапа 0.
-- [`docs/development/stages/stage-01-syntax.md`](docs/development/stages/stage-01-syntax.md) — объём и приёмка этапа 1.
-- [`docs/development/stages/stage-01a-ecosystem-foundation.md`](docs/development/stages/stage-01a-ecosystem-foundation.md) — миграция этапов 0–1 и приёмка 1A.
-- [`docs/development/stages/stage-02-types-interpreter-wav.md`](docs/development/stages/stage-02-types-interpreter-wav.md) — контракт, DoD и итоговая приёмка этапа 2.
-- [`docs/development/stages/stage-03-ir-bytecode-vm.md`](docs/development/stages/stage-03-ir-bytecode-vm.md) — контракт, подготовительные результаты и DoD этапа 3.
-- [`docs/development/stages/stage-04-functions-blocks-pipeline.md`](docs/development/stages/stage-04-functions-blocks-pipeline.md) — контракт этапа 4, результаты подготовки и полный DoD для ручной реализации.
-- [`docs/development/stages/stage-05-basic-oscillators-stereo.md`](docs/development/stages/stage-05-basic-oscillators-stereo.md) — контракт этапа 5, историческая подготовка, review-исправления и финальная production-приёмка.
-- [`docs/development/stages/stage-05d-polyblep-anti-aliasing.md`](docs/development/stages/stage-05d-polyblep-anti-aliasing.md) — контракт и приёмка явных PolyBLEP-осцилляторов.
-- [`docs/development/stages/stage-06-filters-delay-feedback.md`](docs/development/stages/stage-06-filters-delay-feedback.md) — контракт, историческая подготовка, review-исправления и production-приёмка этапа 6.
-- [`docs/adr/`](docs/adr/) — архитектурные решения, включая ADR 0004/0005 для IR/block VM, 0007 для function instantiation, 0016 для PolyBLEP и 0008/0017 для этапа 6.
-- [`AGENTS.md`](AGENTS.md) — обязательные правила для ИИ-агентов.
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — участие человека и делегирование задач агентам.
+- **FM Lab:** one voice, two operators, graph/probes/waveform/spectrum, A/B, and a simple stationary sideband map.
+- **Standalone:** full realtime profile, MIDI adapter, live controls, presets, and desktop UX over the same Engine.
+- **VST3:** a separate host adapter, never an independent audio-device backend inside the plugin callback.
+- **Hardware:** a checked device artifact after VM/AOT, memory, CPU, and numeric-profile evaluation.
+- **Product-driven tooling:** hot reload, LSP, SIMD, AOT, JIT, packages, and registry only after their individual gates.
 
-Изменение языка или внешнего контракта начинается со спецификации. Основной компилятор, VM и DSP пишутся человеком; агентам по умолчанию делегируются тесты, генераторы, ревью и явно разрешённый бойлерплейт. Модульная система, manifest, registry и package CLI не реализуются как часть ранней подготовки.
+## Documentation
 
-## Ближайшие этапы
+- [`SPEC.md`](SPEC.md) — the single source of truth for language semantics, external contracts, implementation status, and the Core 0.1 roadmap.
+- [Explainable FM product concept](docs/explainable-fm.md).
+- [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
+- [Development process and current state](docs/development/README.md).
+- [Current stage 6H](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020.
+- [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
-| Этап | Состояние | Результат |
-|---|---|---|
-| 0. Каркас и правила проверки | Завершён | Diagnostics, тесты, toolchain и CI |
-| 1. Lexer, parser и синтаксические diagnostics | Завершён | Разбор Beep-синтаксиса без type checking и звука |
-| 1A. SourceMap и явный контекст компиляции | Завершён | Source identity, session, determinism, четыре новых reserved words |
-| 2. Типы, наивный интерпретатор и Beep WAV | Завершён | Semantic `check`, Typed AST, `sine`, `run` и PCM16 WAV |
-| 3. IR, bytecode и блочная VM | Завершён | Production VM path, allocation harness и documented benchmark baseline |
-| 4. Функции, блоки и pipeline | Завершён | Lexical scopes, Typed AST, function inlining, eager roots, origins и expansion limits; 208/208 tests |
-| 5. Базовые осцилляторы и стерео | Завершён | Naive oscillators, `gain`/`mix`, `Stereo`/`pan`, interleaved VM/WAV и deterministic noise; 239/239 integration tests |
-| 5D. Явный PolyBLEP | Завершён | Отдельные `saw_polyblep`/`square_polyblep`, exact transitions и spectral acceptance; 254/254 integration + 2/2 allocation tests |
-| 6. Фильтры, delay и feedback | Завершён | One-pole/RBJ lowpass, static delay с memory budget и feedback; 297/297 integration + 3/3 allocation tests |
+Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.
 
-Текущий Rust API использует `SourceSpan` с `SourceId`; слова `export`, `package`, `from` и `as` зарезервированы и отклоняются на месте identifiers обычным `E1100`. Следующие этапы начинаются только после отдельной задачи и выполненного DoD предыдущего этапа.
+## License
 
-## Лицензия
-
-Проект распространяется по лицензии [MIT](LICENSE). Copyright (c) 2026 Theosov.
+Linen is available under the [MIT License](LICENSE). Copyright (c) 2026 Theosov.

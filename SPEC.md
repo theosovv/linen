@@ -1,18 +1,20 @@
 # linen — спецификация проекта
 
-> Единый источник правды для разработки с ИИ-агентом. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
-> Архитектурные решения дополнительно фиксируются в `docs/adr/`.
+> Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
+> Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.8.0
-- Дата: 2026-11-25
+- Версия спецификации: 0.9.0
+- Дата: 2026-12-04
 - Рабочее название: **linen**
-- Репозиторий: `linen`
+- Репозиторий: `https://github.com/theosovv/linen`
 - Расширение файлов: `.ln`
 - Исполняемый файл: `linen`
 - Основной язык реализации: **Rust**
 - Характер проекта: исследовательский некоммерческий проект для собственной разработки без дедлайна
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены. По спецификации 0.8.0 реализованы naive и PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` с memory budget и `feedback` с односемпловой задержкой. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят
+- Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
+- Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0. Production path `source → Typed AST → IR → bytecode → block VM → WAV` поддерживает функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этапы 6H и 7A–9C специфицированы, но не реализованы
 
 ## 0. Как читать документ
 
@@ -20,187 +22,220 @@
 
 Термины имеют следующую силу:
 
-- **MUST / обязан** — обязательное требование; нарушение считается дефектом.
+- **MUST / обязан** — обязательное требование; нарушение считается дефектом или требует нового согласованного изменения спецификации.
 - **SHOULD / следует** — требование по умолчанию; отступление нужно обосновать и зафиксировать.
 - **MAY / можно** — необязательная возможность.
-- **Сейчас** — относится к ближайшим этапам реализации.
+- **Реализовано** — подтверждено кодом и проверками на текущем HEAD.
+- **Цель 0.1** — обязательная часть будущего Linen Core 0.1.0, но ещё не работающая функциональность.
+- **После 0.1** — направление, которое нельзя реализовывать внутри этапов 6H–9C без отдельной ревизии roadmap.
 - **Целевой язык** — описывает направление развития, но не разрешает реализовывать будущие возможности досрочно.
 
-Если спецификация противоречит коду, источником правды является спецификация. Если спецификация противоречит сама себе или не даёт однозначного ответа, агент обязан остановиться и запросить решение, а не выбирать семантику самостоятельно.
+Если спецификация противоречит коду, источником правды для требуемого поведения является спецификация, но текущий status не переписывается как будто код уже соответствует ей. Если спецификация противоречит сама себе или не даёт однозначного ответа, агент обязан остановиться и запросить решение, а не выбирать семантику самостоятельно.
 
-[`docs/linen — подготовка к экосистеме.md`](docs/linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md) дополняет эту спецификацию будущей дорожной картой source libraries, instruments, presets, packages и device artifacts. Он не заменяет `SPEC.md` и не разрешает реализовывать модульную или пакетную функциональность. Ближайшие обязательные требования из него перенесены в разделы 5, 7 и 9; спорные будущие контракты по-прежнему требуют изменения этой спецификации и ADR.
+[`docs/explainable-fm.md`](docs/explainable-fm.md) определяет пользовательскую проблему, продуктовые режимы Observe/Explain/Explore и post-0.1 product tracks. [`docs/linen — подготовка к экосистеме.md`](docs/linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md) дополняет эту спецификацию контрактами source libraries, instruments, presets, packages, capabilities/resources и device artifacts. Оба документа дополняют, но не заменяют `SPEC.md` и не разрешают реализацию без отдельной задачи.
+
+### Версии и артефакты
+
+Версия этого файла является редакционной версией спецификации, а не версией готового release. Linen language version, Linen Core 0.1.0, bytecode/VM version, FM Lab/synthesizer version и preset/instrument format version различаются. Наличие `0.1.0` в `Cargo.toml` во время разработки не означает, что Core 0.1.0 уже выпущен.
 
 ### Главные инварианты проекта
 
-1. **Один и тот же `.ln`-файл при одинаковой конфигурации даёт одинаковый по семантике звук независимо от размера аудиоблока.**
+1. **Один и тот же `.ln`-файл или module source set при одинаковой конфигурации даёт одинаковый по семантике звук независимо от размера аудиоблока.**
 2. Размер блока, control rate и оптимизации не являются частью наблюдаемой семантики языка.
 3. Топология графа статична во время обычного рендера. Динамические значения текут по заранее построенному графу.
 4. Любой цикл в сигнальном графе должен проходить через явный примитив задержки или `feedback`.
 5. Аудиоruntime после инициализации не выполняет скрытых выделений памяти в steady-state.
-6. Пользовательский ввод не должен приводить к panic, зависанию или неконтролируемому росту памяти.
+6. Пользовательский ввод не должен приводить к panic, зависанию, process abort или неконтролируемому росту памяти.
 7. Новые этапы не должны ломать программы и тесты предыдущих этапов без явного изменения спецификации и записи в changelog.
 8. Код-агент не изменяет production-код ради того, чтобы заставить тест пройти, если задача была только на тесты.
 9. Tokens, AST, Typed AST, IR и diagnostics сохраняют `SourceSpan` с `SourceId`; идентификатор источника действителен только внутри явной компиляции.
 10. Внутренние стадии компилятора получают загруженные источники и конфигурацию явно и не выполняют файловый, сетевой или консольный I/O.
 11. Одинаковые логические источники, зависимости, конфигурация и явный seed дают детерминированный результат; абсолютные пути, системное время и порядок обхода хеш-таблиц на него не влияют.
 12. Resolved definitions используют типизированные ID в явно заданной области видимости, а не строки в глобальном namespace.
+13. Typed AST → typed DAG IR → typed register bytecode, verifiers, inner-to-outer origins, fresh per-call/per-voice state и deterministic reset сохраняются при всех последующих изменениях.
+14. Compilation, validated executable artifact, preallocated execution и host I/O разделяются; offline и realtime hosts не переопределяют DSP semantics.
+15. Probes и explanation/UI слои не изменяют основной output, diagnostic ordering или первый runtime error.
+16. Explainability не оправдывает ослабление numeric, resource, state-protection или compatibility contracts.
 
 ## 1. Видение
 
-**linen — статически типизированный функциональный язык для описания аудиосигналов, собственный компилятор, блочная виртуальная машина и инструменты для исследования звука.**
+**Linen — статически типизированный функциональный DSP-язык со статическим графом, проверяемым IR/bytecode и детерминированным runtime, который позволяет проследить путь от исходного выражения до состояния узла и конкретного sample.**
 
-Программа на linen описывает граф вычисления сигналов. Компилятор последовательно превращает исходный текст в AST, типизированное представление, сигнальный IR и байткод. VM исполняет байткод блоками семплов. Первый backend производит WAV-файл; последующие backends смогут выводить звук в реальном времени и предоставлять диагностические сигналы отладчику.
+Первый законченный продуктовый сценарий — **Explainable FM**: пользователь может понять, как algorithm, ratio, modulation index и envelopes формируют тембр. Linen не превращается в FM-specific язык и не добавляет FM concepts как специальные keywords компилятора. FM operators и algorithms SHOULD выражаться обычными языковыми declarations и source-library композициями.
 
-Проект одновременно исследует четыре области:
+Ценность создаёт сочетание:
 
-1. разработку языка: лексер, парсер, диагностику, типы, функции, ADT и pattern matching;
-2. компиляцию: IR, верификацию графа, байткод и оптимизации;
-3. DSP: осцилляторы, фильтры, огибающие, события, задержки и спектральный анализ;
-4. runtime: блочное исполнение, управление состоянием, детерминизм и real-time безопасность.
+- детерминированного исполнения и source-to-sample прослеживаемости;
+- typed graph, явного state и checked resources;
+- probes, числового анализа и explanation metadata;
+- одинаковой patch semantics для offline, realtime и будущего device profile;
+- перехода **Observe → Explain → Explore** от наблюдения сигнала к причинной цепочке и безопасному исследованию параметров.
 
-### 1.1. Цели
+Продуктовая проблема, границы аналитических объяснений и UX после Core 0.1.0 описаны в `docs/explainable-fm.md`. Сам GUI не входит в Core 0.1.0.
 
-- Начать с программы `let out = sine(440) * 0.1; render 2s;`, которая создаёт корректный WAV.
-- Получить язык с выражениями вместо statement-oriented логики, неизменяемыми `let`-привязками, стрелочными функциями, pipeline, variants и `match`.
-- Обеспечить статическую типизацию с локальным выводом типов и обязательными сигнатурами пользовательских функций.
-- Сделать сигналы значениями языка: параметры узлов могут быть другими сигналами без ручных подписок.
-- Обеспечить воспроизводимый офлайн-рендер и удобную числовую проверку DSP.
-- Сделать каждый этап независимо полезным и завершённым: от интерпретатора до VM, синтезатора и отладчика.
-- Сохранить основной компилятор и runtime написанными вручную.
+### 1.1. Цели Linen Core 0.1.0
 
-### 1.2. Нецели
+- Завершить corrective stage 6H и устранить подтверждённые reliability/performance пробелы baseline до расширения языка.
+- Сохранить существующие инварианты typed IR/bytecode, origins, reset, block invariance, checked resources и deterministic output.
+- Добавить минимальные modules/imports/exports, deterministic module loading и source-aware cross-file diagnostics без package manager.
+- Добавить variants, records и exhaustive `match` для structured graph construction без hidden per-sample branch.
+- Провести DSP inventory и зафиксировать границы Kernel intrinsics, source stdlib, native/target implementations и external analysis/host libraries.
+- Разделить compilation, validated executable artifact, preallocated execution и hosts через `ExecutableProgram` и `Engine`.
+- Сохранить offline WAV renderer и добавить один минимальный реально звучащий desktop audio device vertical slice.
+- Добавить correctness-first baseline optimizer до массового переноса DSP в `.ln`.
+- Начать source stdlib и перенести подходящие algorithms через dual implementation, differential tests и numeric/performance acceptance.
+- Добавить детерминированные gate/ADSR, offline events, voices и явную phase-modulation модель для двухоператорных FM patches.
+- Добавить probes, waveform/spectrum export и machine-readable inspection metadata.
+- Проверить язык минимум на FM-01, FM-02 и realtime RT-01, а не только на isolated builtins.
+- Сохранить исследовательский характер проекта и ручную разработку основного compiler/VM/DSP.
 
-linen не ставит целью:
+### 1.2. Нецели Linen Core 0.1.0
 
-- заработок, поиск рынка или превращение в коммерческий продукт;
-- замену DAW, SuperCollider, Faust, VST или полноценной среды исполнения;
-- создание языка общего назначения с файловой, сетевой и системной функциональностью внутри DSP-выражений;
-- достижение максимальной производительности раньше появления корректной семантики и тестов;
-- соревнование по количеству синтаксических возможностей;
-- использование готовых parser generator, DSP-фреймворков, WAV-библиотек или VM вместо собственной реализации;
-- обязательный GUI или web-frontend;
-- досрочную реализацию JIT, real-time, MIDI, LSP и полифонии.
+Core 0.1.0 не включает:
+
+- playable standalone application с законченным UX, GUI FM Lab, web UI или обязательный windowing toolkit;
+- VST3/CLAP/AU или другой plugin format;
+- production-grade кроссплатформенный audio backend, гарантию отсутствия xruns на произвольном hardware и полноценный device control UI;
+- MIDI keyboard/file backend;
+- hot reload, automatic state migration между несовместимыми graphs и LSP;
+- JIT, обязательный SIMD или AOT/embedded code generation;
+- package manager, registry, remote packages и plugin marketplace;
+- stable serialized bytecode format или долговременную bytecode compatibility;
+- полный DX7-compatible шестиоператорный синтезатор и presets с долговременным форматом;
+- custom PCB или окончательную hardware platform;
+- одинаковый floating-point output на всех CPU/OS без отдельного deterministic profile.
+
+Эти направления не запрещены навсегда: FM Lab, standalone, VST3 и hardware являются post-0.1 product tracks. Минимальные modules, source stdlib, `ExecutableProgram`/`Engine`, baseline optimizer и reference realtime output, наоборот, входят в 0.1.
+
+Общие нецели проекта сохраняются: Linen не заменяет DAW или язык общего назначения, не добавляет filesystem/network/system side effects в DSP-выражения, не соревнуется по количеству синтаксических возможностей и не ставит производительность выше корректной семантики.
 
 ### 1.3. Принцип развития
 
-Сначала получается маленькая работающая вертикальная версия. Затем внутренняя реализация заменяется более мощной, но наблюдаемое поведение сохраняется:
+Каждый этап до 0.1 обязан приближать хотя бы один результат: надёжный compiler/VM, переносимую source stdlib, независимые source libraries, разделённые execution hosts, выразительный instrument graph, детерминированные notes/voices/PM либо probes и FM reference programs.
+
+Сначала создаётся маленькая работающая вертикаль, затем внутренняя реализация заменяется без скрытого изменения наблюдаемого поведения:
 
 ```text
-наивный sample interpreter
-        ↓ заменяется без изменения языка
-типизированный граф + block VM
-        ↓ расширяется
-оптимизатор + дополнительные backends
+source → typed artifacts → verified executable → preallocated Engine
+                                             ├── offline host / WAV / analysis
+                                             └── reference realtime host / RT-01
 ```
 
-Наивный интерпретатор не выбрасывается: его независимая test-only версия становится эталоном для differential-тестов VM.
+Независимый test-only reference остаётся oracle и не вызывает production VM/DSP. Добавление language features ради полноты языка не является самостоятельным оправданием этапа.
 
 ## 2. Скоуп
 
-### 2.1. Первый завершённый результат — Beep
+### 2.1. Реализовано: Beep и этапы 0–6
 
-Вход:
+Первый законченный сценарий остаётся действующим:
 
 ```linen
 let out = sine(440) * 0.1;
 render 2s;
 ```
 
-Команда:
-
 ```bash
 linen run beep.ln --output beep.wav
 ```
 
-Результат: монофонический PCM16 WAV, 48 000 Гц, длительность ровно 2 секунды.
+Результат — монофонический PCM16 WAV, 48 000 Гц, длительность ровно 2 секунды. Текущий production path использует Typed AST, verified IR/bytecode и block VM; временный naive production interpreter удалён после parity на этапе 3.
 
-Возможности Beep:
+Реализованы:
 
-- ASCII-идентификаторы и числовые литералы;
-- неизменяемые `let`;
-- `Float` и `Sig`;
-- `+`, `-`, `*`, `/`, унарный минус и скобки;
-- вызов `sine`;
-- специальная привязка `out`;
-- директива `render`;
-- проверка типов;
-- ошибки с кодом и исходной позицией;
-- наивный интерпретатор;
-- собственный WAV-writer;
-- unit-, integration- и numerical-тесты.
+- source-aware lexer/parser, diagnostics, `SourceMap`/`SourceSpan` и явный `CompileSession`;
+- `Float`, `Sig`, `Stereo`, checked compile-time arithmetic и явный `Float → Sig` lift;
+- immutable `let`, пользовательские функции, nested blocks, pipeline, sharing и fresh per-call state;
+- typed DAG IR, typed register bytecode, verifiers, origins, preallocated block VM и deterministic reset;
+- `sine`, `phasor`, naive `saw`/`square`/`triangle`, отдельные `saw_polyblep`/`square_polyblep`;
+- `gain`, `mix`, `stereo`, equal-power `pan`, explicit-seed SplitMix64 `noise`;
+- one-pole/RBJ lowpass, static-seconds `delay` с memory budget и `feedback` с односемпловой задержкой;
+- streaming mono/stereo PCM16 WAV, CLI `check`/`run` и atomic publish;
+- integration/differential/property/compatibility tests и independent test-support reference.
 
-### 2.2. Базовая версия языка и runtime
+Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests. Последующий аудит выявил пробелы stack/resource safety, нестабильность process-wide allocation suite, небуферизованную PCM16-запись и неявный VM post-error contract. Они не отменяют завершение этапа 6, но обязательны для corrective stage 6H до этапа 7A.
 
-После Beep последовательно добавляются:
+`inspect`, пользовательские multi-file programs, imports/exports, source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
 
-- типизированный AST и сигнальный DAG;
-- верификатор IR;
-- регистровый байткод и блочная VM;
-- независимость от размера блока;
-- пользовательские функции, блоки-выражения и pipeline;
-- дополнительные осцилляторы и детерминированный шум;
-- фильтры и явное состояние;
-- стерео;
-- variants, records и `match` на этапе построения графа;
-- огибающие, события и ноты;
-- `feedback` только через задержку;
-- probes для осциллограммы, спектра и числовой диагностики.
+### 2.2. Цель 0.1: завершённый Linen Core
 
-### 2.3. Исследовательские этапы после базовой версии
+До Core 0.1.0 последовательно добавляются:
 
-Эти возможности описаны как направление, но не разрешены к реализации без отдельной задачи и актуализации спеки:
+1. 6H — reliability и release foundations;
+2. 7A — minimal modules;
+3. 7B — variants, records и graph-construction `match`;
+4. 7C — Kernel/numeric/stdlib decision gate;
+5. 7D — `ExecutableProgram`, `Engine` и offline host;
+6. 7E — один minimal realtime output backend;
+7. 7F — baseline optimizer;
+8. 7G — dual source DSP migration и начальная source stdlib;
+9. 8A–8D — gate/ADSR, PM, offline events и deterministic polyphony;
+10. 9A–9C — probes, analysis/export и inspection manifest;
+11. 0.1 RC — FM-01/FM-02, RT-01, compatibility, docs и release benchmarks.
 
-- generics в полном объёме;
-- `Event<T>` и sample-accurate MIDI;
-- полифония и voice stealing;
-- оптимизации IR и байткода;
-- real-time backend;
-- hot reload с кроссфейдом;
-- LSP;
-- SIMD;
-- JIT;
-- визуальный workbench;
-- многофайловые modules и явные imports/exports;
-- source libraries, instruments и presets как распространяемые артефакты;
-- локальные packages, lockfile, content-addressed cache и remote registry;
-- versioned device packages и embedded distribution.
+Перечисление не разрешает реализацию без отдельной задачи и allowlist. Точные gates и DoD находятся в §9.
 
-Последовательность и ограничения экосистемы описаны в `docs/linen — подготовка к экосистеме.md`. Сначала появляются локальные многофайловые projects, затем локальные packages и воспроизводимые offline builds; registry не предшествует module identity и lockfile.
+### 2.3. После 0.1
+
+- **Explainable FM Lab:** одноголосный two-operator visual/offline инструмент с Observe/Explain/Explore.
+- **Standalone:** полноценный realtime profile, MIDI adapter, live controls, presets и desktop UX поверх того же `Engine`.
+- **VST3:** отдельный host adapter, не открывающий независимый audio device внутри plugin callback.
+- **Hardware:** checked device artifact и target runtime после сравнения VM/AOT, memory, CPU и numeric profiles.
+- **Product-driven tooling:** расширенная stdlib, hot reload, LSP, SIMD, AOT и JIT только после соответствующих product/performance gates.
+- **Ecosystem:** local packages, lockfile, reproducible offline builds, registry и versioned device distribution только при наличии реального consumer.
 
 ### 2.4. Явный out of scope ближайших этапов
 
 - классы, наследование, `any`, exceptions, `null` и `undefined`;
-- изменяемые переменные в сигнальных выражениях;
-- неявный `Signal<T> → T`;
-- обобщённый `flatMap`/`join` для сигналов, меняющий граф во время рендера;
+- изменяемые переменные в сигнальных выражениях и неявный `Signal<T> → T`;
+- обобщённый `flatMap`/`join`, меняющий граф во время рендера;
 - неявные сетевые, файловые и консольные side effects;
 - криптография, аккаунты, базы данных, серверы и distributed systems;
-- плагины сторонних форматов и native dynamic libraries в обычных source packages;
-- install scripts, arbitrary shell commands, автоматическое исполнение кода при установке и сетевые запросы во время graph construction;
+- native dynamic libraries в обычных source packages и общий plugin framework;
+- install scripts, arbitrary shell commands и сетевые запросы во время graph construction;
 - `linen add/install/publish`, manifest parser, registry, semver resolver и глобальный package cache;
-- стабильный публичный bytecode ABI, общий plugin framework и преждевременный `no_std` runtime;
-- зависимость семантики от GUI.
+- стабильный публичный bytecode ABI и преждевременный `no_std` runtime;
+- FM-specific keywords и зависимость DSP semantics от GUI, MIDI или конкретного host.
 
 ## 3. Термины
 
 | Термин | Значение |
 |---|---|
-| Семпл | Одно мгновенное значение аудиосигнала. В VM представлено `f32`. |
-| Sample rate | Количество семплов в секунду. По умолчанию 48 000 Гц. |
-| Аудиоблок | Последовательность семплов, обрабатываемая за один вызов VM. Размер блока не входит в семантику языка. |
+| Linen Core | Release-состав: frontend/modules, type system, Typed AST, IR, bytecode, VM, Kernel primitives, source stdlib, `ExecutableProgram`/`Engine`, diagnostics, probes, inspection API и reference host adapters. |
+| Kernel / Core intrinsics | Минимальные primitives, задающие вычислительную, numeric, state, event, voice и probe semantics; не обязаны быть реализованы на Linen. |
+| Source stdlib | Версионируемые вместе с Core `.ln`-модули с явными imports; reusable DSP algorithms, не требующие статуса compiler builtin. |
+| Source library | Исходные функции, типы и константы, компилируемые вместе с программой. Не native binary и не device package. |
+| External library | Rust/C/C++ или иная библиотека host/analysis/backend слоя; не становится частью DSP semantics только потому, что вызывается host. |
+| `ExecutableProgram` | Opaque validated результат компиляции с executable representation, resources и metadata; не является автоматически stable serialized bytecode. Цель 7D. |
+| `Engine` | Preallocated execution instance конкретной программы и конфигурации; выполняет blocks через ограниченный API вроде `render_into`, не владеет audio device и файлами. Цель 7D. |
+| Host adapter | Offline renderer, audio device host, будущий VST3 или embedded host; владеет I/O и lifecycle, но не переопределяет DSP semantics. |
+| Instrument model | Entry point, events, voices, parameter descriptors, capabilities/resources и patch semantics; не GUI и не host API. |
+| Instrument / Preset | Законченный entry point с параметрами/capabilities и отдельные значения параметров по stable IDs. Будущие артефакты с независимыми версиями. |
+| FM operator | Осциллятор с собственной фазой и параметрами уровня/модуляции, используемый как carrier и/или modulator в зависимости от graph topology. |
+| Carrier | Operator, output которого достигает audible output напрямую или через последующую обработку. |
+| Modulator | Operator, output которого управляет фазой/частотой другого operator; operator может участвовать в нескольких routes. |
+| Algorithm | Заданная на graph-construction этапе topology operators и routes, а не per-sample `match`. |
+| Phase modulation, PM | Модель `sin(2π × phase + index × modulation)`; базовая модель первого FM reference path. Цель 8B. |
+| Frequency modulation, FM в узком смысле | Изменение instantaneous frequency; не должно неявно подменяться PM. |
+| Sideband | Spectral component на частоте `fc ± k × fm` для простой stationary operator pair. |
+| Probe | Именованная pass-through точка наблюдения за сигналом, не меняющая основной output. Цель 9A. |
+| Explanation metadata | Машинночитаемые связи probe/node/source/operator/parameter для host UI; не текстовые подсказки, зашитые в VM. Цель 9C. |
+| FM Lab | Будущий одноголосный visual/offline инструмент для исследования FM; первый продуктовый срез после Core 0.1.0. |
+| Standalone | Будущее realtime desktop application с MIDI, polyphony и presets. |
+| Device profile | Ограниченный execution profile и artifact для будущего embedded target; не текущий `no_std` runtime. |
+| Device package | Отдельно версионируемый проверенный artifact с VM/capability/resource metadata для embedded target. Будущий артефакт. |
+| Семпл | Одно мгновенное значение аудиосигнала. В текущей VM представлено `f32`; для stereo sample index означает frame index. |
+| Sample rate | Количество frames в секунду. По умолчанию 48 000 Гц. |
+| Аудиоблок | Последовательность frames, обрабатываемая за один вызов VM/Engine. Размер блока не входит в семантику языка. |
 | `SourceId` | Компактный детерминированный индекс источника внутри создавшей его `SourceMap`. Независимые карты могут выдавать равные ID. ID действителен только в исходной карте или её идентичной копии и не является package/module ID. |
 | `SourceFile` | Загруженный UTF-8 текст, `SourceId`, логическое имя и line index. |
 | `SourceMap` | Владеющая источниками коллекция одной компиляции; связывает `SourceId` с `SourceFile`. |
 | `SourceSpan` | `SourceId` и полуинтервал байтовых offsets `[start, end)` внутри соответствующего источника. |
-| `CompileSession` | Явный владелец sources, compile configuration и, начиная с этапа 2, symbol storage; diagnostics sink добавляется только вместе с recovery. |
-| `BindingId` / `FunctionId` / `BuiltinId` | Типизированные идентификаторы resolved definitions в явно заданной области, а не глобальные строки. Этап 2 вводит `BindingId`/`BuiltinId` в плоском scope; `FunctionId` и nested scopes появляются с пользовательскими функциями и блоками на этапе 4. |
-| `NodeOrigin` | Происхождение IR-узла: primary `SourceSpan` и, после появления inlining, цепочка call spans либо явный merged/unknown origin. |
-| Source library | Исходные функции, типы и константы, компилируемые вместе с программой. Не native binary и не device package. |
-| Instrument / Preset | Законченный entry point с параметрами/capabilities и отдельные значения параметров по stable IDs. Будущие артефакты. |
-| Device package | Отдельно версионируемый проверенный bytecode с VM/capability/resource metadata для embedded VM. Будущий артефакт. |
+| `CompileSession` | Явный владелец sources, compile configuration и symbol storage; diagnostics sink добавляется только вместе с recovery. |
+| `BindingId` / `FunctionId` / `BuiltinId` | Типизированные идентификаторы resolved definitions в явно заданной области, а не глобальные строки. |
+| `NodeOrigin` | Происхождение IR-узла: primary `SourceSpan`, цепочка call spans либо явный merged/unknown origin. |
 | `Float` | Числовое значение этапа построения графа либо скалярное значение runtime. Во frontend литералы сначала представляются как `f64`. |
-| `Sig` | Псевдоним `Signal<Float>` в целевом языке; в ранних этапах — мономорфный аудиосигнал. |
-| `Event<T>` | Дискретное событие со значением и временем. Будущая возможность. |
+| `Sig` | Псевдоним `Signal<Float>` в целевом языке; в реализованных этапах — мономорфный аудиосигнал. |
+| `Event<T>` | Дискретное событие со значением и временем. Точная типовая модель определяется этапом 8C. |
 | Узел | Операция сигнального графа: константа, арифметика, осциллятор, фильтр и т. п. |
 | DAG | Направленный ациклический граф. Основной IR не содержит скрытых циклов. |
 | Состояние узла | Фаза, история фильтра, буфер задержки и другие данные, сохраняемые между вызовами. |
@@ -208,12 +243,11 @@ linen run beep.ln --output beep.wav
 | Graph rate | Внутренняя классификация `Const`, `Control`, `Audio`; не является отдельной пользовательской типовой системой на старте. |
 | IR | Промежуточное представление между типизированным AST и байткодом. |
 | Bytecode | Типизированные инструкции регистровой VM. |
-| VM | Исполнитель байткода, обрабатывающий скаляры и аудиоблоки. |
-| Reference interpreter | Независимая наивная реализация семантики для differential-тестов. Не вызывает production VM. |
-| Oracle | Независимый способ получить ожидаемый результат: аналитическая формула, фиксированный вектор или reference interpreter. |
-| Probe | Именованная точка наблюдения за сигналом. Будущая возможность. |
-| Voice | Экземпляр инструмента с собственным состоянием и временем жизни. Будущая возможность. |
-| Рендер | Вычисление программы на заданном интервале времени и запись результата. |
+| VM | Текущий исполнитель bytecode, обрабатывающий скаляры и аудиоблоки. |
+| Reference interpreter | Независимая наивная реализация семантики для differential-тестов. Не вызывает production VM/DSP. |
+| Oracle | Независимый способ получить ожидаемый результат: аналитическая формула, фиксированный вектор или reference. |
+| Voice | Экземпляр инструмента с собственным состоянием и временем жизни. Цель 8D. |
+| Рендер | Вычисление программы на заданном интервале времени; запись WAV принадлежит offline host. |
 | Совместимость | Сохранение поведения программ и диагностических контрактов предыдущих этапов. API compatibility и render compatibility рассматриваются отдельно. |
 
 ## 4. Язык linen
@@ -438,9 +472,9 @@ x |> f(a, b)    ≡ f(x, a, b)
 
 Подробная архитектура инстанцирования, roots и origins зафиксирована в ADR 0007.
 
-### 4.6. Variants, records и match — целевой этап
+### 4.6. Variants, records и match — цель 7B
 
-Целевой синтаксис:
+Иллюстративный синтаксис, уточняемый перед реализацией 7B:
 
 ```linen
 type Wave =
@@ -449,9 +483,14 @@ type Wave =
   | Pulse { duty: Float };
 ```
 
-`match` проверяется на exhaustiveness. Отсутствующий вариант — ошибка компиляции. В первой реализации variants и `match` существуют только на этапе построения графа: нельзя выполнять `match` отдельно для каждого семпла.
+- Records описывают operator configuration, parameter groups и instrument configuration.
+- Variants описывают finite algorithm/configuration choices.
+- `match` проверяется на exhaustiveness; отсутствующий вариант и unreachable pattern получают source-aware diagnostics.
+- Variants и `match` существуют только на этапе построения графа: нельзя выполнять `match` отдельно для каждого sample или менять runtime signal топологию.
+- Динамические sound changes используют signal values и отдельные runtime primitives. Если появится `select(condition, a, b)`, обе ветки существуют в графе и имеют заранее определённое состояние; его сигнатура требует отдельного контракта.
+- Generics добавляются только в минимально необходимом объёме по отдельному контракту.
 
-Для динамического выбора между сигналами впоследствии используется отдельный примитив `select(condition, a, b)`. Обе ветки `select` существуют в графе и имеют заранее определённое состояние.
+Core 0.1.0 MUST содержать compile-time reference fixture, где record описывает operator/parameter configuration, variant выбирает минимум две FM topologies и `match` строит static graph. Одинаковый variant/config даёт тот же verified graph semantics, а runtime signals не меняют topology. Специальные типы или keywords `FmOperator`/`FmAlgorithm` не добавляются.
 
 ### 4.7. Реактивность
 
@@ -773,57 +812,233 @@ Initial сохраняется как `f32`. Нечисловой current при
 
 `Hz`, `Seconds`, `Samples` рассматриваются как будущие номинальные типы. Полноценная dimensional analysis в ближайшие этапы не входит. До отдельного ADR пользовательские частоты и время используют `Float`; суффиксы `s` и `ms` разрешены только в `render`, включая отсутствие duration-суффиксов у `delay` на этапе 6.
 
+Язык и instrument documentation SHOULD различать:
+
+- absolute frequency в Hz и note frequency;
+- dimensionless frequency ratio;
+- detune в cents, если появится;
+- modulation index в radians;
+- operator output level;
+- время в samples на execution boundary и seconds на user-facing boundary.
+
+FM explanation MUST NOT называть modulation index просто «громкостью модулятора». Для простой PM pair он управляет распределением spectral energy; audible loudness и brightness являются следствием, а не полным определением.
+
+### 4.10. Phase modulation — цель 8B
+
+Первый FM reference path MUST использовать явную **phase modulation**, а не неявно смешивать PM и true FM. Целевая математическая модель простого operator:
+
+```text
+y[n] = sin(2π × phase[n] + index[n] × modulation[n])
+
+phase[0] = 0 после создания/reset voice
+phase[n + 1] = euclidean_modulo(
+    phase[n] + frequency[n] / sample_rate,
+    1
+)
+```
+
+Требования:
+
+- phase хранится независимо для каждого operator instance и voice;
+- начальная phase и note-on/retrigger semantics определяются PM ADR;
+- `index` имеет явную единицу измерения; предпочтительная базовая единица — radians of peak phase deviation;
+- modulation sample приводится к numeric representation по проверенному DSP contract;
+- output преобразуется к `f32` только в точке, выбранной numeric ADR;
+- нельзя без отдельного ADR заменить модель композицией через промежуточный `f32` phase, если это понижает точность существующего `f64` oscillator state;
+- NaN/Inf, negative frequency, высокие index, reset, block partitions и state protection получают явные правила до implementation;
+- operator feedback использует существующую явную delayed feedback model;
+- true linear/exponential FM, through-zero FM и DX7 compatibility не добавляются в Core 0.1.0 без отдельной ревизии.
+
+Рабочее имя вроде `pm_sine` является только примером для будущего ADR, а не принятым syntax. По решению numeric gate PM MAY быть source-level композицией или fused intrinsic; FM routing и конкретные algorithms SHOULD оставаться в `.ln` stdlib независимо от выбора primitive.
+
+### 4.11. Время, envelopes, events и voices — цели 8A/8C/8D
+
+Независимо от MIDI и audio host язык обязан иметь детерминированную модель:
+
+- gate on/off и `Attack → Decay → Sustain → Release`;
+- события с временем, после lowering привязанным к sample timeline;
+- явный порядок одновременных событий;
+- поведение retrigger и прерывания attack/decay/release;
+- независимость от block partition;
+- независимое envelope state для каждого voice;
+- reset, восстанавливающий исходное состояние;
+- отсутствие allocations в audio steady-state после инициализации заданного voice capacity.
+
+Offline sequencer является обязательным oracle и acceptance path. MIDI не нужен для доказательства этой семантики и переносится после Core 0.1.0. Минимальный realtime host 7E использует ту же execution semantics, но не заменяет offline event oracle; event input не имитируется до фактической реализации 8C.
+
+Полифония в Core 0.1.0 — прежде всего deterministic execution feature, а не заявление production-grade realtime voice count. Контракт 8D обязан определить:
+
+- compile-time или initialization-time voice capacity;
+- voice allocation, повторное использование slots и release completion;
+- независимые phase/envelope/filter/delay/probe states;
+- deterministic voice stealing и порядок событий при нехватке voices;
+- voice identity, достаточную для последующей адресации `probe + voice_id`;
+- отсутствие роста памяти от числа сыгранных нот;
+- reset всего voice pool.
+
+Конкретный voice-stealing algorithm и event tie-order остаются предметом соответствующих ADR. MIDI keyboard и realtime voice management UI не входят в эти этапы.
+
+### 4.12. Probes, inspection и explanation — цели 9A–9C
+
+Иллюстративная, не окончательная форма probe:
+
+```linen
+let observed = probe("operator_2", operator_2);
+```
+
+Семантическая цель:
+
+- `probe` является pass-through и возвращает наблюдаемый signal;
+- имя уникально в определённой instrument/probe namespace; duplicate/invalid names получают source diagnostic;
+- probe identity детерминирована внутри compiled artifact;
+- явное probe name является пользовательским ключом; числовой internal ID не обещает глобальную стабильность между версиями;
+- probe сохраняет origin и channel/type metadata;
+- probes могут быть включены diagnostic backend без изменения основного output.
+
+Для одного compiled program, backend target, config, event sequence и seed:
+
+1. probes off/on MUST NOT изменять `out` samples;
+2. число и порядок probes MUST NOT изменять `out`;
+3. block partitions MUST NOT изменять output или последовательность probe samples;
+4. reset MUST сбрасывать capture state согласно контракту;
+5. diagnostic capture MUST NOT скрывать первый runtime diagnostic или менять его sample index;
+6. обычный release audio path MUST NOT содержать diagnostic full-history buffers;
+7. audio steady-state MUST NOT выполнять unbounded allocation или blocking I/O ради probes;
+8. cross-platform bitwise equivalence не обещается без отдельного deterministic profile.
+
+Для одного target и одного compiled artifact SHOULD требоваться bitwise equality PCM16 output с probes off/on, а не только субъективная близость звука.
+
+Минимальная логическая inspection data model, не stable JSON ABI:
+
+```text
+ProbeDescriptor
+  probe_id
+  stable_name
+  value_kind
+  channel_count
+  source_origin
+  optional_voice_scope
+  optional_operator_id
+
+ProbeSummary
+  sample_rate
+  frame_count
+  peak_per_channel
+  rms_per_channel
+  nonfinite_count
+  first_nonfinite_sample
+
+ProbeChunk
+  probe_id
+  optional_voice_id
+  start_sample
+  frame_count
+  interleaved_samples
+
+InspectionManifest
+  language_version
+  program_fingerprint_or_equivalent
+  probe_descriptors
+  parameter_descriptors
+  graph_route_metadata
+  resource_usage
+  capabilities
+```
+
+Точный Rust API и serialization format определяются этапом 9C. Человекочитаемый `inspect` не является stable ABI; машиночитаемый output появляется только после versioning contract. Parameter descriptors включаются, если parameter model реализована; иначе это явно post-0.1 поле без placeholder API.
+
+До заявления «spectrum работает» этап 9B MUST определить input channel selection, frame/window length, window function и coefficients, scaling/normalization, FFT size и handling non-power-of-two, frequency bin mapping, magnitude или magnitude dB, impulse/sine analytic vectors, NaN/Inf behavior и timestamp/start sample окна. Spectrum UI не входит в Core 0.1.0, но export и numerical contract входят.
+
+Core обязан предоставлять факты для explanation: source expression → node/probe, signal routes, operator/probe graph location, voice/sample identity, external parameter links и resources/capabilities. Core НЕ обязан знать про «Brightness», «Metalness», sideband UI, colors или window layout. Explanation engine MUST NOT определять звуковую семантику.
+
+### 4.13. Parameters и Guided macros — будущая граница
+
+Будущий `ParameterDescriptor` логически содержит:
+
+```text
+stable_parameter_id
+display_name
+value_type
+default
+domain_or_range
+unit
+smoothing_policy
+group
+documentation
+source_origin
+```
+
+До отдельного parameter contract annotation syntax и UI не добавляются; reference patches используют явные values и functions. Parameter descriptor не создаёт placeholder поля в executable API заранее.
+
+Guided macros относятся к post-0.1 FM Lab и обязаны раскрываться в обычные parameter mappings. Непрозрачный macro, который нельзя разложить в исходные parameters, противоречит explainability.
+
 ## 5. Архитектура
 
 ### 5.1. Общий pipeline
 
+Реализованный путь этапов 3–6:
+
 ```text
-                         ┌──────────────────────────────┐
-                         │            CLI               │
-                         │ check / run / inspect        │
-                         └──────────────┬───────────────┘
-                                        │ host boundary: read files
-                                        ▼
-                         SourceFile + logical source name
-                                        │
-                                        ▼
-                    CompileSession: SourceMap + CompileConfig
-                                        │
-                                        ▼
-                           Lexer → Tokens + SourceSpans
-                                        │
-                                        ▼
-                             Parser → AST + SourceSpans
-                                        │
-                                        ▼
-                         Name resolution + Type checking
-                                        │
-                           Typed AST + IDs + SourceSpans
-                                        │
-                                        ▼
-                         Lowering → Signal IR + NodeOrigin
-                                        │
-                                  IR verifier
-                                        │
-                                        ▼
-                         Codegen → Bytecode + debug origin
-                                        │
-                               Bytecode verifier
-                                        │
-                                        ▼
-                             VM + node state + buffers
-                                        │
-                              ┌─────────┴─────────┐
-                              ▼                   ▼
-                         WAV renderer       Future backends
-                              │
-                              ▼
-                        Diagnostics/report
+CLI check / run
+      │ host boundary: read one source file
+      ▼
+CompileSession: SourceMap + CompileConfig
+      ▼
+Lexer → parser → resolver/type checker
+      ▼
+Typed AST + resolved IDs + SourceSpans
+      ▼
+Lowering → typed DAG IR + NodeOrigin → IR verifier
+      ▼
+Codegen → typed register bytecode + debug origins → bytecode verifier
+      ▼
+Preallocated block VM → streaming PCM16 WAV host
 ```
 
-На этапе 2 использовался короткий путь `Typed AST → naive sample interpreter → WAV`; временный production-интерпретатор находился в `render/interpreter.rs` и был удалён после parity на этапе 3. Теперь production-путь идёт только через IR и bytecode. Независимый reference находится в `test-support/reference`, не разделяет production evaluation/DSP и сохраняется как oracle. Архитектура Typed AST/lift и граница интерпретатора зафиксированы в ADR 0003.
+Целевая архитектура 7A–7E:
 
-`SourceMap` уже на однофайловом пути использует ту же модель, которая позднее поддержит несколько источников. Loading выполняется только на host/project boundary. Resolver получает готовые `SourceFile` и будущие логические module IDs, но не загружает и не скачивает зависимости.
+```text
+Entry .ln + imported .ln modules + host-supplied source identities
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────┐
+│ Compiler: load → parse → typecheck → lower → verify │
+│ typed AST → typed DAG IR → typed register bytecode  │
+└─────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────┐
+│ ExecutableProgram                                   │
+│ validated code + origins + resources + capabilities │
+│ + parameters/probes/routes metadata                 │
+└─────────────────────────────────────────────────────┘
+                              │ create/preallocate
+                              ▼
+┌─────────────────────────────────────────────────────┐
+│ Engine                                              │
+│ reset → events/control input → render_into(buffer)  │
+│ deterministic state; no filesystem/device/GUI       │
+└─────────────────────────────────────────────────────┘
+          │                         │
+          ▼                         ▼
+┌──────────────────────┐   ┌──────────────────────────┐
+│ Offline host         │   │ Realtime device host     │
+│ analysis/probes/WAV  │   │ callback/start/stop/xrun │
+└──────────────────────┘   └──────────────────────────┘
+          │                         │
+          └────────────┬────────────┘
+                       ▼
+          Future adapters поверх того же Engine:
+          VST3 host / embedded host; MIDI → event input
+
+Host analysis/UI → waveform/spectrum/graph/explanation
+```
+
+На этапе 2 использовался короткий путь `Typed AST → naive sample interpreter → WAV`; временный production-интерпретатор был удалён после parity на этапе 3. Независимый reference находится в `test-support/reference`, не разделяет production evaluation/DSP и сохраняется как oracle. Архитектура Typed AST/lift и граница интерпретатора зафиксированы в ADR 0003.
+
+`SourceMap` уже на однофайловом пути использует модель, которая 7A расширит на несколько источников. Loading выполняется только на host/project boundary. Resolver получает готовые `SourceFile` и логические module IDs, но не загружает и не скачивает зависимости.
+
+`linen check`, целевые `linen render` и `linen play` являются разными сценариями над общей схемой: проверка source, offline rendering и realtime playback. Разделение MUST NOT требовать stable bytecode file: достаточно in-memory `ExecutableProgram`. CLI compatibility существующего `run` определяется этапом 7D; до него `render`, `play`, audio device и Engine не объявляются реализованными.
 
 ### 5.2. Принципы архитектуры
 
@@ -841,7 +1056,14 @@ Initial сохраняется как `f32`. Нечисловой current при
 12. **Нет скрытого I/O.** Parser, resolver, type checker, lowering и VM получают in-memory входы и не обращаются к filesystem, environment, current working directory, сети, stdout или системным часам.
 13. **Детерминированный порядок.** Diagnostics и artifacts упорядочиваются явным стабильным ключом; недетерминированный обход `HashMap` не влияет на output.
 14. **Resolved identity вместо строк.** Resolver выдаёт типизированные IDs с явной областью уникальности. Два одинаковых имени в разных будущих модулях не конфликтуют сами по себе.
-15. **Runtime отделён от продуктов.** Verified program и VM не зависят от CLI, WAV, plugin host, display или GPIO; backend подключается снаружи.
+15. **Runtime отделён от продуктов.** Verified program, VM и будущий Engine не зависят от CLI, WAV, audio device, MIDI, plugin host, display или GPIO; host adapter подключается снаружи.
+16. **Один execution contract.** Offline и realtime hosts используют один Engine path для одинаковых input/config; host buffering, device underruns и file errors не подменяют DSP diagnostics.
+17. **Никакого I/O в audio callback.** Callback не компилирует source, не загружает modules, не выполняет filesystem/network I/O, не ждёт control/UI thread и не выделяет память в Linen/host-owned steady-state path.
+18. **UI не задаёт DSP.** Explanation engine и UI используют verified artifacts/descriptors, но не определяют graph layout или numeric semantics и не получают необработанный audio-rate поток через blocking channel в callback.
+19. **MIDI — adapter.** Внешние MIDI events адаптируются к самостоятельной note/event model; MIDI не является источником её семантики.
+20. **VST3 — отдельный host.** Plugin callback не реализуется через открытие независимого audio device.
+21. **FM — композиция.** FM-specific operator/algorithm concepts SHOULD жить в instrument/source-library слое; Kernel получает только общие DSP/state primitives с самостоятельным контрактом.
+22. **Нет lazy resource growth.** `ExecutableProgram` нельзя исполнять без проверки resources/config; Engine не выделяет память лениво от числа сыгранных нот или probe history.
 
 ### 5.3. Структура репозитория
 
@@ -940,9 +1162,9 @@ linen/
 | `bytecode` | Инструкции, codegen, verifier, optional debug origin | Содержать DSP-формулы или объявлять преждевременный stable ABI |
 | `dsp` | Числовые алгоритмы и state transitions | Знать о lexer/parser/CLI/host I/O |
 | `vm` | Registers, buffers, dispatch, node state | Принимать решения о типах исходного языка или зависеть от WAV/plugin host |
-| `render` | Цикл рендера, WAV, runtime diagnostics | Изменять семантику узлов |
-| `api` | CompileSession, удобная композиция стадий | Дублировать логику стадий или скрывать глобальное состояние |
-| `main` | Args, exit codes, файлы, host boundary | Содержать логику компилятора |
+| `render` | Текущий offline render loop, WAV, runtime diagnostics; после 7D — consumer Engine | Изменять семантику узлов или владеть audio device |
+| `api` | CompileSession, удобная композиция стадий; после 7D — `ExecutableProgram`/Engine facade | Дублировать логику стадий, скрывать глобальное состояние или открывать device |
+| `main` | Args, exit codes, файлы, host boundary; после 7E — reference device lifecycle | Содержать логику компилятора или DSP в callback |
 
 Разрешённая цепочка зависимостей:
 
@@ -1173,6 +1395,49 @@ render(program, config, Write)
 - CLI является тонкой обёрткой и единственным текущим host boundary для чтения `.ln`;
 - внутренние AST/IR не экспортируются как стабильный публичный API без необходимости.
 
+#### 5.8.1. `ExecutableProgram`, `Engine` и hosts — цель 7D
+
+Логическая схема, а не окончательный Rust signature:
+
+```text
+compile(source_set, config) -> ExecutableProgram | diagnostics
+ExecutableProgram::create_engine(execution_config) -> Engine | error
+Engine::reset()
+Engine::render_into(output_block) -> status
+```
+
+Реализация обязана обеспечить:
+
+- `ExecutableProgram` opaque для непроверенного bytecode mutation и содержит validated code/resources/metadata;
+- конфигурация sample rate, voice capacity, delay/probe limits и capabilities проверяется до allocations/start;
+- `Engine` владеет preallocated per-call/per-voice state и не делает скрытого I/O;
+- output layout, block limits, event input, runtime error/poison/reset и nonfinite diagnostics явно специфицированы;
+- offline и realtime вызывают один execution path для одинаковых input/config;
+- host-specific buffering, device underruns и file errors не подменяют DSP diagnostics;
+- stable serialized bytecode и загрузчик непроверенных artifacts не создаются попутно;
+- event, voice и probe API не получают placeholders до фактических этапов 8–9;
+- allocations измеряются отдельно для compile, Engine creation и steady-state render.
+
+WAV writer остаётся offline host concern. Audio device host владеет device lifecycle. Будущие VST3 и embedded hosts используют тот же Engine, но имеют собственные artifact/config constraints. Существующий `CompiledProgram`/VM facade остаётся действующим до миграции 7D; судьба `run` фиксируется CLI compatibility ADR этим этапом.
+
+#### 5.8.2. Minimal realtime output — цель 7E
+
+Этап 7E обязан дать реальное воспроизведение скомпилированной программы через один поддерживаемый desktop audio backend. Это архитектурный и numerical acceptance slice, а не production readiness claim.
+
+MUST:
+
+- компиляция и verification завершаются до открытия/запуска audio stream;
+- Engine и все audio/probe/output buffers подготовлены до steady-state;
+- callback выполняет только bounded control/event exchange и `render_into` в предоставленный host buffer;
+- отсутствуют compile, filesystem/network I/O, blocking logging и ожидание UI в callback; Linen Engine и host-owned callback path не выделяют память в steady-state;
+- sample rate, channels, buffer layout и supported block sizes согласуются до start; неподдерживаемая конфигурация отклоняется явно;
+- start/stop, device/stream errors, underrun/xrun reporting и cleanup специфицированы;
+- deterministic fake-device tests сравнивают host output с offline Engine output на одинаковых входных данных;
+- реальное audible RT-01 smoke и измерения документируются с OS/device/backend/config;
+- заявление ограничивается проверенным backend/environment, без обещания glitch-free работы на любой системе.
+
+Для первого slice достаточно fixed patch или заранее подготовленного event sequence. MIDI, live UI controls, parameter smoothing, hot reload, automatic sample-rate conversion и обработка всех device topologies не являются prerequisites. Reference backend library и support matrix выбираются отдельным ADR и dependency задачей, а не этой спецификационной миграцией.
+
 ### 5.9. Стек и зависимости
 
 | Слой | Решение | Причина |
@@ -1188,27 +1453,17 @@ render(program, config, Write)
 
 Версия Rust фиксируется в `rust-toolchain.toml` при создании репозитория. Агент не повышает toolchain и не добавляет зависимости без явного разрешения. `Cargo.lock` коммитится.
 
-### 5.10. ADR-заготовки
+### 5.10. ADR и нумерация
 
-Каждый ADR создаётся только при наступлении соответствующего этапа:
+Каждый ADR создаётся только когда решение требуется текущему этапу или согласованной смене направления. Принятые ADR 0001–0017 сохраняют исторический смысл; номер 0010 не использовался и не считается принятым контрактом.
 
-1. `0001-single-crate-module-boundaries.md`.
-2. `0002-source-spans-and-diagnostics.md`.
-3. `0003-float-lift-and-signal-semantics.md`.
-4. `0004-typed-graph-ir.md`.
-5. `0005-register-block-vm.md`.
-6. `0006-deterministic-oscillator-state.md`.
-7. `0007-function-instantiation-and-sharing.md`.
-8. `0008-feedback-requires-delay.md`.
-9. `0009-test-oracles-and-numeric-tolerances.md`.
-10. `0010-real-time-allocation-contract.md` — перед real-time этапом.
-11. `0011-stage-1-parser-limits-and-diagnostics.md`.
-12. `0012-source-map-and-compile-session.md`.
-13. `0013-naive-phase-oscillators.md` — этап 5.
-14. `0014-stereo-output-and-interleaving.md` — этап 5.
-15. `0015-deterministic-noise-splitmix64.md` — этап 5.
-16. `0016-explicit-polyblep-oscillators.md` — подэтап 5D.
-17. `0017-one-pole-and-rbj-lowpass.md` — этап 6.
+Продуктовый поворот фиксируют ровно три direction-level ADR:
+
+- `0018-explainable-fm-direction.md` — универсальный Core и Explainable FM как первый product scenario;
+- `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
+- `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
+
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0021+ и пустые заготовки в документационной миграции не создаются.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1260,22 +1515,120 @@ Capabilities описывают требования runtime, а language featur
 
 API compatibility и render compatibility проверяются отдельно. Изменение DSP algorithm, random streams, event ordering, smoothing или optimizer behavior не маскируется под internal refactor; instrument фиксирует dependencies, reference render и явные числовые tolerances. Подробные roadmap, package security и test matrix находятся в документе подготовки к экосистеме и не разрешают реализацию раньше отдельных этапов.
 
+Минимальные modules и начальная source stdlib входят в Core 0.1.0 через 7A/7C/7G. Local packages, lockfile, registry и device distribution остаются post-0.1; их прежняя последовательность не должна задерживать module identity и importable source algorithms.
+
+### 5.13. Kernel, source stdlib и external libraries — цель 7C
+
+Цель — не минимальное число строк Rust любой ценой, а минимальный **semantic kernel**, поверх которого algorithms можно читать, заменять и проверять. Перенос на Linen обязателен только там, где он естественно сохраняет типовую и numeric semantics, resource bounds и приемлемую производительность.
+
+| Слой | Кандидаты | Критерий размещения |
+| --- | --- | --- |
+| Kernel / intrinsics | Арифметика и numeric conversions, signal representation, static topology, explicit feedback, bounded delay/state access, stereo/output layout, events/voices/probes primitives, target-specific operations | Без primitive невозможно или неоправданно сложно выразить семантику; либо fused/target operation необходим для доказанного numeric/performance contract |
+| Source stdlib `.ln` | `gain`, `mix`, `pan`, routing, naive oscillators, PolyBLEP, filters, envelopes, FM operators/algorithms и их альтернативы | Algorithm полностью выражается через public language semantics и проходит analytic/differential/resource/performance acceptance |
+| Native optimized implementation | Fused oscillator/PM, vectorized filter или target intrinsic | Оптимизация доказанного bottleneck; сохраняет observable contract и проверяется против source/native reference |
+| Host/external | WAV, audio devices, MIDI, VST3, FFT/windowing для UI, GUI, storage, GPIO | I/O, host integration или analysis, а не обязательная часть source DSP language |
+
+Этап 7C MUST содержать inventory каждого существующего builtin: текущая реализация, observable contract, state, numeric representation, использование, candidate layer, migration oracle и performance risk. Классификация принимается по каждому primitive, а не разовой декларацией.
+
+Специальные случаи:
+
+- `phasor`, `sine` и PM нельзя переносить до numeric gate §5.15;
+- `noise(seed)` переносится в `.ln` только при достаточных unsigned/bitwise/state primitives и доказанном deterministic stream; иначе остаётся Kernel primitive;
+- ADSR переносится в stdlib только если event/state semantics не требует скрытых runtime-костылей;
+- FFT и spectrum UI SHOULD реализовываться в analysis/host layer;
+- WAV/MIDI/audio/VST не становятся `.ln` stdlib ради dogfooding.
+
+### 5.14. Dual-implementation migration и alternatives — цель 7G
+
+Удаление существующего DSP builtin и перенос algorithm в stdlib — отдельные решения. Для каждого migration slice порядок MUST быть следующим:
+
+1. зафиксировать observable/native baseline: samples, state transitions, reset, errors, resource use;
+2. добавить `.ln` implementation и явный import;
+3. сравнить native/source на analytic vectors и fixed-seed differential corpus;
+4. проверить partitions, reset, repeated process, event boundaries, nonfinite behavior и voice isolation;
+5. измерить VM-only/render-only performance и allocations;
+6. переключить canonical stdlib/public examples только после numeric и performance acceptance;
+7. удалить native production path лишь отдельной задачей, если он больше не нужен как fallback, target intrinsic или test oracle.
+
+Big-bang DSP cleanup запрещён. Субъективно похожий звук не доказывает numeric parity. Target-specific optimized implementation проверяется против canonical source/native reference на каждом заявленном target; platform numeric differences входят в явный profile.
+
+Первый обязательный source slice — простые чистые routing/gain/mix algorithms. Oscillators/filters/noise переносятся независимо и только при готовности language/numeric primitives. Native и `.ln` paths сосуществуют до acceptance; массовое удаление native DSP не является обязательным условием 0.1.
+
+Альтернативы выражаются явными modules/imports/aliases, например на уровне концепции `osc.naive`, `osc.polyblep`, `filter.one_pole` или target profile. Глобальный monkey-patching, порядок imports, меняющий semantics чужих modules, и скрытая подмена одноимённого builtin запрещены. Выбор backend implementation MAY быть явной compile-time конфигурацией, но обязан попадать в artifact metadata и verification report.
+
+### 5.15. Numeric/phase decision gate — обязателен в 7C
+
+До переноса oscillators/PM в `.ln` и до удаления соответствующего native path этап 7C обязан завершить отдельный numeric ADR. Существующую точность `f64` phase нельзя случайно понизить через `phasor → Sig<f32> → sin_phase`.
+
+ADR обязан сравнить минимум:
+
+- полноценные `f64` signals/state;
+- отдельный `Phase`/phase representation с checked conversions;
+- fused PM/oscillator intrinsic;
+- parameterized/generic numeric representations;
+- разные target numeric profiles при сохранении явно заявленного contract.
+
+Выбор обязан определить representation и диапазон phase, conversions, accumulation/wrap, `2π`, sample rate arithmetic, audio output conversion, NaN/Inf policy, reset/retrigger, deterministic profile, analytic tolerances и допустимость platform-specific optimized paths. До этого решения `f32` compatibility и «всё написано на Linen» не имеют приоритета над звуковой корректностью. Точное representation в этой миграции не выбирается.
+
+### 5.16. Минимальная module system — цель 7A
+
+Modules входят в Core 0.1.0, потому что source stdlib и независимые algorithm libraries без них не имеют практической границы. Минимальный scope:
+
+- multi-file programs с одним явным entry module;
+- explicit exports и imports, qualified names/namespaces и documented alias rules;
+- отсутствие неявного доступа к private declarations;
+- минимальный prelude либо полностью explicit stdlib imports; выбор фиксируется module ADR, скрытая магия запрещена;
+- deterministic module identity, resolution order и diagnostics независимо от filesystem enumeration order;
+- `SourceMap` покрывает каждый loaded module; `SourceId`/spans и inner-to-outer origins работают через module boundaries;
+- missing modules, cycles, duplicate exports/names и invalid paths получают bounded source-aware diagnostics;
+- source/token/AST/module-count/depth budgets действуют на весь module graph суммарно;
+- repeated compilation одного source set даёт equivalent typed artifact и одинаковую diagnostics ordering;
+- compiler core работает с supplied module sources; CLI/host владеет filesystem loading;
+- stdlib импортируется тем же механизмом, без отдельного скрытого resolver.
+
+Diamond imports не создают неявное глобальное состояние; состояние возникает при конкретном вызове/создании узла, а не от факта import. Модули не имеют скрытых top-level host side effects. DoD включает минимум две независимые `.ln` libraries и entry program.
+
+Package versions, remote registry, lockfile, build scripts, conditional compilation и stable package ABI НЕ входят в минимальный этап. Точные syntax и path rules остаются предметом module ADR, но не могут отменить перечисленные semantics.
+
+### 5.17. Baseline optimizer — цель 7F
+
+В 0.1 нужен не максимально оптимизирующий compiler, а небольшой correctness-first набор преобразований, который делает композиционный `.ln` DSP практичным:
+
+- constant folding/hoisting только при сохранении numeric/error semantics;
+- dead-node elimination с учёт observable probes/output и state effects;
+- CSE только для доказанно чистых computations; stateful calls и fresh per-call state нельзя объединять;
+- buffer lifetime analysis/reuse без aliasing, меняющего observable results;
+- rate inference и lift elimination/fusion — только отдельными обоснованными slices.
+
+Каждое преобразование MUST иметь verifier invariants, optimized/unoptimized differential corpus, partition/reset tests и benchmark. Optimizer не должен превращать `NaN` в другой diagnostic, менять sample index первой ошибки, сливать независимые oscillator/filter states или удалять probe только потому, что main output от него не зависит.
+
+Transforms внедряются маленькими independently verified slices, а не списком ради полноты. Отсутствие измеримой пользы является причиной не включать transform. SIMD, JIT и полный loop/vector optimizer не входят в baseline.
+
 ## 6. Внешние контракты
 
 ### 6.1. CLI
 
-Минимальные команды:
+Реализованные команды:
 
 ```bash
 linen check input.ln
 linen run input.ln --output output.wav
 linen run input.ln --output output.wav --sample-rate 48000 --block-size 128
 linen run input.ln --output output.wav --max-seconds 3600 --force
-linen inspect tokens input.ln    # когда появится соответствующий этап
-linen inspect ast input.ln
-linen inspect ir input.ln
-linen inspect bytecode input.ln
 ```
+
+Целевые команды, которые не реализованы и не должны объявляться работающими до соответствующих этапов:
+
+```bash
+linen render input.ln --output output.wav  # цель 7D
+linen play input.ln                        # цель 7E
+linen inspect tokens input.ln              # цель 9C
+linen inspect ast input.ln                 # цель 9C
+linen inspect ir input.ln                  # цель 9C
+linen inspect bytecode input.ln            # цель 9C
+```
+
+`check` остаётся source-checking сценарием, `render` — offline host, `play` — reference realtime host. Точная compatibility policy существующего `run` определяется 7D без молчаливого удаления или переименования.
 
 Правила:
 
@@ -1291,7 +1644,7 @@ linen inspect bytecode input.ln
 - на этапах 1 и 1A `check` выполнял только lexer, parser и структурные проверки из §4.3. Начиная с этапа 2 `check` также выполняет name/type/duration checks с sample rate 48 000 Гц, но не применяет protective max-seconds;
 - ошибка исходника, типов или рендера даёт exit code `1`; ошибка использования, конфигурации `E4000` или чтения UTF-8 файла — exit code `2`, файловая ошибка использует `E5000`;
 - человекочитаемая source diagnostic содержит код, logical source name и 1-based line/column primary span; однофайловый CLI использует `file_name`, а не absolute/canonical path. Файловая `E5000` может содержать фактический путь как host I/O diagnostic. Source-free `E4000`/`E5000` не получают искусственный span. Полное оформление не является стабильным snapshot-контрактом;
-- package/module commands не добавляются до отдельных экосистемных этапов;
+- module source loading появляется в 7A без package CLI; `linen add/install/publish`, manifest и registry commands остаются post-0.1;
 - человекочитаемый `inspect` не является стабильным snapshot-контрактом, если явно не указано обратное;
 - `run` сначала пишет во временный файл в той же директории и переименовывает только после успешного завершения; temporary file удаляется при ошибке;
 - после ошибки не остаётся видимого частичного `.wav`, а существующий destination не должен быть испорчен;
@@ -1460,8 +1813,10 @@ deterministic: true
 | WAV PCM16 conversion | Стабилен |
 | Внутренние Rust-структуры | Нестабильны; можно рефакторить при сохранении внешнего поведения |
 | Текстовый IR/bytecode inspect | Нестабилен до отдельного контракта |
-| Сохраняемый bytecode | Не stable ABI; формат и VM version явны с первой persisted версии |
-| Language/VM/package/compiler versions | Независимы; совпадение номеров не означает совместимость |
+| Сохраняемый bytecode | Не stable ABI; формат и VM version явны с первой persisted версии; in-memory `ExecutableProgram` 7D не требует persistence |
+| `ExecutableProgram`/`Engine` Rust API | Нестабилен до отдельного контракта; opaque validated executable не разрешает unchecked bytecode mutation |
+| Inspection/probe metadata | Логическая модель 9C не является stable JSON ABI; machine-readable output требует явного versioning contract |
+| Language/Core/VM/package/compiler/FM product versions | Независимы; совпадение номеров не означает совместимость |
 | Порядок NodeId после оптимизаций | Нестабилен и не является random stream identity |
 | Точные битовые значения `sin` на всех платформах | Не гарантируются; используются числовые допуски |
 
@@ -1502,6 +1857,14 @@ API compatibility и render compatibility не подменяют друг др�
 | Regression | Каждый исправленный bug | Минимальный reproducer |
 | Fuzz | Отсутствие panic/hang/OOM на malformed input | Инвариант безопасного завершения |
 | Capability/resource | Classification, static bounds, target rejection до execution | Явная feature matrix и независимо посчитанный bound |
+| Modules (7A) | Imports/exports, cycles/missing/duplicates, source order, cross-file origins, aggregate budgets | Эквивалентность artifacts/diagnostics при перестановке supplied sources |
+| Native/source migration (7G) | Samples, state/reset/errors, resources и performance каждого slice | Analytic/fixed baseline плюс независимый native/source differential |
+| Optimizer (7F) | Optimized/unoptimized, purity/state effects, origins, first-error sample | Differential/property corpus и verifier invariants |
+| Execution/host (7D–7E) | Compile/create/render separation, config rejection, offline/fake-device parity, host errors | Offline Engine или independent reference, не второй вызов того же callback |
+| Events/voices (8A–8D) | ADSR boundaries, tie-order, partitions, reset, voice isolation/stealing | Analytic envelope/PM vectors и fixed event sequences |
+| Probes/analysis (9A–9C) | Output off/on/order/partition/reset, summaries, FFT, metadata origins | Independent formulas/vectors и основной output без diagnostic capture |
+| Realtime (7E) | Bounded callback allocations/work, fake-device partitions, audible RT-01, xrun reporting | Offline Engine parity и documented environment measurements |
+| Reliability (6H) | Debug/release subprocess crashes, repeated allocation runs, VM poison/reset, stream cleanup | Diagnostic вместо abort, stable repeated counts и exact state contract |
 | Benchmark | Производительность и allocations | Отдельный harness, не flaky CI assertion |
 
 ### 7.3. Обязательные тесты Beep
@@ -1641,12 +2004,17 @@ Reference interpreter:
 - по возможности не разделяет state-machine код с production DSP;
 - поддерживает только явно перечисленное подмножество языка.
 
-Для каждой поддерживаемой программы сравниваются:
+Для каждой поддерживаемой программы сравниваются независимый reference и текущий production VM. На этапе 3 дополнительно использовался трёхсторонний parity с naive production interpreter до его удаления; этот исторический backend не сохраняется как скрытый production fallback.
 
-1. результат reference;
-2. результат наивного production interpreter до его удаления из production;
-3. результат VM;
-4. результат VM после каждого optimization pass.
+Последующие этапы добавляют отдельные сравнения:
+
+1. unoptimized и optimized VM на одном graph/config;
+2. native и `.ln` implementation на analytic/fixed-seed corpus;
+3. offline Engine и fake realtime host на одинаковых input/config/partitions;
+4. probes off/on и разные probe orders по основному output;
+5. repeated process и module source order в рамках заявленного deterministic profile.
+
+Native и `.ln` implementations не могут быть единственными expected друг для друга: совместная ошибка должна выявляться analytic/fixed baseline. Fake-device expected получается из offline Engine или independent reference, а не из второго вызова того же callback без контрольного baseline.
 
 Генератор программ создаёт конечные арифметические выражения ограниченной глубины, lift, вызовы осцилляторов и допустимые `let`-привязки. Деление в генераторе ограничивается безопасным диапазоном, кроме отдельных тестов NaN/Inf.
 
@@ -1777,6 +2145,26 @@ abs(actual - expected) <= abs_tol + rel_tol × abs(expected)
 6. Random streams и diagnostics не зависят от новых NodeId, порядка обхода или удаления debug info.
 7. Запрещено «исправлять» ожидаемый звук без объяснения численной разницы.
 8. Бенчмарк отделён от функциональной приёмки.
+9. DCE учитывает observable probes/output и state effects; CSE не объединяет stateful/fresh-call operations.
+10. Ошибка `NaN`/Inf сохраняет diagnostic kind и первый sample index; независимые oscillator/filter/delay states не сливаются.
+
+### 7.12. Обязательные эквивалентности и oracles Core 0.1
+
+Для каждого релевантного FM fixture проверяются:
+
+- partition A == partition B;
+- reset → render == fresh render;
+- probes off == probes on по основному output;
+- probe order A == probe order B по основному output;
+- repeated process == previous process в рамках заявленного deterministic profile;
+- voice A без взаимодействия не меняет voice B;
+- module source order A == module source order B по artifact semantics и diagnostics ordering;
+- native == migrated `.ln` в рамках заявленного exactness/tolerance contract;
+- optimization on/off не меняет результат сверх согласованного numeric contract и не меняет diagnostic ordering;
+- offline Engine == fake realtime host при одинаковых config/input/partitions;
+- realtime start/stop/start не сохраняет состояние, которое должен сбрасывать documented lifecycle.
+
+PM samples вычисляются непосредственно по специфицированной формуле, ADSR boundary vectors задаются аналитически, FFT проверяется на sine, impulse и составном stationary signal. Sideband explanation проверяется отдельно от FFT: analytic model, measured spectrum и approximation не подменяют друг друга. Production probe summary не используется как expected для самого себя.
 
 ## 8. Разделение работы: человек и код-агенты
 
@@ -2243,166 +2631,368 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
 Подробный контракт и разделение работ: `docs/development/stages/stage-06-filters-delay-feedback.md`. Dynamic delay, другие filters, duration literals вне render, modules/stdlib и этап 7 в этот diff не входят.
 
-### Этап 7 — Variants, records и match
+### Этап 6H — Reliability и release foundations
 
-**Цель:** выразительная конфигурация графа без динамического control flow на семплах.
+**Статус:** специфицирован, не реализован. Это следующий обязательный corrective stage после этапа 6 и перед 7A. Он не переписывает историческую приёмку этапа 6 и не добавляет языковые возможности этапов 7–9.
 
-**Production:**
+**Цель:** устранить подтверждённые аудитом reliability/performance пробелы baseline до добавления modules, ADT, events и probes.
 
-- type declarations;
-- variants и records;
-- pattern checking;
-- exhaustiveness;
-- `match` только на этапе построения графа;
-- generics только в минимально необходимом объёме либо отдельным этапом;
-- diagnostics для непокрытых и недостижимых patterns.
+#### 6H.1. Stack safety
 
-**Агенту можно:**
+Длинная left-deep binary chain не увеличивает текущий parser depth metric, после чего рекурсивные traversals могут аварийно завершить process через stack overflow.
 
-- подготовить матрицу patterns и exhaustiveness tests;
-- сгенерировать вложенные variants/records;
-- проверить source spans на каждой ветке;
-- проверить, что старый синтаксис функций и DSP остаётся совместимым.
+Требуется:
+
+- валидный source не должен вызывать process abort независимо от формы binary/pipeline chain;
+- structural depth либо ограничивается source diagnostic, либо обрабатывается плоскими/итеративными представлениями;
+- решение охватывает sema, lowering/evaluation и recursive drop, а не только parser;
+- regression запускается в subprocess в debug и release;
+- простое увеличение stack size не считается исправлением.
+
+#### 6H.2. Allocation measurement
+
+Process-wide allocation suite нестабилен между повторными runs, хотя isolated scenarios стабильны. Это не доказывает production allocation, но делает CI недетерминированным.
+
+Требуется:
+
+- изолировать measured region/process/thread корректно;
+- отделить harness allocations от VM call;
+- добавить warmup всего необходимого test path;
+- при failure сохранять полезную диагностику источника allocation;
+- подтвердить повторяемость default, serial и isolated runs;
+- не объявлять production VM allocating без отдельного воспроизведения;
+- не удалять и не ослаблять allocation assertions ради зелёного CI.
+
+#### 6H.3. BUF-001 — buffered PCM16 writer
+
+Renderer вызывает `write_all` для каждого двухбайтового PCM16 sample.
+
+Требуется:
+
+- buffering на library renderer boundary, а не только в CLI;
+- сохранить точные bytes, frame indices, quantization и nonfinite diagnostics;
+- явно обработать flush и I/O errors;
+- сохранить atomic publish;
+- приложить before/after benchmark на одном окружении;
+- сравнить output WAV по bytes/hash для совместимого deterministic case.
+
+#### 6H.4. Input и resource budgets
+
+Требуется закрыть как минимум:
+
+- source byte limit на host input boundary;
+- token budget во время lexing, а не после построения полного `Vec<Token>`;
+- structural AST safety из 6H.1;
+- общий checked audio buffer/register budget до VM allocations;
+- checked `block_size × audio_register_count × sample_size` и связанные overflow paths;
+- понятную конфигурацию `check`/`run`, чтобы одинаковая программа и одинаковый заявленный config не проверялись с неожиданно разными sample rate/budgets.
+
+Для локального CLI это reliability improvement; для будущих LSP/server/untrusted patches — обязательная защита от resource exhaustion.
+
+#### 6H.5. VM post-error contract
+
+Выбрать и зафиксировать одну модель:
+
+- **предпочтительно для 0.1:** после runtime error VM poisoned и требует `reset()` перед дальнейшим render;
+- либо transactional block state/rollback при отдельном обосновании и реализации.
+
+Недопустимо оставлять неявное состояние, при котором `sample_index` не продвинулся, а internal oscillator/filter/delay/feedback state уже частично изменился.
+
+#### 6H.6. Verification infrastructure
+
+До release 0.1 SHOULD появиться:
+
+- release smoke/regression tests;
+- Windows/macOS CI в дополнение к Ubuntu;
+- parser/compiler fuzzing после стабилизации budgets;
+- актуальные VM-only и end-to-end render benchmarks;
+- проверка docs links и актуальности current-state sections.
+
+Исторические benchmark numbers нельзя выдавать за характеристики нового HEAD без повторного измерения.
+
+#### DoD 6H
+
+- Все пять технических пробелов 6H.1–6H.5 имеют production fix либо явно согласованный контракт и regression coverage.
+- Полный suite проходит без ignored/flaky tests.
+- Debug/release stack-safety regressions завершаются diagnostic, а не abort.
+- Allocation suite повторяемо стабилен.
+- Buffered writer сохраняет output compatibility и сопровождается реальным замером.
+- Resource limits срабатывают до соответствующих allocations.
+- VM retry без reset либо отклоняется явно, либо имеет проверенную transactional semantics.
+- README текущего состояния не содержит чрезмерных гарантий.
+- Этап 7A в тот же diff не включён.
+
+Подробный scope и test matrix: `docs/development/stages/stage-06h-reliability-and-release-foundations.md`.
+
+### Этап 7A — Minimal modules
+
+**Статус:** цель 0.1, не реализован.
+
+Реализовать семантику §5.16: multi-file source set, один entry module, explicit imports/exports/namespaces/aliases, deterministic loading, cross-file diagnostics и aggregate budgets. Source-provider boundary не выполняет скрытый filesystem I/O; stdlib использует тот же resolver.
 
 **DoD:**
 
-- пример `Wave` из спеки компилируется;
-- отсутствующий вариант — compile error с полезным span;
-- недостижимая ветка диагностируется согласно контракту;
+- imports/exports/namespaces/aliases и prelude policy специфицированы до parser implementation;
+- cycles/missing/duplicates/invalid paths дают bounded source-aware diagnostics;
+- origins переживают cross-module inlining/lowering и указывают на правильные file/span;
+- aggregate source/token/AST/module-count/depth budgets проверяются на всём graph;
+- differential fixtures собирают один source set разными порядками supplied files и получают equivalent artifact/diagnostics;
+- минимум две независимые `.ln` libraries и entry program работают;
+- package manager/registry не добавлены.
+
+### Этап 7B — Structured graph construction
+
+**Статус:** цель 0.1, не реализован. Сохраняет прежний этап 7 как 7B.
+
+Реализовать type declarations, records, variants, pattern checking, exhaustiveness, unreachable-pattern diagnostics и graph-construction-only `match` по §4.6. Generics добавляются только по отдельному минимальному контракту.
+
+**DoD:**
+
+- отсутствующий вариант и unreachable pattern получают source-aware diagnostics;
 - `match` не создаёт скрытого per-sample branch;
-- generics не добавлены неявно вместе с ADT, если не были запрошены;
+- record описывает operator/parameter configuration;
+- variant выбирает минимум две FM topologies через обычные language declarations;
+- одинаковый variant/config даёт тот же verified graph semantics;
+- смена runtime signal не меняет topology;
 - полный compatibility suite проходит.
 
-### Этап 8 — Огибающие, события и ноты
+### Этап 7C — Kernel/numeric/stdlib decision gate
 
-Этап делится на независимо завершаемые подэтапы. Нельзя реализовывать их одним большим изменением.
-
-#### 8A. Offline gate и ADSR
-
-- явная модель `Attack → Decay → Sustain → Release`;
-- поведение при повторном trigger и прерывании release;
-- состояние на каждый семпл;
-- sample-accurate времена в пределах выбранной модели;
-- аналитические vectors для каждого сегмента.
-
-#### 8B. Детерминированный секвенсор
-
-- ноты и gate events из самой программы;
-- время события в семплах после lowering;
-- порядок одновременных событий;
-- отсутствие зависимости от block size;
-- запись fixture с event timestamps.
-
-#### 8C. Полифония
-
-- voice allocation;
-- независимое состояние голосов;
-- release и завершение voice;
-- voice stealing;
-- предельное число голосов;
-- отсутствие allocations в audio steady-state.
-
-#### 8D. MIDI
-
-Только после 8A–8C и отдельного контракта входного backend. MIDI не должен определять базовую семантику событий языка.
-
-**Общий DoD этапа:**
-
-- один и тот же event sequence даёт одинаковый output при любых block partitions;
-- голоса не делят фазу, фильтры и огибающие;
-- одновременные события имеют детерминированный порядок;
-- voice stealing не вызывает NaN, утечек и неограниченного роста состояния;
-- офлайн-секвенсор работает до появления MIDI.
-
-### Этап 9 — Probes и аудиоотладчик
-
-**Цель:** сделать основную исследовательскую фишку проекта.
-
-**Production:**
-
-- `probe("name", signal)` с уникальным именем;
-- ring/full buffer только в diagnostic backend, не в обычном audio path;
-- экспорт samples и WAV;
-- peak, RMS, NaN/Inf и first invalid sample;
-- осциллограмма;
-- FFT и спектр после отдельного numerical contract;
-- `inspect` API, пригодный для будущего UI без обязательного UI.
-
-**Агенту можно:**
-
-- независимо рассчитать FFT vectors;
-- проверить scaling, windowing и frequency bins;
-- написать probe naming/error tests;
-- подготовить signal comparison и regression fixtures;
-- сделать CLI/report boilerplate.
+**Статус:** цель 0.1, не реализован. Преимущественно design/verification gate, не разрешение удалить builtins.
 
 **DoD:**
 
-- probe не меняет исходный output;
-- порядок и число probes не меняют звук;
-- diagnostic buffers отсутствуют в обычном release audio path;
-- FFT проверен на известных синусах и импульсе;
-- любой NaN локализуется до конкретного probe и sample index;
-- debug backend повторяет результаты обычного backend в пределах допуска.
+- каждый существующий DSP primitive занесён в inventory и классифицирован по §5.13;
+- для каждого source candidate заданы native baseline, independent oracle, numeric tolerance/exactness, state/reset/error contract и performance acceptance method;
+- принят numeric ADR §5.15; неявный `f64 → f32` phase narrowing запрещён;
+- определены начальный stdlib module layout, naming/import policy, prelude и versioning вместе с Core;
+- определены explicit alternatives и backend profiles без global monkey-patching;
+- определены primitives, необходимые ADSR/events/voices/probes, без скрытых runtime hacks;
+- утверждённые ADR/inventory/fixtures и минимальный importable stdlib slice с реальными простыми algorithms существуют;
+- отсутствуют непроверенные deletion diffs и empty placeholder modules.
 
-### Этап 10 — Независимые исследовательские направления
+### Этап 7D — `ExecutableProgram`, `Engine` и offline host
 
-После завершения базовой версии можно выбирать направления, но каждое оформляется отдельной спекой этапа.
+**Статус:** цель 0.1, не реализован.
 
-#### Оптимизатор
+Ввести opaque validated executable handle и preallocated Engine lifecycle по §5.8.1. Проверка execution config/resources происходит до allocations/start. Event input не имитируется до 8C.
 
-- constant folding;
-- dead-node elimination;
-- common subexpression elimination только при доказанной чистоте;
-- buffer reuse;
-- rate inference;
-- SIMD.
+**DoD:**
 
-**Обязательное условие:** verifier + differential + property tests для каждого pass.
+- существующий execution path переведён на общий Engine; Typed AST reference остаётся независимым oracle;
+- `reset`, `render_into`, block/output layout и VM poison/error contract описаны без скрытых режимов;
+- offline WAV renderer стал consumer Engine; WAV bytes/PCM semantics сохранены;
+- `linen check` и `linen render` используют разные стадии общего pipeline;
+- судьба существующего `run` зафиксирована в CLI compatibility ADR/документации;
+- отсутствуют обязательный serialized bytecode file и преждевременный stable ABI;
+- одинаковый source/config и фактически поддерживаемые inputs дают одинаковый PCM через прежний reference path там, где он сохранён, и новый offline host;
+- allocations измеряются отдельно для compile/create/render.
 
-#### Real-time backend
+### Этап 7E — Minimal realtime output
 
-- отдельный non-real-time control thread;
-- предвыделенные buffers;
-- отсутствие I/O и locks в audio callback;
-- явная модель ошибок и xruns;
-- нагрузочный тест с документированной конфигурацией.
+**Статус:** цель 0.1, не реализован.
 
-#### Hot reload
+Выбрать один reference desktop backend через отдельный ADR и dependency/toolchain задачу. `linen play` компилирует и проверяет программу до stream start, создаёт Engine и передаёт blocks в audio callback по §5.8.2.
 
-- компиляция нового графа вне audio thread;
-- атомарная подготовка;
-- кроссфейд;
-- политика сохранения/сброса состояния;
-- откат при ошибке компиляции.
+**DoD:**
 
-#### LSP
+- fake-device host вызывает тот же callback/render path с разными partitions и сравнивает samples с offline Engine;
+- callback проходит repeated allocation checks и не содержит blocking I/O/compile/module loading;
+- реализованы явные start/stop/error/xrun policies и корректное завершение без dangling audio thread;
+- проведён audible RT-01 smoke минимум на одной документированной конфигурации;
+- benchmark фиксирует callback duration distribution, block size/sample rate, graph, xruns и underruns;
+- отсутствие xruns в коротком smoke не объявляется доказательством hard realtime;
+- MIDI, GUI, live source reload и parameter automation остаются вне DoD.
 
-- diagnostics;
-- hover types;
-- go to definition;
-- document symbols;
-- стабильный machine-readable diagnostics contract.
+### Этап 7F — Baseline optimizer
 
-#### JIT
+**Статус:** цель 0.1, не реализован.
 
-Только после стабилизации IR/bytecode и наличия сильного differential suite. JIT не заменяет VM как переносимый reference backend.
+Реализовать отдельные correctness-first slices по §5.17 до массовой source DSP migration.
+
+**DoD:**
+
+- определён numeric/observability contract optimized vs unoptimized: где требуется bitwise equality, а где разрешён заданный tolerance;
+- все stateful/fresh-call operations классифицированы по purity и observable effects;
+- IR/bytecode verifiers принимают только корректные transformed artifacts; origins и first-error sample сохраняются;
+- property/differential tests сравнивают optimized/unoptimized на generated graphs, partitions, reset и nonfinite inputs;
+- benchmarks показывают VM-only и end-to-end effects на representative stdlib/DSP graphs;
+- regression budget задан до migration;
+- transforms без измеримой пользы не включаются.
+
+### Этап 7G — Dual source DSP migration
+
+**Статус:** цель 0.1, не реализован.
+
+Выполнить начальную source stdlib migration по §5.14, начиная с простых чистых routing/gain/mix algorithms.
+
+**DoD:**
+
+- native и `.ln` paths сосуществуют до acceptance; differential oracle не вызывает expected из того же implementation;
+- каждый migrated algorithm проходит analytic/differential/reset/partition/nonfinite/resource tests и benchmark;
+- public examples и FM building blocks используют явные stdlib imports без скрытой подмены builtins;
+- alternatives существуют как разные modules/exports и допускают A/B comparison;
+- по итогам каждого slice зафиксировано migrated, retained native по numeric/performance причине или deferred;
+- доказан source stdlib path и честная классификация оставшихся intrinsics; массовое удаление native DSP не требуется.
+
+### Этап 8A — Gate и ADSR
+
+**Статус:** цель 0.1, не реализован.
+
+Специфицировать и реализовать состояния/transitions, время каждого segment, sustain, release, retrigger, прерывание attack/decay/release, zero-length segments, nonfinite/invalid parameters и reset по §4.11.
+
+**DoD:** одна нота имеет явно вычисленные boundary samples и повторный trigger после release; соблюдаются analytic vectors и block partition invariance. Размещение ADSR выбирается по primitives 7C; source implementation сравнивается с independent analytic vectors.
+
+### Этап 8B — Phase modulation
+
+**Статус:** цель 0.1, не реализован.
+
+До implementation принимается PM ADR поверх numeric representation 7C с названием/сигнатурой primitive, PM против true FM, формулой, phase/index units, precision, initial/reset/retrigger, feedback composition, NaN/Inf/state protection, aliasing statement и independent analytic oracle.
+
+**DoD:** работают stationary two-operator PM с постоянными frequency/ratio/index и PM с modulator envelope. Operator feedback через explicit delayed feedback добавляется, если это допускает PM ADR. Fixture stationary pair вычисляет expected непосредственно по формуле, не вызывая production operator.
+
+### Этап 8C — Offline events/sequencer
+
+**Статус:** цель 0.1, не реализован. Сохраняет прежний 8B под новым номером.
+
+- Note/gate events не зависят от MIDI.
+- Время после lowering выражается в sample positions.
+- Порядок note-off/note-on на одной позиции задаётся отдельным контрактом.
+- Event sequence сериализуется или иным способом фиксируется для reproduction только после отдельного contract; stable format попутно не создаётся.
+- Секвенсор покрывает simultaneous events, block boundaries и reset.
+
+### Этап 8D — Offline deterministic polyphony
+
+**Статус:** цель 0.1, не реализован. Сохраняет прежний 8C под новым номером.
+
+- Capacity задаётся до audio steady-state.
+- Каждый voice получает fresh state.
+- Voice allocation/release/stealing детерминированы.
+- Voice identity пригодна для последующего voice-scoped probe namespace; фактические probes здесь не реализуются.
+- Повторный render после reset эквивалентен первому.
+- Число прошедших нот не увеличивает allocated voice state сверх capacity.
+
+MIDI backend не является DoD и переносится после Core 0.1.0 в standalone host adapter.
+
+### Этап 9A — Probe core
+
+**Статус:** цель 0.1, не реализован.
+
+Реализовать pass-through probes, уникальные names/deterministic IDs, typed/channel metadata, voice-scoped capture, full/ring buffers только в diagnostic backend, peak/RMS/nonfinite и first invalid sample по §4.12.
+
+**DoD:** output equivalence с probes off/on и разными orders, partition/reset/event-order tests, неизменный первый diagnostic и отсутствие unbounded allocations/blocking I/O.
+
+### Этап 9B — Analysis и export
+
+**Статус:** цель 0.1, не реализован. Принадлежит analysis/host стороне Core release и не расширяет Kernel или `.ln` DSP semantics.
+
+- Samples/WAV и waveform data export.
+- FFT numerical contract и analytic vectors по §4.12.
+- Frequency bins и scaling.
+- Сравнение двух renders.
+- Привязка analysis window к absolute sample range.
+
+UI и spectrogram rendering не обязаны; spectrogram data MAY быть получен host из серии окон.
+
+### Этап 9C — Inspection manifest
+
+**Статус:** цель 0.1, не реализован.
+
+- `inspect` API для существующих tokens/AST/IR/bytecode по мере фактической поддержки.
+- Probe descriptors и origins.
+- Parameter descriptors, если parameter model реализована; иначе явно post-0.1 без placeholder.
+- Graph routes и voice/probe mapping.
+- Capabilities/resources.
+- Машинночитаемый output только после versioning contract; человекочитаемый inspect не объявляется stable ABI.
+
+### 0.1 RC — Сквозная приёмка
+
+Release candidate обязан содержать минимум два законченных `.ln` FM reference programs:
+
+- **FM-01:** два operators, постоянные ratio/index, gate и carrier output;
+- **FM-02:** два operators, modulator и carrier envelopes, offline note sequence;
+- **FM-03 MAY:** offline polyphony или feedback, если соответствующий контракт завершён и стабилен.
+
+Для каждого обязательного fixture:
+
+- source program, config/sample rate и event sequence, если есть;
+- expected output от independent reference или analytic model;
+- block partition, reset/repeated-process и probes off/on equivalence;
+- probe summary и spectrum sanity checks;
+- source-origin inspection;
+- отсутствие скрытого UI/device кода в DSP/Engine;
+- сборка из нескольких source modules с explicit stdlib imports;
+- optimized/unoptimized equivalence в рамках numeric contract;
+- offline host и fake realtime host parity на одинаковых input/config.
+
+Отдельный **RT-01** содержит простую bounded continuous или presequenced program, проходит `check → compile → Engine → fake device` и реально воспроизводится через `linen play` на документированном reference environment. RT-01 не требует MIDI/GUI и не используется для universal voice-count claim.
+
+### Definition of Done Core 0.1.0
+
+Core 0.1.0 готов только когда:
+
+- [ ] 6H завершён полностью.
+- [ ] Этапы 7A–7G, 8A–8D и 9A–9C имеют собственные stage docs и фактическую приёмку.
+- [ ] Modules обеспечивают deterministic multi-file loading, aggregate budgets и cross-file origins; package registry не добавлен попутно.
+- [ ] DSP inventory и numeric phase ADR приняты; каждый оставшийся native primitive имеет явное обоснование слоя.
+- [ ] Source stdlib реально импортируется reference programs; migrated algorithms прошли dual-implementation acceptance.
+- [ ] `ExecutableProgram`/`Engine` разделяют compile/create/render; offline WAV работает через общий execution path.
+- [ ] Минимальный `linen play` и один reference device backend работают; fake-device/offline parity и audible RT-01 подтверждены без universal realtime claims.
+- [ ] Baseline optimizer имеет differential verification и measured purpose; optimized output соответствует numeric contract.
+- [ ] Все production paths реализованы без заглушек и заготовленных красных tests.
+- [ ] Старые compatibility fixtures проходят без незадокументированных expected changes.
+- [ ] FM-01 и FM-02 воспроизводятся независимо от block partitions и после reset.
+- [ ] Probes не меняют output и не скрывают diagnostics.
+- [ ] FFT/spectrum проверены independent vectors.
+- [ ] Resource budgets и VM/Engine error contract задокументированы и проверены.
+- [ ] Полный debug и release verification проходит.
+- [ ] Allocation suite стабилен при повторных запусках, включая отдельный realtime callback harness.
+- [ ] Benchmarks измерены на конкретном release commit с полной конфигурацией; source/native и offline/realtime результаты не смешаны.
+- [ ] README отделяет реализованное от FM Lab/standalone/MIDI/VST/device roadmap.
+- [ ] Нет заявления production-grade cross-platform realtime, MIDI/GUI/plugin/device readiness.
+- [ ] Нет packages/registry/hot reload/LSP/JIT/обязательного SIMD/AOT, добавленных попутно.
+- [ ] `SPEC.md`, `CHANGELOG.md`, ADR index и development docs согласованы.
+
+### После Core 0.1.0 — product-driven tracks
+
+1. **Track A — Explainable FM Lab:** одноголосный offline two-operator Lab → Observe/Explain/Explore → четыре operators только после доказанной пользы двух → reversible Guided macros → algorithm comparison/parameter sweep.
+2. **Track B — Standalone:** non-RT control thread, non-blocking control/audio exchange, parameter updates/smoothing, MIDI adapter, расширенная backend matrix, soak tests, measured voice capacity, presets и desktop UX поверх Engine.
+3. **Track C — Tooling/performance:** stdlib expansion, rate/fusion/buffer optimizations, hot reload, LSP, SIMD, AOT и JIT по product/profile gates.
+4. **Track D — VST3:** отдельный host поверх Engine после stable standalone; общий event/parameter/patch semantics, без audio device backend внутри plugin callback.
+5. **Track E — Hardware:** desktop compiler → checked instrument/device artifact → target runtime; development board и измерения предшествуют выбору Linux SoC/MCU и custom PCB.
+
+Post-0.1 gates:
+
+| Возможность | Gate |
+| --- | --- |
+| Parameter update | Отдельный control contract; значения проверяются и сглаживаются без смены graph; это не hot reload |
+| Source hot reload | Компиляция/verification вне audio thread → preallocate/reset нового Engine → bounded crossfade на block boundary → доказанно non-blocking switch → освобождение старого Engine вне callback; compile failure сохраняет прежний Engine |
+| State migration | Не обещать в первой версии; phase/envelope/delay migration требует отдельного compatibility contract |
+| LSP | Тот же frontend/module loader, cancellation и strict budgets; не отдельный compiler с другой семантикой |
+| SIMD | По профилю конкретного kernel; target dispatch и numeric differences фиксируются явно |
+| AOT | Исследовать перед device profile: desktop compile → verified target artifact → limited runtime с deterministic/numeric compatibility |
+| JIT | Только при доказанной невозможности достичь целей VM/AOT/SIMD; не prerequisite standalone/hardware и не заменяет portable reference |
+| Stable bytecode/package registry | Только при реальном distribution consumer; in-memory compilation 0.1 не оправдывает эти formats |
 
 ## 10. Производительность и ресурсные бюджеты
 
-Все числовые результаты в README должны быть реально измерены. Ниже — цели и способ измерения, а не заранее обещанные достижения.
+Все числовые результаты в README должны быть реально измерены. Ниже — действующие contracts, цели и способ измерения, а не заранее обещанные достижения. Аудит после этапа 6 подтвердил, что текущие parser depth/node limits не закрывают left-deep structural recursion, process-wide allocation harness нестабилен, PCM16 writer не буферизован, а общий audio register budget и VM post-error contract требуют 6H. До завершения 6H эти пробелы MUST быть видны в current-state документации.
 
 ### 10.1. Обязательные бюджеты
 
 - VM steady-state: **0 heap allocations** на `render_into` после инициализации.
 - Рендер: память не растёт линейно от длительности WAV; используется потоковая запись.
 - Audio state: память ограничена графом, размером delay buffers и числом voices.
-- Parser: `ParserConfig` ограничивает глубину выражения (`max_depth = 128`) и число AST-узлов (`max_nodes = 10_000`), malformed input не вызывает неограниченную рекурсию. Верхнеуровневое выражение имеет глубину `0`; вложенные скобки, operand унарного оператора и аргументы вызова увеличивают её на `1`, а функции разбора приоритетов сами по себе глубину не увеличивают. Лимит `N` допускает `N` уровней, следующий даёт `E1102`.
+- Parser: текущий `ParserConfig` ограничивает метрику глубины выражения (`max_depth = 128`) и число AST-узлов (`max_nodes = 10_000`). Верхнеуровневое выражение имеет глубину `0`; вложенные скобки, operand унарного оператора и аргументы вызова увеличивают её на `1`, а функции разбора приоритетов сами по себе глубину не увеличивают. Лимит `N` допускает `N` уровней, следующий даёт `E1102`. Left-deep binary/pipeline chains этой метрикой не ограничиваются; structural stack safety parser/sema/lowering/drop обязателен для 6H.1 и не считается уже решённым.
 - Подсчёт AST-узлов включает каждую `let`/`render`/function declaration и каждый `Expr`, включая группирующие скобки и blocks; корневой `Program`, identifiers, parameters, аннотации типов и payload длительности отдельными узлами не считаются. Лимит `N` допускает `N` таких узлов, следующий даёт `E1103`.
 - Function expansion: `CompileConfig.functions` содержит `FunctionLimits { max_call_depth = 128, max_expanded_nodes = 10_000 }`. Активный user call имеет глубину `1`, builtins глубину не увеличивают. Лимит `N` допускает `N` вложенных user calls, следующий даёт `E2106` до дальнейшего recursion.
 - Node budget подсчитывает каждый Typed expression visit при конкретизации пользовательского вызова, включая arguments/body, identifiers/groups/blocks и повторные visits в разных вызовах. Обычные expressions вне user call budget не расходуют. Лимит `N` допускает `N` visits, следующий даёт `E2106` до создания следующего expanded узла. Ноль для depth или nodes запрещает пользовательские вызовы, но не меняет программы только с builtins.
 - Budget применяется и к конкретизируемым вызовам внутри тел невызванных функций. Обход детерминирован: declarations в исходном порядке, args слева направо, locals затем result. Экспоненциальная композиция отклоняется до неконтролируемого allocation.
 - Runtime: sample/frame count и размеры buffers проверяются на overflow до выделения. Каждый delay имеет checked positive static frames, а суммарный `frames × 4` ограничен `RenderConfig`/`VmConfig.max_delay_buffer_bytes` (default 64 MiB) до delay allocation; ноль запрещает delay, превышение — `E4004`, `check` protective budget не применяет.
+- 6H.4: source bytes ограничиваются на host input boundary, tokens — во время lexing, а общий checked `block_size × audio_register_count × sample_size` и связанные buffer/register budgets — до VM allocations. Конфигурация `check`/`run` не должна неожиданно различаться для одинакового заявленного config.
+- Modules 7A: source/token/AST/module-count/depth budgets действуют суммарно на весь module graph, а не на каждый файл независимо.
+- Engine 7D+: voice capacity, delay/probe limits и capabilities проверяются до allocations/start; combined delay+probe+voice+audio usage ограничивается явно.
+- Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
 
 ### 10.2. Benchmark methodology
@@ -2418,9 +3008,17 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 - граф и число узлов;
 - длительность;
 - allocations;
-- realtime factor для офлайн-рендера.
+- realtime factor для офлайн-рендера;
+- graph и число operators/voices/probes;
+- event sequence;
+- allocations и peak RSS, если заявляются;
+- compile, Engine creation и steady-state render time отдельно;
+- VM-only time отдельно от WAV I/O и audio device overhead;
+- native/source implementation и optimizer on/off, если сравниваются;
+- для realtime — callback duration distribution, deadline, xruns/underruns, device/backend и метод измерения;
+- median и метод повторов.
 
-Сначала измеряется baseline наивной VM. Конкретный performance budget следующего этапа выбирается по baseline. CI на общем shared runner не должен падать из-за небольшого шума времени; строгие performance gates требуют стабильного окружения. Функциональная эквивалентность проверяется отдельно и всегда.
+Сначала измеряется baseline наивной VM. Конкретный performance budget следующего этапа выбирается по baseline. CI на общем shared runner не должен падать из-за небольшого шума времени; строгие performance gates требуют стабильного окружения. Функциональная эквивалентность проверяется отдельно и всегда. Исторические benchmark numbers не выдаются за характеристики нового HEAD без повторного измерения; source/native и offline/realtime результаты не смешиваются.
 
 ## 11. Диагностика и наблюдаемость
 
@@ -2430,7 +3028,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
 - стабильные error codes;
 - source spans;
-- `inspect tokens/ast/ir/bytecode` по мере появления стадий;
+- `inspect tokens/ast/ir/bytecode` как цель 9C по мере фактической поддержки, без stable ABI по умолчанию;
 - counts узлов, registers и state slots;
 - sample index для runtime errors;
 - понятный internal invariant message для ошибок компилятора.
@@ -2442,14 +3040,16 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 - differential report с первым расхождением;
 - block partition и seed в каждом failure report.
 
-### После probes
+### Цель 9A–9C: probes, analysis и inspection
 
 - waveform/spectrum export;
 - peak/RMS/nonfinite по каждому probe;
 - сравнение двух рендеров;
-- локализация узла по source span.
+- локализация узла по source span;
+- source/node/probe/operator/parameter routes, voice/sample identity и resource/capability metadata;
+- явное различие analytic model, measured data и approximation на explanation слое.
 
-В audio steady-state нет обычного логирования. Любой trace должен быть отдельным diagnostic режимом с заранее выделенными буферами либо выполняться вне audio callback.
+В audio steady-state нет обычного логирования. Любой trace должен быть отдельным diagnostic режимом с заранее выделенными буферами либо выполняться вне audio callback. Diagnostic capture не меняет основной output и первый runtime error; UI не получает необработанный audio-rate поток через blocking channel в callback.
 
 ## 12. Риски и способы ограничения
 
@@ -2471,6 +3071,23 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 | Ранняя полифония/MIDI | Взрыв сложности событий и voices | Сначала offline gate, секвенсор, затем voices, затем MIDI |
 | Избыток crates и абстракций | Больше навигации, чем полезного кода | Один crate; новые модули только с реальной ответственностью |
 | Попытка спроектировать всё будущее сразу | Спека раздувается, решения оказываются неверными | Детальные контракты обязательны для текущего этапа; будущее требует ADR |
+| Сначала закончить «идеальный язык» | FM product никогда не проверяет архитектуру | FM fixtures в 7–9, RT-01 в 0.1 и FM Lab сразу после 0.1 |
+| Расширение 0.1 превращается в несколько releases | Проект надолго теряет показуемый результат | Маленькие vertical slices и fixed scope 7A–9C; production backend/LSP/JIT/registry вне release |
+| Только spectrum analyzer | Пользователь видит результат, но не понимает причину | Observe/Explain/Explore как три разных требования |
+| Смешение PM и true FM | Непредсказуемый звук и неверные объяснения | Явный PM ADR и формула до production |
+| «Всё на Linen» разрушает numeric semantics | Дрейф phase, другой тембр и несовместимые renders | Numeric gate 7C; fused intrinsic допустим; никакого скрытого `f64 → f32` |
+| Преждевременная чистка DSP | Потеря совместимости и independent baseline | Inventory + dual implementation + analytic/differential acceptance перед удалением |
+| Минималистский Kernel становится случайным набором builtins | Stdlib невозможно стабильно развивать | Классификация по observable contract и выразимости, а не языку реализации |
+| Monkey-patching algorithms | Одинаковый source звучит по-разному от порядка imports | Explicit modules/aliases/profiles и artifact metadata |
+| GUI определяет язык | Runtime и host становятся неразделимы | Core 0.1 без GUI; descriptors и inspection API вместо UI callbacks |
+| Device backend проникает в VM | VST/offline/embedded получают конфликтующую семантику | Единый Engine и отдельные hosts; VST не использует device backend |
+| Realtime smoke принят за production readiness | Ложные обещания стабильности и voice count | Ограниченный RT-01, documented environment и soak/xrun/callback measurements |
+| Probes меняют DSP | Недостоверная диагностика | Bitwise/equivalence tests и diagnostic-only buffers |
+| Polyphony через общий state | Зависимость нот друг от друга | Fresh per-voice state и voice-scoped probes |
+| Guided macros скрывают причинность | Пользователь снова не понимает звук | Каждый macro раскрывается в обычные parameter mappings |
+| Hardware выбран слишком рано | Численная модель и память не помещаются | Сначала standalone benchmark и AOT/VM comparison, затем dev board/device profile |
+| Документация обгоняет код | Ложные ожидания и невозможность проверить status | Явные метки «реализовано / цель 0.1 / после 0.1» |
+| Исторические отчёты переписаны | Теряется проверяемость процесса | Только новые corrective/current docs; исторические stage reports не переписывать |
 
 ## 13. Правила работы с этим документом
 
@@ -2513,24 +3130,34 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 - [ ] Документация содержит только работающие примеры.
 - [ ] Изменения спеки и ADR отражены в changelog.
 - [ ] Агентские изменения ограничены разрешёнными файлами и прошли ревью.
-- [ ] Module/package/registry/plugin функциональность не добавлена преждевременно.
+- [ ] Modules/source stdlib/Engine/realtime/optimizer добавляются только в назначенных этапах; package/registry/plugin infrastructure не добавлена преждевременно.
+- [ ] Probes/UI не меняют output и первый diagnostic там, где соответствующие стадии существуют.
+- [ ] Offline/realtime/native/source/optimizer parity проверен в объёме затронутых contracts.
 - [ ] Следующий этап не начат внутри текущего diff.
 
 ## 14. Ближайший практический порядок действий
 
-1. Этапы 0, 1 и 1A завершены; сохранить их исторические отчёты и исходные проверки. Итоговая приёмка 1A находится в `docs/development/stages/stage-01a-ecosystem-foundation.md`.
-2. Область `SourceId` уточнена в спецификации 0.2.1 и ADR 0012: IDs остаются детерминированными map-local индексами и используются только с исходной картой; глобальный provenance не добавляется.
-3. Этап 2 завершён 2026-11-20 по спецификации 0.3.0: resolver/type checker, Typed AST/lifts, наивный `sine` interpreter, streaming WAV и CLI реализованы; 121 integration test, общий набор и ручная Beep/atomic/determinism приёмка проходят. Исторический отчёт подготовки и финальная приёмка находятся в `docs/development/stages/stage-02-types-interpreter-wav.md`.
-4. Этап 3 завершён 2026-11-21 по ADR 0004/0005, включая benchmark baseline с полной конфигурацией §10.2 в stage document. Persistence не создаётся; если появится отдельной задачей, format/VM version обязательны.
-5. Этап 4 завершён 2026-11-21 по спецификации 0.5.0 и ADR 0007: parser/sema/lowering реализованы, все временные заглушки удалены, 208 integration tests и полный DoD проходят.
-6. Этап 5 завершён 2026-11-22 по спецификации 0.6.0 и ADR 0013–0015: test-facing каркас, реализация 5A/5B/5C, review-исправления, 239 integration tests, allocation harness, общий набор и реальные CLI/atomic сценарии проходят. На момент той приёмки PolyBLEP/AA и этап 6 не начинались.
-7. Подэтап 5D специфицирован в 0.7.0 и ADR 0016; подготовительная задача завершена 2026-11-22, production lowering/DSP и полный DoD — 2026-11-24. Все три заглушки удалены; 254 integration + 2 allocation tests и реальные CLI-сценарии проходят. Контракт, исторический отчёт и фактическая приёмка: `docs/development/stages/stage-05d-polyblep-anti-aliasing.md`.
-8. Reference, block partitions, reset, origins, verifiers, determinism и differential generation проверены для прежнего языка и расширены новыми узлами в 5D. Allocation-counting harness реализован через отдельно разрешённый test-only `GlobalAlloc`; production library/binary сохраняют `forbid(unsafe_code)`.
-9. Этап 6 завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017: one-pole/RBJ lowpass, static-seconds delay с total memory budget и feedback со встроенной односемпловой задержкой реализованы; все девять заглушек удалены, review-дефекты исправлены с regression-покрытием. 297 integration + 3 allocation tests, общий набор и реальные CLI/atomic/repeated-process сценарии проходят. Историческая подготовка и финальная приёмка: `docs/development/stages/stage-06-filters-delay-feedback.md`.
-10. Модули, явно импортируемая stdlib, локальные packages, lockfile, instruments/presets, registry и device distribution выполнять только по отдельным этапам дорожной карты после их prerequisites; registry не начинать до воспроизводимых offline builds.
-11. Не обсуждать детальную реализацию real-time, GUI или JIT, пока базовая функциональная версия не стабильна.
+1. Сохранить исторические отчёты этапов 0–6 и ADR 0001–0017. Текущая реализация соответствует завершённому этапу 6 по `SPEC.md` 0.8.0; продуктовая миграция 0.9.0 не утверждает новый implementation break.
+2. Следующий и только текущий production-этап — **6H**. До его полного DoD не начинать 7A и не добавлять modules, variants, events, PM, voices или probes.
+3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
+4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
+5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
+6. В 7D отдельно решить exact Rust API и compatibility существующего `run`; в 7E — reference audio backend и support matrix. До этого не выбирать библиотеку или объявлять `render`/`play` работающими.
+7. До 7C не переносить oscillators/PM в `.ln` и не удалять native paths. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
+8. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity.
+9. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
+10. Точные module/PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR.
 
 ## Changelog спецификации
+
+### 0.9.0 — 2026-12-04
+
+- Изменение: зафиксирован продуктовый поворот к универсальному проверяемому и объяснимому Linen Core с Explainable FM как первым product scenario. Добавлены corrective 6H, minimal modules, Kernel/source stdlib/external boundaries, numeric phase gate, `ExecutableProgram`/`Engine`, minimal realtime RT-01, baseline optimizer, dual source DSP migration, PM/events/voices, probes/analysis/inspection и post-0.1 product tracks. Roadmap перестроен как 6H → 7A–7G → 8A–8D → 9A–9C. Приняты direction-level ADR 0018–0020.
+- Причина: дать сильному compiler/DSP baseline конкретный product forcing function, проверить execution/host и source-library архитектуру на воспроизводимых FM programs и устранить противоречия прежнего roadmap, в котором modules/stdlib/optimizer/realtime были отложены без product gates.
+- Затронутые контракты: §0–§5, §6.1/§6.5, §7, §9–§14 и ADR index; действующие syntax/DSP/diagnostic details этапов 0–6 сохранены. Прежний этап 7 стал 7B, прежние 8B/8C стали 8C/8D, MIDI перенесён после 0.1, прежний этап 9 разделён на 9A–9C. Minimal modules/source stdlib/Engine/minimal realtime/base optimizer включены в 0.1.
+- Совместимость: документационная миграция не меняет production behavior, текущие `.ln` programs, CLI `check`/`run`, diagnostics, WAV/PCM или numeric semantics. Новый implementation break отсутствует. Будущие изменения `run`, native builtins, module/PM syntax и numeric representation требуют собственных этапов и compatibility записей.
+- Новые/изменённые тесты: production tests в документационной миграции не изменяются. Для последующих этапов заданы module ordering, native/source, optimizer, offline/fake-device, FM-01/FM-02, RT-01, probes off/on и release verification matrices; существующий общий набор обязателен для проверки миграции.
+- Связанные ADR: `0018`, `0019`, `0020`; сохраняются `0001`–`0009`, `0011`–`0017`.
 
 ### 0.8.0 — 2026-11-25
 
