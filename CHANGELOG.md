@@ -78,6 +78,8 @@
 
 ### Changed
 
+- Документационный pivot и миграция roadmap к `SPEC.md` 0.9.0: Linen остаётся универсальным проверяемым DSP Core, а Explainable FM становится первым product scenario. Добавлены `docs/explainable-fm.md`, direction ADR 0018–0020 и current corrective stage 6H. Roadmap до Core 0.1.0 теперь — 6H → 7A–7G → 8A–8D → 9A–9C; minimal modules/source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1, а MIDI/GUI/standalone/VST3/hardware остаются после него. Production behavior, языковая реализация, текущие CLI/diagnostics/WAV, tests, dependencies и toolchain не изменены; нового implementation break нет.
+
 - `check` теперь выполняет предусмотренные спецификацией 0.3.0 name/type/duration checks. Программы, которые на этапе 1 проходили только syntax checks, теперь отклоняются при semantic errors.
 - Человекочитаемые diagnostic messages стали предметными и не дублируют primary labels. Коды, `SourceId`, primary/secondary spans, fail-fast order и structured sample index не изменены; точное оформление текста остаётся нестабильным контрактом.
 - Внутренний Rust API мигрирован с однофайлового `Span` на `SourceSpan`; lexer/parser получают SourceId, renderer — SourceMap, простой `check` возвращает владеющий источниками `CheckOutcome`.

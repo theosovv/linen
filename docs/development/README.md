@@ -4,31 +4,46 @@
 
 ## Иерархия документов
 
-1. `SPEC.md` определяет синтаксис, семантику, диагностические коды, CLI, WAV, архитектурные инварианты и поэтапный объём работ.
-2. [`docs/linen — подготовка к экосистеме.md`](../linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md) описывает будущую экосистему и ограничения, которые нельзя терять при развитии компилятора. Он дополняет, но не заменяет `SPEC.md`.
-3. `docs/adr/` фиксирует нетривиальные архитектурные решения и их последствия. ADR не заменяет спецификацию.
-4. `docs/development/stages/` связывает требования этапа с конкретным объёмом изменений, тестами и результатами проверки.
-5. [`backlog.md`](backlog.md) сохраняет обоснованные будущие улучшения вне текущего этапа; запись не разрешает реализацию без отдельной задачи.
-6. Задача по `task-template.md` задаёт небольшой проверяемый шаг и явный allowlist файлов.
-7. Код и тесты реализуют уже записанные решения, а не устанавливают новые контракты.
+1. `SPEC.md` определяет синтаксис, семантику, diagnostics, внешние контракты, текущий implementation status и roadmap до Linen Core 0.1.0.
+2. [`docs/explainable-fm.md`](../explainable-fm.md) определяет продуктовую проблему, Observe/Explain/Explore, FM Lab и post-0.1 product tracks; не задаёт низкоуровневую numeric semantics.
+3. [`docs/linen — подготовка к экосистеме.md`](../linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md) описывает source libraries, instruments, presets, packages, capabilities/resources и device artifacts. Он дополняет, но не заменяет `SPEC.md` или FM product document.
+4. `docs/adr/` фиксирует нетривиальные архитектурные решения и их последствия. Direction ADR 0018–0020 не заменяют будущие detailed implementation ADR.
+5. `docs/development/stages/` связывает требования этапа с конкретным объёмом изменений, тестами и фактическими результатами.
+6. [`backlog.md`](backlog.md) сохраняет обоснованные улучшения вне уже назначенного этапа; обязательные audit items перенесены в 6H и не должны дублироваться как бесхозные «когда-нибудь».
+7. Задача по `task-template.md` задаёт небольшой проверяемый шаг и явный allowlist файлов.
+8. Код и тесты реализуют уже записанные решения, а не устанавливают новые контракты.
 
 `AGENTS.md` содержит обязательные рабочие правила для ИИ-агентов. При расхождении краткой документации со `SPEC.md` сначала исправляется документация; спорная семантика не выбирается агентом самостоятельно.
 
 ## Шаблоны документов
 
-Новые stage-документы создаются по [шаблону этапа](templates/stage.md). Шаблон можно скопировать вручную или вставить через Templater. Obsidian и Templater не являются обязательными для работы с документацией.
+Новые stage-документы создаются по [шаблону этапа](templates/stage.md). Шаблон можно скопировать вручную или вставить через Templater. Obsidian и Templater не являются обязательными для работы с документацией, а их локальные workspace-файлы не должны попадать в репозиторий.
 
 Шаблон задаёт начальный каркас: неприменимые необязательные разделы удаляются, а содержимое заполняется по текущему `SPEC.md`. Завершённые stage-документы задним числом под шаблон не переформатируются.
 
 ## Текущее состояние
 
-Этапы 0 и 1 завершены по `SPEC.md` 0.1.1. Корректирующий этап 1A завершён по `SPEC.md` 0.2.1: Source identity, явная session, source-aware diagnostics, determinism и новые reserved words реализованы и проверены. `SourceId` действителен только в создавшей его `SourceMap`; независимые карты могут выдавать равные ID. Объём и фактическая приёмка находятся в [`stages/stage-01a-ecosystem-foundation.md`](stages/stage-01a-ecosystem-foundation.md). Этап 2 завершён по `SPEC.md` 0.3.0: resolver/type checker, Typed AST/lifts, `sine`, наивный interpreter, streaming WAV и `run` реализованы и прошли приёмку. Контракт, исторический отчёт подготовки, финальные результаты и DoD находятся в [`stages/stage-02-types-interpreter-wav.md`](stages/stage-02-types-interpreter-wav.md). Этап 3 завершён по `SPEC.md` 0.4.0: ADR 0004/0005, IR/bytecode/VM и VM renderer реализованы, 180 integration tests, allocation-counting harness и benchmark baseline зафиксированы в [`stages/stage-03-ir-bytecode-vm.md`](stages/stage-03-ir-bytecode-vm.md). Этап 4 завершён по `SPEC.md` 0.5.0 и ADR 0007: функции, блоки, pipeline, scopes, eager roots, origins и expansion limits реализованы; все 208 integration tests и полный набор проходят. Фактическая приёмка находится в [`stages/stage-04-functions-blocks-pipeline.md`](stages/stage-04-functions-blocks-pipeline.md). Этап 5 завершён по `SPEC.md` 0.6.0 и ADR 0013–0015: осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, interleaved VM/WAV и все DoD реализованы и проверены. Все 239 integration tests и allocation harness проходят. Контракт, исторический отчёт подготовки и финальная приёмка находятся в [`stages/stage-05-basic-oscillators-stereo.md`](stages/stage-05-basic-oscillators-stereo.md). Корректирующий подэтап 5D по `SPEC.md` 0.7.0 и ADR 0016 завершён: отдельные `saw_polyblep`/`square_polyblep`, production lowering/DSP, independent reference, numeric/spectral/allocation coverage и полный DoD реализованы и проверены. Исторический отчёт подготовки и финальная приёмка находятся в [`stages/stage-05d-polyblep-anti-aliasing.md`](stages/stage-05d-polyblep-anti-aliasing.md). Этап 6 завершён по `SPEC.md` 0.8.0 и ADR 0008/0017: фильтры, static-seconds delay с memory budget и feedback с односемпловой задержкой реализованы и проверены. Все 297 integration + 3 allocation tests (300 total) и полный DoD проходят. Контракт, историческая подготовка и production-приёмка находятся в [`stages/stage-06-filters-delay-feedback.md`](stages/stage-06-filters-delay-feedback.md). Модульная система, явно импортируемая stdlib, manifest, registry и пакетный CLI не реализованы.
+Завершены этапы 0, 1, 1A, 2, 3, 4, 5, 5D и 6 по `SPEC.md` 0.8.0. Реализован production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`.
+
+Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Последующий аудит выявил обязательные для 0.1 пробелы stack/resource safety, нестабильность process-wide allocation harness, BUF-001 и неявный VM post-error contract. Поэтому isolated zero-allocation scenarios не следует описывать как гарантию стабильности всего process-wide suite до завершения 6H.
+
+**Следующий и только текущий production-этап — 6H.** Его scope, test matrix и DoD находятся в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md). Этап специфицирован, но не реализован. До его полного DoD нельзя начинать 7A.
+
+Roadmap после 6H: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
+
+`inspect`, multi-file programs, imports/exports, source stdlib, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
+
+Завершённые reports:
+
+- [Этап 0](stages/stage-00-foundation.md), [этап 1](stages/stage-01-syntax.md), [этап 1A](stages/stage-01a-ecosystem-foundation.md);
+- [этап 2](stages/stage-02-types-interpreter-wav.md), [этап 3](stages/stage-03-ir-bytecode-vm.md), [этап 4](stages/stage-04-functions-blocks-pipeline.md);
+- [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md).
 
 ## Цикл работы
 
 1. **Определить текущий этап.** Следующий этап нельзя начинать, пока не выполнен Definition of Done предыдущего. Внутри задачи перечисляются пункты спецификации и нецели.
 2. **Проверить полноту контракта.** Если поведение не определено однозначно, работа останавливается и человеку задаётся вопрос. Изменение наблюдаемого поведения сначала согласуется и вносится в `SPEC.md` вместе с changelog.
-3. **Зафиксировать архитектуру.** Для нетривиального решения создаётся только относящийся к текущему этапу ADR. Не создаются ADR и модули «на будущее».
+3. **Зафиксировать архитектуру.** Для нетривиального решения создаётся только относящийся к текущему этапу ADR. Direction ADR не разрешают implementation и не заменяют detailed numeric/module/backend contracts.
 4. **Выдать узкую задачу.** В ней указываются разрешённые файлы, запрет production-изменений для тестовых задач, независимые oracles и команды проверки. Шаблон: [`task-template.md`](task-template.md).
 5. **Реализовать минимальный diff.** Существующие контракты и тесты не ослабляются. Найденные побочные идеи переносятся в отдельную задачу, а не реализуются попутно.
 6. **Проверить результат.** Сначала запускаются релевантные тесты, затем `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --all-targets --locked`, `cargo test --doc --locked` и rustdoc с предупреждениями как ошибками.
@@ -43,9 +58,10 @@
 - Старые compatibility fixtures не переписываются под новое поведение без такого изменения.
 - Каждый исправленный дефект получает минимальный regression test с независимым expected.
 - Рефакторинг без смены поведения не требует новой семантики, но требует полного набора проверок.
+- Numeric representation, native/source migration, optimizer и host separation проверяются как потенциальные render compatibility changes, а не как автоматически безопасный refactor.
 
 ## Работа с ИИ-агентами
 
 По умолчанию агент работает в режиме read-only для production-кода и может менять только `tests/`, `fixtures/` и непосредственно необходимый test-support. Любое другое изменение требует явного allowlist в задаче.
 
-Основной lexer/parser, type checker, IR, VM, DSP и оптимизации пишет человек. Агенту делегируются тесты, генераторы, ревью и разрешённый спецификацией бойлерплейт. Для подготовки к экосистеме агент может по отдельной задаче проверять `SourceMap`/`SourceSpan`, multi-source diagnostics, отсутствие скрытого I/O и детерминированный порядок результатов. Это не разрешает добавлять imports, manifest parser, registry, network, package cache или универсальные plugin abstractions. Подробные ограничения находятся в `SPEC.md`, раздел 8, и в `AGENTS.md`.
+Основной lexer/parser, type checker, IR, VM, DSP и оптимизации пишет человек. Агенту делегируются тесты, генераторы, ревью и разрешённый спецификацией бойлерплейт. Для product/architecture задач агент дополнительно читает `docs/explainable-fm.md` и direction ADR 0018–0020. Это не разрешает реализовывать 6H–9C, package/registry infrastructure, GUI или новые host adapters без отдельной явной задачи. Подробные ограничения находятся в `SPEC.md`, раздел 8, и в `AGENTS.md`.

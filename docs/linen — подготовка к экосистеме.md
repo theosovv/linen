@@ -1,43 +1,45 @@
 # linen — подготовка к модульной и пакетной экосистеме
 
-> Дополнение к `SPEC.md`. Документ описывает, какие свойства нужно сохранить на ранних этапах, чтобы позднее добавить модули, библиотеки, инструменты, пакетный менеджер, desktop-плагины и embedded-устройства.
-> Это **не задание реализовывать модульную систему или пакетный менеджер сейчас**.
-> Любое изменение текущих контрактов сначала согласовывается с основной спекой.
+> Дополнение к `SPEC.md`. Документ описывает source libraries, instruments, presets, packages, capabilities/resources и device artifacts, а также архитектурные свойства, которые нужно сохранить при их появлении.
+> Minimal modules и начальная source stdlib входят в Core 0.1.0 после 6H/7A; package manager, registry и device distribution остаются post-0.1. Это **не задание реализовывать их без отдельного этапа и allowlist**.
+> Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
-- Версия: 0.2
-- Дата: 2026-11-15
-- Статус: архитектурные ограничения и будущая дорожная карта; ближайшие решения интегрированы в `SPEC.md` 0.2.1
+- Версия: 0.3
+- Дата: 2026-12-04
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.9.0 и direction ADR 0018–0020
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0, 1 и корректирующий этап 1A завершены; фактическая приёмка находится в `docs/development/stages/stage-01a-ecosystem-foundation.md`
+- Текущая реализация: этапы 0–6 завершены; следующий corrective stage 6H специфицирован, но не реализован. Minimal modules назначены в 7A после полного DoD 6H
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
 
-Для будущей экосистемы сейчас нужно заложить не registry, CLI пакетного менеджера или сложные абстракции, а несколько дешёвых на раннем этапе свойств:
+Для экосистемы нужно закладывать не registry, CLI пакетного менеджера или сложные абстракции, а проверяемые границы и дешёвые инварианты:
 
-1. Компилятор умеет различать источники через `SourceId`, даже если пока источник всегда один.
+1. Компилятор различает источники через `SourceId`, включая будущий module graph.
 2. Parser, resolver, type checker, lowering и VM не обращаются к файловой системе самостоятельно.
 3. Имена и символы не сводятся к строкам и глобальному namespace.
 4. Узлы IR сохраняют происхождение: исходный файл, функцию и source span.
-5. Builtins имеют структурированные метаданные, а не разбросаны по unrelated `match`.
-6. Компиляция детерминирована и не зависит от сети, системного времени, случайного состояния и абсолютных путей.
-7. Возможности программы и её ресурсные требования можно будет определить статически.
-8. Исходные библиотеки, законченные инструменты и device bytecode являются разными артефактами.
+5. Builtins имеют структурированные метаданные, а Kernel/source stdlib/native/host classifications принимаются по observable contracts.
+6. Компиляция детерминирована и не зависит от сети, системного времени, случайного состояния, directory order и абсолютных путей.
+7. Возможности программы и её ресурсные требования можно определить статически или ограничить доказуемым верхним пределом.
+8. Source libraries, instruments, presets, in-memory executable programs и versioned device artifacts являются разными сущностями.
 9. Байткод не считается стабильным ABI раньше времени, но любой сохраняемый формат имеет явную версию.
-10. Audio runtime остаётся отделённым от compiler frontend и host I/O.
+10. `ExecutableProgram` и preallocated `Engine` отделяют compilation/execution от offline, realtime, VST3 и embedded hosts.
+11. Explanation metadata связывает source/graph/probes/parameters, но UI и explanation engine не определяют DSP semantics.
+12. Source-first migration выполняется через inventory, numeric gate, dual implementation и measured acceptance, а не big-bang deletion.
 
-Если эти свойства сохранятся, экосистему можно будет добавить постепенно без полного переписывания языка.
+Если эти свойства сохранятся, source stdlib и последующую экосистему можно будет добавить постепенно без полного переписывания языка и без параллельной DSP semantics для разных продуктов.
 
 ## 1. Видение экосистемы
 
 Вокруг linen могут появиться разные виды переиспользуемых результатов:
 
 ```text
-linen language + compiler + VM
+Linen Core + ExecutableProgram/Engine
             │
-            ├── Source libraries
-            │     envelopes, filters, oscillators, sequencing helpers,
-            │     musical patterns, mixing utilities
+            ├── Source stdlib и independent source libraries
+            │     envelopes, filters, oscillators, FM operators/algorithms,
+            │     sequencing helpers, musical patterns, mixing utilities
             │
             ├── Instruments
             │     synths, drum machines, effects, generative machines
@@ -46,10 +48,10 @@ linen language + compiler + VM
             │     parameter values without new DSP code
             │
             ├── Desktop products
-            │     standalone instruments, VST3/CLAP plugins, workbench
+            │     Explainable FM Lab, standalone, VST3/CLAP plugins
             │
             └── Embedded products
-                  verified device packages executed by a small VM
+                  verified device artifacts и target runtime
 ```
 
 Экосистема должна позволять:
@@ -74,7 +76,8 @@ linen language + compiler + VM
 - переносимость;
 - воспроизводимость;
 - доверие к пакетам;
-- отсутствие скрытых зависимостей от конкретной ОС.
+- отсутствие скрытых зависимостей от конкретной ОС;
+- source-to-sample объяснимость и одинаковая patch semantics между hosts.
 
 ### 1.2. Главное ограничение
 
@@ -99,11 +102,14 @@ linen language + compiler + VM
 | Артефакт | Содержимое | Где исполняется/используется |
 |---|---|---|
 | Source library | Функции, типы, константы, документация | Компилируется вместе с программой |
+| `ExecutableProgram` | Opaque validated code, resources, capabilities и inspection metadata | Создаёт preallocated `Engine`; не требует persistence |
 | Project | Локальные модули, зависимости, main/instrument | Desktop compiler |
 | Instrument | Entry point, параметры, presets, resource/capability metadata | Desktop instrument или plugin |
 | Preset | Значения параметров и ссылка на совместимый instrument | Без изменения графа |
 | Device package | Проверенный bytecode, VM version, capabilities, resource usage | Embedded VM |
 | Native host extension | OS-specific машинный код | Только отдельный privileged формат, не обычный пакет |
+
+`Engine` не является распространяемым package: это preallocated execution instance конкретного `ExecutableProgram` и config. Offline, realtime, VST3 и embedded hosts владеют своим I/O/lifecycle, но не меняют DSP semantics. `ExecutableProgram` 7D не требует stable serialized bytecode; versioned device artifact появляется только при реальном device consumer и отдельном format contract.
 
 ### 2.1. Source library
 
@@ -149,7 +155,7 @@ Device package отдельно версионируется и проверяе
 
 ## 3. Целевая модульная система
 
-Точный синтаксис `use`, `export` и module paths будет зафиксирован отдельным ADR перед реализацией. Сейчас не нужно добавлять его в parser.
+Точный синтаксис `use`, `export` и module paths будет зафиксирован отдельным module ADR перед реализацией 7A. До полного DoD 6H и отдельной задачи 7A его нельзя добавлять в parser. Minimal modules являются целью Core 0.1.0, а не post-0.1 направлением; package syntax этим решением не разрешается.
 
 ### 3.1. Семантические требования
 
@@ -172,10 +178,12 @@ Device package отдельно версионируется и проверяе
 Правильная последовательность:
 
 ```text
-single file
-   ↓
-несколько файлов одного project
-   ↓
+single file — реализовано
+   ↓ 6H → 7A, Core 0.1
+multi-file source set с explicit imports/exports
+   ↓ 7C/7G, Core 0.1
+versioned-with-Core source stdlib и independent libraries
+   ↓ после 0.1
 локальные path packages
    ↓
 lockfile и content hashes
@@ -183,7 +191,7 @@ lockfile и content hashes
 remote registry
 ```
 
-Нельзя начинать с registry и затем пытаться выяснить, что означает имя модуля.
+Minimal modules и source stdlib не ждут package manager. Нельзя начинать с registry и затем пытаться выяснить, что означает имя модуля; package versions, lockfile и remote resolution не входят в 7A.
 
 ### 3.3. Зарезервированный синтаксический простор
 
@@ -415,9 +423,10 @@ ParameterDescriptor
   smoothing policy
   group
   documentation
+  source origin
 ```
 
-Сейчас не добавлять annotation syntax или UI. При проектировании будущих `control`, instrument entry point и IR следует оставить место для такого descriptor.
+Сейчас не добавлять annotation syntax, placeholder executable fields или UI. При проектировании будущих `control`, instrument entry point и IR следует оставить место для такого descriptor. В inspection manifest 9C descriptors включаются только при фактически реализованной parameter model; иначе параметры явно остаются post-0.1. Explanation metadata связывает parameter/node/probe/source, но названия Guided macros и UI semantics не принадлежат Kernel.
 
 Требования будущей модели:
 
@@ -431,13 +440,15 @@ ParameterDescriptor
 ### 4.10. Compiler, instrument и runtime остаются отдельными
 
 ```text
-Frontend/compiler         может быть большим, использует filesystem на host boundary
+Frontend/compiler         получает sources через явный source-provider boundary
         ↓
-Verified program          не зависит от CLI
+ExecutableProgram         opaque validated code/resources/metadata, не зависит от CLI
+        ↓ create/preallocate
+Engine                    deterministic state, не знает о WAV, VST, display, GPIO
         ↓
-VM core                   не знает о WAV, VST, display, GPIO
+Host adapters             offline WAV/analysis / audio device / VST3 / embedded
         ↓
-Backend                   WAV / desktop audio / plugin / embedded
+Host explanation/UI       использует inspection metadata, не меняет DSP semantics
 ```
 
 Запрещено:
@@ -455,13 +466,16 @@ Backend                   WAV / desktop audio / plugin / embedded
 
 Для desktop plugin, offline renderer и маленького устройства одна и та же программа может иметь разную допустимость. Это должно определяться явно, а не обнаруживаться через исчерпание памяти или щелчки.
 
-### 5.1. Не смешивать три вида версий
+### 5.1. Не смешивать версии
 
-1. **Language version** — синтаксис и семантика исходника.
-2. **Bytecode/VM version** — набор инструкций и правил исполнения.
-3. **Package version** — версия конкретной библиотеки или инструмента.
+1. **Specification version** — редакционная версия `SPEC.md`, не версия готового release.
+2. **Language version** — синтаксис и семантика исходника.
+3. **Linen Core version** — завершённый release compiler/VM/stdlib/execution/diagnostics/reference hosts; Core 0.1.0 ещё не выпущен.
+4. **Bytecode/VM version** — набор инструкций и правил исполнения, если persistence появится.
+5. **Package/instrument/preset format version** — независимые artifact contracts после 0.1.
+6. **FM Lab/synthesizer version** — версия продукта поверх Core.
 
-Дополнительно существует **compiler version**, которая сама по себе не должна входить в языковую семантику.
+Дополнительно существует **compiler version**, которая сама по себе не должна входить в языковую семантику. Наличие `0.1.0` в `Cargo.toml` не доказывает выпуск Core 0.1.0.
 
 Нельзя считать, например, `package 2.0` автоматически совместимым с `VM 2.0` только из-за совпадения чисел.
 
@@ -667,40 +681,44 @@ Registry не должен молча заменять содержимое уж
 
 ## 7. Стандартная библиотека и dogfooding
 
-Не весь DSP должен быть builtin.
+Source-first не означает «весь DSP должен быть builtin» или «весь Rust DSP должен быть удалён». Цель — минимальный semantic kernel и читаемые, заменяемые, проверяемые algorithms там, где они естественно выражаются на Linen.
 
-### Builtin
+### Kernel / Core intrinsics
 
-Подходит для:
+Подходят для:
 
-- базовых операций VM;
-- примитивов с собственным состоянием;
-- операций, требующих специального codegen;
-- узлов, имеющих чёткие capability/resource contracts.
+- базовых операций VM и numeric conversions;
+- signal representation, static topology и explicit feedback;
+- bounded delay/state access и stereo/output layout;
+- primitives events/voices/probes с самостоятельным contract;
+- fused/target operations, необходимых доказанному numeric/performance contract.
 
-### Source library
+### Source stdlib и independent source libraries
 
-Подходит для:
+Подходят для:
 
-- envelope helpers;
-- композиций фильтров;
-- supersaw и подобных осцилляторов;
-- mixing utilities;
-- музыкальных паттернов;
-- эквалайзеров, собранных из базовых фильтров;
-- стандартных voice/instrument abstractions.
+- routing/gain/mix/pan и других чистых композиций;
+- naive/PolyBLEP oscillators и filters после numeric/language readiness;
+- envelopes и FM operators/algorithms после соответствующих event/state/numeric gates;
+- supersaw, mixing utilities, musical patterns и instrument abstractions;
+- явных alternatives вроде `osc.naive`/`osc.polyblep` без global monkey-patching.
 
-Когда модульная система появится, часть стандартной библиотеки следует написать на самой linen. Это проверит:
+Minimal modules 7A и начальная source stdlib 7C/7G входят в Core 0.1.0. Stdlib импортируется тем же механизмом, что независимые libraries, и версионируется вместе с Core; package registry для этого не нужен.
 
-- exports;
-- документацию;
-- функциональную композицию;
-- diagnostics внутри зависимости;
-- package tests;
-- производительность после inlining;
-- независимость состояния вызовов.
+Этап 7C обязан классифицировать каждый существующий builtin по observable contract, state, numeric representation, usage, candidate layer, migration oracle и performance risk. Oscillators/PM нельзя переносить до numeric ADR; `noise` требует достаточных deterministic unsigned/bitwise/state primitives; ADSR не должен создавать скрытые runtime-костыли.
 
-Не следует на старте разделять компилятор и stdlib на множество репозиториев. Сначала stdlib может жить в том же репозитории и использовать тот же модульный механизм, что и внешние библиотеки.
+Каждый migration slice проходит:
+
+```text
+native baseline → .ln implementation + explicit import
+→ analytic/differential/reset/partition/nonfinite/resource checks
+→ benchmark → canonical switch
+→ optional native deletion отдельной задачей
+```
+
+Baseline optimizer 7F предшествует массовой migration. Native optimized/target implementations допускаются для доказанных bottlenecks и проверяются против canonical reference. FFT, WAV, MIDI, audio devices, VST и GUI принадлежат analysis/host слою, а не становятся `.ln` stdlib ради dogfooding.
+
+Не следует разделять compiler и stdlib на множество репозиториев на старте. Stdlib MAY жить в том же репозитории, но concrete layout и naming определяются 7C, без empty placeholder modules в документационной миграции.
 
 ## 8. Совместимость API и совместимость звука
 
@@ -740,9 +758,11 @@ Registry не должен молча заменять содержимое уж
 
 ## 9. Дорожная карта экосистемы
 
-### E0. Текущая подготовка — во время ранних этапов SPEC.md
+E0 реализован в объёме этапов 0–6, но reliability gaps закрываются 6H. E1 соответствует minimal modules 7A и входит в Core 0.1.0; начальная stdlib 7C/7G не ждёт E2. E2–E6 являются post-0.1 ecosystem tracks, если отдельная ревизия `SPEC.md` не изменит порядок. Instrument/FM reference programs 0.1 не требуют package manifests, presets или registry.
 
-**Цель:** не создать препятствия для модулей и пакетов.
+### E0. Реализованная подготовка и corrective 6H
+
+**Цель:** не создать препятствия для модулей и пакетов; до 7A устранить reliability gaps 6H.
 
 **Человек в production-коде:**
 
@@ -773,9 +793,9 @@ Registry не должен молча заменять содержимое уж
 - нет module/package CLI и пустых abstraction layers;
 - Beep остаётся настолько же простым с точки зрения пользователя.
 
-### E1. Многофайловый project
+### E1. Многофайловый project — 7A, Core 0.1
 
-Появляется только после стабильных пользовательских функций и достаточной зрелости diagnostics.
+Появляется после полного DoD 6H и отдельной module ADR/задачи. Существующие функции и diagnostics уже дают baseline, но не означают, что module system реализована.
 
 **Возможности:**
 
@@ -1123,11 +1143,11 @@ regression test по согласованию и опиши необходимо
     вместе с соответствующей функциональностью и ADR.
 ```
 
-Исторический объём и DoD миграции 1A находятся в `docs/development/stages/stage-01a-ecosystem-foundation.md`; актуальный контракт этапа 2 — в `docs/development/stages/stage-02-types-interpreter-wav.md`. Всё остальное в этом документе — будущие этапы и защита от неверных решений, а не текущий backlog.
+Исторический объём 1A–6 находится в соответствующих `docs/development/stages/` reports. Текущий corrective scope — `stage-06h-reliability-and-release-foundations.md`; после его DoD E1 реализуется как 7A. Minimal modules и начальная source stdlib являются целями 0.1, а package/registry/device distribution — post-0.1 направлениями. Ни одно перечисление не является текущим implementation status или самостоятельным разрешением на работу.
 
 ## 14. ADR, которые понадобятся позднее
 
-Текущее решение о `SourceMap`, `SourceSpan` и `CompileSession` уже оформлено как ADR 0012. Для следующих тем нужны отдельные ADR при наступлении соответствующих этапов:
+Решение о `SourceMap`, `SourceSpan` и `CompileSession` оформлено как ADR 0012; направление Core/product — ADR 0018–0020. Они не заменяют detailed implementation decisions. Для следующих тем нужны отдельные ADR при наступлении соответствующих этапов со следующими свободными номерами:
 
 1. Module identity and logical names.
 2. Import/export syntax and visibility.
@@ -1145,14 +1165,26 @@ regression test по согласованию и опиши необходимо
 14. Device package format and verification.
 15. Embedded VM compatibility.
 16. Random stream identity across modules and optimizations.
+17. Numeric/phase representation и PM contract.
+18. ExecutableProgram/Engine exact API и CLI compatibility.
+19. Reference realtime backend и callback/host lifecycle.
+20. Inspection/explanation metadata versioning и machine-readable output.
 
 ## 15. Итоговое правило
 
-**Сейчас строится язык и проверяемый runtime, а не экосистема. Но каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением.**
+**Сейчас завершается reliability baseline 6H, а не строится package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Следующие product slices используют Explainable FM как проверку Core, а не как причину создать параллельный runtime.**
 
-Этого достаточно, чтобы позднее последовательно добавить модули, локальные пакеты, lockfile, registry, инструменты и embedded packages, не превращая раннюю разработку в бесконечное проектирование инфраструктуры.
+После 6H последовательность ведёт к minimal modules и source stdlib в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
 
 ## Changelog
+
+### 0.3 — 2026-12-04
+
+- Minimal modules и начальная source stdlib включены в Core 0.1.0 после 6H/7A; local packages, registry и device distribution остаются post-0.1.
+- Добавлены Kernel/source stdlib/native/external classification, numeric gate, dual migration и baseline optimizer gate.
+- `Verified program → VM → backend` заменено целевой границей `ExecutableProgram → Engine → host adapters`; stable bytecode по-прежнему не требуется.
+- Parameter/inspection contracts согласованы с source origins и explanation metadata; UI не определяет DSP semantics.
+- Версии SPEC/language/Core/VM/package/FM product/preset разведены; текущий этап обновлён до 6H, исторические отчёты сохранены.
 
 ### 0.2.1 — 2026-11-16
 

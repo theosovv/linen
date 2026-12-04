@@ -1,93 +1,98 @@
-# Руководство для ИИ-агентов
+# Guide for AI agents
 
-Этот файл задаёт рабочие правила репозитория. Он не расширяет полномочия агента сверх явной задачи пользователя.
+This file defines repository working rules. It does not expand an agent's authority beyond the user's explicit task.
 
-## Перед началом
+## Before starting
 
-1. Прочитайте [`SPEC.md`](SPEC.md) — единственный источник правды для синтаксиса, семантики и внешних контрактов.
-2. Изучите [`docs/development/README.md`](docs/development/README.md), документ текущего этапа и относящиеся к задаче ADR.
-3. Для изменений compiler architecture изучите [`docs/linen — подготовка к экосистеме.md`](docs/linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md); его будущие возможности не являются текущим заданием.
-4. Повторите требования задачи: объём, allowlist файлов, нецели, критерии приёмки и команды проверки.
-5. Проверьте фактическое состояние файлов и тестов, не полагаясь только на документы или предыдущий отчёт.
+1. Read [`SPEC.md`](SPEC.md), the single source of truth for syntax, semantics, external contracts, implementation status, and the Core 0.1 roadmap.
+2. Read [`docs/development/README.md`](docs/development/README.md), the current stage document, and relevant ADRs.
+3. For product or architecture work, also read [`docs/explainable-fm.md`](docs/explainable-fm.md) and direction ADR 0018–0020. For compiler/ecosystem architecture, read [`docs/linen — подготовка к экосистеме.md`](docs/linen%20%E2%80%94%20%D0%BF%D0%BE%D0%B4%D0%B3%D0%BE%D1%82%D0%BE%D0%B2%D0%BA%D0%B0%20%D0%BA%20%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B5.md); future possibilities are not the current task.
+4. Restate the task's scope, file allowlist, non-goals, acceptance criteria, and verification commands.
+5. Inspect the actual files and tests rather than trusting documents or previous reports alone.
 
-Документация и идентификаторы в коде пишутся на русском и английском соответственно. Сообщения пользователю — на языке пользователя.
+Normative and historical documentation is written in Russian; code identifiers are English. Root `README.md` and `AGENTS.md` are maintained in English. Reply to the user in the user's language.
 
-## Текущее состояние
+## Current state
 
-- Этапы 0 и 1 завершены по `SPEC.md` 0.1.1. Реализованы diagnostics, tokens/AST, lexer, parser, parser limits, Unicode/CRLF locations, source renderer и команда `check`.
-- Корректирующий этап 1A по `SPEC.md` 0.2.1 завершён: `SourceId`/`SourceFile`/`SourceMap`/`SourceSpan`, line index, явный `CompileSession` и `CheckOutcome`, source-aware diagnostics, детерминированные проверки и reserved words `export`, `package`, `from`, `as`. `SourceId` действителен только в создавшей его `SourceMap`; независимые карты могут выдавать равные ID. Отчёт находится в `docs/development/stages/stage-01a-ecosystem-foundation.md`.
-- Этап 2 завершён по `SPEC.md` 0.3.0. Реализованы resolver/type checker, Typed AST с resolved IDs/lifts, `sine`, наивный interpreter, streaming PCM16 WAV, semantic `check` и `run` с atomic publish. Отчёт и DoD находятся в `docs/development/stages/stage-02-types-interpreter-wav.md`.
-- Этап 3 завершён по `SPEC.md` 0.4.0. Приняты ADR 0004/0005; lowering, verifiers, codegen, block VM и VM renderer реализованы, naive production interpreter удалён после parity. Все 180 integration tests, allocation-counting harness, общий набор и documented benchmark baseline проходят/зафиксированы. Отчёт находится в `docs/development/stages/stage-03-ir-bytecode-vm.md`.
-- Этап 4 завершён по `SPEC.md` 0.5.0. Принят ADR 0007; реализованы lexical scopes, функции, блоки, pipeline, one-time eager args/locals, sharing/fresh state, call origins, per-call Float checks и `FunctionLimits`/`E2106`. Все 208 integration tests, allocation harness для stage-3/4 graphs, общий набор и реальные CLI check/run/atomic-error сценарии проходят. Отчёт и DoD находятся в `docs/development/stages/stage-04-functions-blocks-pipeline.md`.
-- Этап 5 завершён по `SPEC.md` 0.6.0. Приняты ADR 0013/0014/0015; реализованы naive phase waveforms, `gain`/`mix`, явный `Stereo`, interleaved frames, equal-power `pan` и explicit-seed SplitMix64 `noise`. Все 239 integration tests и allocation harness проходят, временные заглушки удалены, полный набор и реальные CLI mono/stereo/noise/atomic-error сценарии проверены. Отчёт: `docs/development/stages/stage-05-basic-oscillators-stereo.md`.
-- Корректирующий подэтап 5D по `SPEC.md` 0.7.0 и ADR 0016 завершён: добавлены отдельные `saw_polyblep`/`square_polyblep` без изменения naive-осцилляторов; реализованы lowering, точные 2-point PolyBLEP transitions, origins/state/reset, verifiers, independent reference и spectral acceptance. Все 254 integration + 2 allocation tests, общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Исторический отчёт подготовки и финальная приёмка: `docs/development/stages/stage-05d-polyblep-anti-aliasing.md`.
-- Этап 6 завершён по `SPEC.md` 0.8.0 и ADR 0008/0017: реализованы one-pole/RBJ lowpass, static-seconds `delay` с checked memory budget и `feedback` с односемпловой задержкой. Все девять подготовительных заглушек удалены; review-исправления покрыты regression-тестами. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Историческая подготовка и финальная приёмка: `docs/development/stages/stage-06-filters-delay-feedback.md`.
-- `inspect`, persisted/stable bytecode ABI и module/package infrastructure не реализованы и не входят в этап 3. Не создавайте их без отдельной явной задачи.
-- Не начинайте следующий этап без явной задачи и выполненного DoD предыдущего.
+- Stages 0, 1, 1A, 2, 3, 4, 5, 5D, and 6 are complete according to `SPEC.md` 0.8.0 and ADR 0001–0017. The implemented production path is `source → Typed AST → IR → bytecode → block VM → WAV`.
+- Implemented functionality includes source-aware diagnostics, functions/blocks/pipeline, typed IR/bytecode and verifiers, naive/PolyBLEP oscillators, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay`, and one-sample `feedback`.
+- Stage-6 acceptance recorded 297 integration + 3 allocation tests. A later audit identified stack/resource safety gaps, process-wide allocation-harness instability, unbuffered PCM16 output, and an implicit VM post-error contract. Do not turn isolated zero-allocation scenarios into a stronger guarantee.
+- **The next and only current production stage is corrective 6H.** Its scope and DoD are in [`docs/development/stages/stage-06h-reliability-and-release-foundations.md`](docs/development/stages/stage-06h-reliability-and-release-foundations.md). It is specified, not implemented. Do not start 7A before its full DoD.
+- The roadmap after 6H is **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, initial source stdlib, `ExecutableProgram`/`Engine`, one minimal reference realtime backend, and a baseline optimizer are **0.1 targets, not implemented features**.
+- MIDI, FM Lab GUI, playable standalone, VST3, and hardware are **post-0.1**. `inspect`, stable/persisted bytecode ABI, package manager, registry, and device distribution are not implemented. Do not create them without a separate explicit task.
+- Direction ADR 0018–0020 define product and architecture boundaries, not completed implementations or detailed future contracts.
 
-## Полномочия и границы изменений
+## Authority and change boundaries
 
-Если задача не содержит allowlist, действует режим **read-only + тесты**: разрешено менять только `tests/`, `fixtures/` и непосредственно необходимый test-support. Для read-only ревью не меняйте ничего.
+If the task has no allowlist, the default is **read-only + tests**: only `tests/`, `fixtures/`, and directly necessary test-support may change. For a read-only review, change nothing.
 
-Если для выполнения задачи нужны другие файлы, остановитесь и запросите расширение allowlist. Явная задача на production-изменение должна перечислять разрешённые файлы или каталоги.
+If the task requires other files, stop and request an allowlist extension. An explicit production-change task must list the permitted files or directories.
 
-По умолчанию запрещено:
+By default, do not:
 
-- менять `SPEC.md`, ADR, публичный API или CLI без явного поручения;
-- реализовывать production-функциональность, чтобы тест прошёл, если задача была только на тесты;
-- добавлять зависимости или повышать toolchain;
-- рефакторить соседние модули или форматировать весь репозиторий ради локального изменения;
-- удалять, ослаблять, пропускать тесты или добавлять `#[ignore]`;
-- увеличивать числовые допуски или массово обновлять snapshots без отдельного обоснования;
-- создавать placeholders для будущих этапов, `todo!()`, `unimplemented!()` и достижимые пользователем `unreachable!()`;
-- добавлять module/package syntax, manifest parser, registry, network, native plugins или пакетный CLI под видом ранней подготовки;
-- делать commit, branch, push или публиковать пакет без явной пользовательской задачи.
+- change `SPEC.md`, ADRs, public APIs, or CLI without an explicit assignment;
+- implement production functionality to make a test pass when the task is tests-only;
+- add dependencies or upgrade the toolchain;
+- refactor neighboring modules or format the whole repository for a local change;
+- delete, weaken, or skip tests, add `#[ignore]`, increase numeric tolerances, or mass-update snapshots without separate justification;
+- create future-stage placeholders, `todo!()`, `unimplemented!()`, or user-reachable `unreachable!()`;
+- add module/package syntax, a manifest parser, registry, network access, native plugins, or package CLI as early preparation;
+- implement 7A module syntax before 6H is complete and a separate 7A task exists;
+- create empty stage documents for 7–9, ADR 0021+ with undecided contracts, or placeholder `ExecutableProgram`/event/voice/probe APIs;
+- commit, branch, push, or publish without an explicit user task.
 
-Человек пишет основной lexer/parser, type checker, IR, VM, DSP и оптимизации. Агенты преимущественно готовят тесты, fixtures, генераторы, ревью и разрешённый спецификацией бойлерплейт. Полное разделение работ описано в `SPEC.md` §8.
+The human writes the main lexer/parser, type checker, IR, VM, DSP, and optimizations. Agents primarily prepare tests, fixtures, generators, reviews, and specification-approved boilerplate. The full division of work is in `SPEC.md` §8.
 
-## Spec-driven процесс
+## Spec-driven process
 
-1. Сначала сверьте задачу с текущим этапом и пунктами спецификации.
-2. При неоднозначной или противоречивой семантике остановитесь и задайте вопрос. Не выбирайте поведение самостоятельно.
-3. Наблюдаемое изменение сначала согласуется и попадает в `SPEC.md`; сознательный контрактный break также получает changelog entry.
-4. Нетривиальное архитектурное решение фиксируется в отдельном ADR до реализации.
-5. Новое требование к завершённому этапу получает отдельный корректирующий stage document; исторические отчёты и результаты проверок не переписываются задним числом.
-6. Используйте [`docs/development/task-template.md`](docs/development/task-template.md) для новых агентских задач.
-7. Не реализуйте будущие возможности попутно; вынесите их в отдельную задачу.
+1. Check the task against the current stage and specification sections.
+2. For ambiguous or contradictory semantics, stop and ask. Do not choose behavior independently.
+3. Agree on observable changes and record them in `SPEC.md` first; an intentional contract break also needs a changelog entry.
+4. Record a non-trivial architecture decision in a relevant ADR before implementation. Direction ADR 0018–0020 do not replace detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe, or serialization ADRs.
+5. A new requirement for a completed stage gets a separate corrective stage document. Never rewrite historical reports or their verification results retroactively.
+6. Use [`docs/development/task-template.md`](docs/development/task-template.md) for new agent tasks.
+7. Do not implement future capabilities incidentally; move them to a separate task.
+8. Keep FM-specific operator/algorithm concepts in instrument/source-library layers rather than adding FM keywords to the compiler. UI, explanation, MIDI, and host adapters must not redefine Core DSP semantics.
+9. Preserve the gates: modules before public stdlib layout, numeric ADR before oscillator/PM migration, Engine before device host, baseline optimizer before mass source migration, and offline event oracle before MIDI.
 
-`docs/SPEC.md` не создавайте: копии спецификации расходятся. Актуальный файл находится только в корне.
+## Rust architecture and style
 
-## Архитектура и стиль Rust
+- One package with a library and binary; a new workspace or crate requires justification and an ADR.
+- `src/lib.rs` is a small facade for API that actually exists.
+- `src/main.rs` owns arguments, streams, exit codes, and files; compiler logic does not belong there.
+- `src/diagnostic.rs` must not depend on parser, VM, or CLI.
+- Sources have explicit `SourceId` and logical names; `SourceSpan` survives compiler stages. A `SourceId` is valid only with its originating `SourceMap` or an identical copy. Independent maps may issue equal IDs. Unknown source means a missing index, not proven foreign origin.
+- Parser, resolver, type checker, lowering, VM, and future Engine must not open files or read environment, network, system clocks, or current working directory.
+- Configuration, sources, diagnostics, and symbol storage belong to an explicit compilation. Global mutable interners/current files/random state are forbidden.
+- Deterministic output must not depend on absolute paths, directory listing, locale, or `HashMap` iteration.
+- Add modules only with real functionality and preserve dependency direction from `SPEC.md` §5.4.
+- No global mutable singletons, hidden fallbacks, or implicit library I/O. Keep the existing style, avoid noisy comments, and leave no dead code.
+- VM and future Engine must not import CLI, WAV, audio-device, MIDI, VST, GUI, or GPIO code. Audio callbacks must not compile, load modules, perform blocking I/O, wait for UI, or allocate in the Linen/host-owned steady-state path.
+- `ExecutableProgram` must remain opaque to unchecked bytecode mutation. Engine resources and state are preallocated; voices and probe history must not trigger lazy growth.
+- Probes and explanation/UI must not change main output, diagnostic ordering, or the first runtime error.
+- Native/source migration requires an inventory, independent baseline, dual implementation, numeric/resource/performance acceptance, and an explicit decision before native deletion. Global monkey-patching and hidden algorithm substitution are forbidden.
+- `unsafe` is forbidden by crate configuration. The toolchain is pinned in `rust-toolchain.toml`; `Cargo.lock` is committed.
 
-- Один package с library и binary; новый workspace или crate требует обоснования и ADR.
-- `src/lib.rs` — небольшой facade только для реально существующего API.
-- `src/main.rs` — аргументы, streams, exit codes и файлы; логика компилятора там не размещается.
-- `src/diagnostic.rs` не зависит от parser, VM или CLI.
-- Источники имеют явные `SourceId` и логические имена; `SourceSpan` сохраняется через compiler stages. `SourceId` не является глобальным package/module ID и используется только с создавшей его `SourceMap` или её идентичной копией. Независимые карты могут выдавать равные ID; unknown source означает отсутствующий в карте индекс, а не доказанное чужое происхождение.
-- Parser, resolver, type checker, lowering и VM не открывают файлы и не читают environment, сеть, системные часы или current working directory.
-- Конфигурация, sources, diagnostics и будущие symbol storages принадлежат явной компиляции; глобальные mutable interner/current file/random запрещены.
-- Детерминированный output не зависит от абсолютного пути, directory listing, locale или порядка обхода `HashMap`.
-- Новые модули появляются вместе с реальной функциональностью и соблюдают направление зависимостей `SPEC.md` §5.4.
-- Не используйте глобальные mutable singletons, скрытые fallback и неявный I/O в библиотеке.
-- Сохраняйте существующий стиль, не добавляйте шумные комментарии и не оставляйте dead code.
-- `unsafe` запрещён настройкой crate. Toolchain зафиксирован в `rust-toolchain.toml`; `Cargo.lock` коммитится.
+## Test requirements
 
-## Требования к тестам
+- Every test references a specific specification requirement in the task or check name.
+- Expected values are explicit, analytic, or from an independent reference, never from the production function being tested.
+- Cover positive, negative, and boundary cases.
+- For diagnostics, assert the code, `SourceId`, and primary byte span, not merely the presence of an error.
+- Multi-source tests use synthetic in-memory sources. Equal logical names and offsets in different sources must not be conflated.
+- Test repeated compilation in one process and across processes; physical paths must not enter semantic artifacts.
+- For DSP, compare sample by sample with `abs(actual - expected) <= abs_tol + rel_tol * abs(expected)` from the specification.
+- Do not use network, wall-clock time, unseeded randomness, or external audio files in ordinary tests.
+- Every fixed bug gets a minimal regression fixture and a test that fails on the old version.
+- If a tests-only task exposes a production defect, leave the minimal failing regression test and report the defect without changing the core.
+- For native/source and optimizer work, verify partitions, reset, non-finite behavior, first-error sample, state isolation, and resource/performance acceptance.
+- For execution hosts, compare offline Engine output with fake-device output on identical inputs/configuration. Do not use a second invocation of the same callback as the sole oracle.
+- For probes, verify off/on and order/count output equivalence, partitions, reset, capture behavior, and preservation of the first diagnostic.
+- Benchmark claims require commit, toolchain/profile, OS/CPU, graph/config, repetitions/median, and separation of compile/create/render, VM-only, host I/O, native/source, and optimizer effects. Historical numbers are not current-HEAD results.
 
-- Каждый тест ссылается на конкретное требование спецификации в задаче или названии проверки.
-- Expected задаётся явно, аналитической формулой или независимым reference, но не проверяемой production-функцией.
-- Проверяйте positive, negative и boundary cases.
-- Для diagnostics проверяйте код, `SourceId` и primary byte span, а не только наличие ошибки.
-- Multi-source tests используют synthetic in-memory sources; одинаковое logical name и одинаковые offsets в разных источниках не должны смешиваться.
-- Повторная компиляция проверяется в одном process и в отдельных processes; физический путь не должен попадать в semantic artifacts.
-- Для DSP используйте посемпловые сравнения и формулу `abs(actual - expected) <= abs_tol + rel_tol * abs(expected)` из спецификации.
-- Не используйте сеть, текущее время, нефиксированный random или внешние аудиофайлы в обычных тестах.
-- Каждый исправленный bug получает минимальный regression fixture и тест, который падает на старой версии.
-- Если тест выявил production-дефект при задаче «только тесты», оставьте минимальный падающий regression test и сообщите о дефекте, не исправляя ядро.
+## Checks
 
-## Проверки
-
-После узких релевантных тестов запустите общий набор:
+After focused relevant tests, run the full set:
 
 ```bash
 cargo fmt --check
@@ -97,14 +102,14 @@ cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 ```
 
-CI должен воспроизводить эти проверки. По мере появления соответствующих suites добавляются `compatibility`, `differential` и `properties`; несуществующие targets не вызываются заранее.
+CI should reproduce these checks. Add `compatibility`, `differential`, and `properties` suites when relevant; do not invoke nonexistent targets in advance. Debug/release subprocess regressions are required where specified by 6H.
 
-## Definition of Done и отчёт
+## Definition of Done and reporting
 
-- Diff ограничен разрешёнными файлами и текущим этапом.
-- Нет placeholders, новых ignored/flaky/network-dependent тестов и скрытых fallback.
-- Нет преждевременной модульной, пакетной, registry или plugin инфраструктуры.
-- Релевантные и общие проверки действительно запущены и прошли.
-- README и документация описывают только фактически работающие возможности.
-- Новые созданные проверками артефакты удалены, если они не нужны репозиторию.
-- В финальном отчёте перечислены изменения, команды с результатами, найденные дефекты и оставшиеся ограничения. Непроверенное явно названо непроверенным.
+- The diff is limited to permitted files and the current stage.
+- There are no placeholders, new ignored/flaky/network-dependent tests, or hidden fallbacks.
+- There is no premature module/package/registry/plugin infrastructure or unassigned future-stage work.
+- Relevant and full checks were actually run and passed. Any known baseline instability is reported, not hidden.
+- README and documentation describe only functionality that works, clearly separated from 0.1 targets and post-0.1 products.
+- Generated artifacts from checks are removed unless the repository needs them. Local editor/Obsidian files, rendered audio, crash dumps, and build output must not be committed.
+- The final report lists changes, commands and results, discovered defects, and remaining limitations. Explicitly label anything unverified.
