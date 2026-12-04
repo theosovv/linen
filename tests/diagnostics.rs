@@ -114,10 +114,12 @@ fn error_codes_match_the_specification_and_are_unique() {
     let expected = [
         (ErrorCode::UnknownCharacter, "E1000"),
         (ErrorCode::InvalidNumberOrDuration, "E1001"),
+        (ErrorCode::SourceLimit, "E1002"),
         (ErrorCode::UnexpectedToken, "E1100"),
         (ErrorCode::MissingSemicolon, "E1101"),
         (ErrorCode::ExpressionDepthLimit, "E1102"),
         (ErrorCode::AstNodeLimit, "E1103"),
+        (ErrorCode::TokenLimit, "E1104"),
         (ErrorCode::DuplicateBinding, "E2000"),
         (ErrorCode::UnknownName, "E2001"),
         (ErrorCode::MissingOutput, "E2002"),
@@ -137,6 +139,7 @@ fn error_codes_match_the_specification_and_are_unique() {
         (ErrorCode::RenderOverflow, "E4002"),
         (ErrorCode::RenderLimitExceeded, "E4003"),
         (ErrorCode::DelayMemoryLimit, "E4004"),
+        (ErrorCode::VmMemoryLimit, "E4005"),
         (ErrorCode::FileIo, "E5000"),
     ];
 

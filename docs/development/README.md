@@ -23,13 +23,13 @@
 
 ## Текущее состояние
 
-Завершены этапы 0, 1, 1A, 2, 3, 4, 5, 5D и 6 по `SPEC.md` 0.8.0. Реализован production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`.
+Завершены этапы 0, 1, 1A, 2, 3, 4, 5, 5D и 6 по `SPEC.md` 0.8.0, а также corrective 6H по `SPEC.md` 0.10.0 и ADR 0021. Реализован production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. 6H добавил structural/resource budgets, стабильный thread-isolated allocation harness, buffered PCM16/flush и poisoned-until-reset VM contract.
 
-Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Последующий аудит выявил обязательные для 0.1 пробелы stack/resource safety, нестабильность process-wide allocation harness, BUF-001 и неявный VM post-error contract. Поэтому isolated zero-allocation scenarios не следует описывать как гарантию стабильности всего process-wide suite до завершения 6H.
+Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Приёмка 6H — 316 integration + 5 allocation tests (321 total) в debug и release, 0 failed/ignored, 35/35 повторов allocation modes. Это подтверждает конкретные measured scenarios и не является универсальной гарантией для будущих hosts.
 
-**Следующий и только текущий production-этап — 6H.** Его scope, test matrix и DoD находятся в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md). Этап специфицирован, но не реализован. До его полного DoD нельзя начинать 7A.
+**6H завершён; следующий и только текущий production-этап — 7A.** Он требует отдельной задачи и allowlist. Отчёт 6H с DoD, benchmark environment и ограничениями находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
 
-Roadmap после 6H: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
+Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
 
 `inspect`, multi-file programs, imports/exports, source stdlib, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
 
@@ -37,7 +37,8 @@ Roadmap после 6H: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minim
 
 - [Этап 0](stages/stage-00-foundation.md), [этап 1](stages/stage-01-syntax.md), [этап 1A](stages/stage-01a-ecosystem-foundation.md);
 - [этап 2](stages/stage-02-types-interpreter-wav.md), [этап 3](stages/stage-03-ir-bytecode-vm.md), [этап 4](stages/stage-04-functions-blocks-pipeline.md);
-- [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md).
+- [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md);
+- [корректирующий этап 6H](stages/stage-06h-reliability-and-release-foundations.md).
 
 ## Цикл работы
 

@@ -279,6 +279,7 @@ fn spec_5_8_source_aware_check_uses_explicit_name_and_compile_config() {
         parser: ParserConfig {
             max_depth: 128,
             max_nodes: 2,
+            max_tokens: 100_000,
         },
         ..CompileConfig::default()
     };
@@ -344,4 +345,116 @@ fn spec_5_11_repeated_check_is_structurally_deterministic_within_one_process() {
             );
         }
     }
+}
+
+#[test]
+fn spec_6h_4_source_byte_budget_has_exact_zero_over_and_utf8_boundaries() {
+    let source = "let out = 1; render 1s;";
+    let exact = CompileConfig {
+        max_source_bytes: source.len(),
+        ..CompileConfig::default()
+    };
+    check_with_config("exact.ln", source, exact)
+        .result
+        .expect("a source at the exact byte limit is accepted");
+    assert_eq!(CompileConfig::default().max_source_bytes, 16 * 1024 * 1024);
+
+    let outcome = check_with_config(
+        "over.ln",
+        source,
+        CompileConfig {
+            max_source_bytes: source.len() - 1,
+            ..exact
+        },
+    );
+    let diagnostic = outcome
+        .result
+        .as_ref()
+        .expect_err("one byte over is rejected");
+    assert_eq!(diagnostic.code(), ErrorCode::SourceLimit);
+    assert_eq!(diagnostic.primary().span().source().index(), 0);
+    assert_eq!(diagnostic.primary().span().start(), source.len() - 1);
+    assert_eq!(diagnostic.primary().span().end(), source.len() - 1);
+    let stored = outcome
+        .sources
+        .get(diagnostic.primary().span().source())
+        .unwrap();
+    assert_eq!(stored.text(), &source[..source.len() - 1]);
+    render_diagnostic(&outcome.sources, diagnostic).expect("the bounded prefix renders safely");
+
+    let unicode = "// é";
+    let outcome = check_with_config(
+        "unicode.ln",
+        unicode,
+        CompileConfig {
+            max_source_bytes: 4,
+            ..exact
+        },
+    );
+    let diagnostic = outcome.result.as_ref().expect_err("five bytes exceed four");
+    assert_eq!(diagnostic.primary().span().start(), 3);
+    assert_eq!(diagnostic.primary().span().end(), 3);
+    assert_eq!(
+        outcome
+            .sources
+            .get(diagnostic.primary().span().source())
+            .unwrap()
+            .text(),
+        "// "
+    );
+
+    let zero = CompileConfig {
+        max_source_bytes: 0,
+        ..exact
+    };
+    let empty = check_with_config("empty.ln", "", zero);
+    assert_eq!(
+        empty.result.unwrap_err().code(),
+        ErrorCode::MissingOrMisplacedRender
+    );
+    let nonempty = check_with_config("nonempty.ln", "x", zero);
+    let diagnostic = nonempty.result.unwrap_err();
+    assert_eq!(diagnostic.code(), ErrorCode::SourceLimit);
+    let span = diagnostic.primary().span();
+    assert_eq!(span.source().index(), 0);
+    assert_eq!(span, SourceSpan::empty(span.source(), 0));
+}
+
+#[test]
+fn spec_6h_4_session_and_compile_facade_enforce_the_same_source_budget() {
+    let config = CompileConfig {
+        max_source_bytes: 4,
+        ..CompileConfig::default()
+    };
+    let mut session = CompileSession::new(config);
+    let source = session
+        .sources_mut()
+        .add_source("manual.ln", "let out = 1; render 1s;");
+    let diagnostic = session
+        .check(source)
+        .expect("the source belongs to the session")
+        .expect_err("manual sources still pass the configured boundary check");
+    assert_eq!(diagnostic.code(), ErrorCode::SourceLimit);
+    assert_eq!(diagnostic.primary().span().source(), source);
+    assert_eq!(diagnostic.primary().span().start(), 4);
+
+    let outcome = linen::compile_with_config(
+        "compile-limit.ln",
+        "let out = 1; render 1s;",
+        config,
+        linen::RenderConfig::default(),
+    )
+    .expect("the render configuration is valid");
+    let diagnostic = outcome.result.unwrap_err();
+    let diagnostic = diagnostic.as_diagnostic().unwrap();
+    assert_eq!(diagnostic.code(), ErrorCode::SourceLimit);
+    assert_eq!(diagnostic.primary().span().start(), 4);
+    assert_eq!(
+        outcome
+            .sources
+            .get(diagnostic.primary().span().source())
+            .unwrap()
+            .text(),
+        "let "
+    );
 }

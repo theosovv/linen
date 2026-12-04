@@ -11,7 +11,7 @@
 
 - [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020.
 - [Подготовка к экосистеме](<linen — подготовка к экосистеме.md>) — source libraries, instruments, presets, packages, capabilities/resources и device artifacts; не заменяет спецификацию или FM product document.
-- [Текущий corrective stage 6H](development/stages/stage-06h-reliability-and-release-foundations.md) — специфицированные reliability/release foundations, ещё не реализованные.
+- [Завершённый corrective stage 6H](development/stages/stage-06h-reliability-and-release-foundations.md) — reliability/release foundations с фактической приёмкой и измерениями; следующий этап — 7A.
 - [Backlog](development/backlog.md) — отложенные улучшения вне уже назначенных этапов.
 
-Завершённые stage documents и ADR 0001–0017 являются историческими записями. Они не переписываются под новое видение задним числом; актуальный статус находится в `SPEC.md` и development README.
+Завершённые stage documents и принятые ADR являются историческими записями. Они не переписываются под новое видение задним числом; актуальный статус находится в `SPEC.md` и development README.

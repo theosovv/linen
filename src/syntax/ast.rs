@@ -108,11 +108,37 @@ pub struct DurationLiteral {
 pub struct Expr {
     pub kind: ExprKind,
     pub span: SourceSpan,
+    depth: usize,
 }
 
 impl Expr {
     pub fn new(kind: ExprKind, span: SourceSpan) -> Self {
-        Self { kind, span }
+        let depth = Self::kind_depth(&kind).unwrap_or(usize::MAX);
+        Self { kind, span, depth }
+    }
+
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
+    pub(crate) fn kind_depth(kind: &ExprKind) -> Option<usize> {
+        let maximum_child = match kind {
+            ExprKind::Number(_) | ExprKind::Identifier(_) => return Some(0),
+            ExprKind::Call { arguments, .. } => {
+                arguments.iter().map(Self::depth).max().unwrap_or(0)
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Group(operand) => operand.depth(),
+            ExprKind::Binary { left, right, .. } => left.depth().max(right.depth()),
+            ExprKind::Block { bindings, result } => bindings
+                .iter()
+                .map(|binding| binding.value.depth())
+                .max()
+                .unwrap_or(0)
+                .max(result.depth()),
+            ExprKind::Feedback { initial, body, .. } => initial.depth().max(body.depth()),
+        };
+
+        maximum_child.checked_add(1)
     }
 }
 

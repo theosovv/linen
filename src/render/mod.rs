@@ -1,6 +1,10 @@
 mod wav;
 
-use std::{error::Error, fmt, io};
+use std::{
+    error::Error,
+    fmt,
+    io::{self, Write},
+};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceSpan,
@@ -20,6 +24,7 @@ pub struct RenderConfig {
     pub block_size: usize,
     pub max_output_seconds: u64,
     pub max_delay_buffer_bytes: usize,
+    pub max_vm_memory_bytes: usize,
 }
 
 impl RenderConfig {
@@ -41,6 +46,7 @@ impl Default for RenderConfig {
             block_size: 128,
             max_output_seconds: 600,
             max_delay_buffer_bytes: 64 * 1024 * 1024,
+            max_vm_memory_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -86,6 +92,7 @@ pub enum RenderError {
     Diagnostic(Diagnostic),
     Io(io::Error),
     VmCreate(VmCreateError),
+    VmMemoryLimit { requested: usize, limit: usize },
     VmRuntime(VmRuntimeError),
     MissingDebugOrigin { instruction: usize },
     InvalidChannelLayout { channels: u16 },
@@ -97,6 +104,10 @@ impl fmt::Display for RenderError {
             Self::Diagnostic(diagnostic) => write!(formatter, "{diagnostic}"),
             Self::Io(error) => write!(formatter, "could not write rendered audio: {error}"),
             Self::VmCreate(error) => write!(formatter, "could not initialize VM: {error}"),
+            Self::VmMemoryLimit { requested, limit } => write!(
+                formatter,
+                "VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            ),
             Self::VmRuntime(error) => error.fmt(formatter),
             Self::MissingDebugOrigin { instruction } => write!(
                 formatter,
@@ -116,7 +127,9 @@ impl Error for RenderError {
             Self::Io(error) => Some(error),
             Self::VmCreate(error) => Some(error),
             Self::VmRuntime(error) => Some(error),
-            Self::MissingDebugOrigin { .. } | Self::InvalidChannelLayout { .. } => None,
+            Self::VmMemoryLimit { .. }
+            | Self::MissingDebugOrigin { .. }
+            | Self::InvalidChannelLayout { .. } => None,
         }
     }
 }
@@ -166,18 +179,25 @@ pub fn render<W: io::Write>(
             sample_rate: program.config.sample_rate,
             block_size: program.config.block_size,
             max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: program.config.max_vm_memory_bytes,
         },
     )
-    .map_err(RenderError::VmCreate)?;
+    .map_err(|error| match error {
+        VmCreateError::VmMemoryLimit { requested, limit } => {
+            RenderError::VmMemoryLimit { requested, limit }
+        }
+        other => RenderError::VmCreate(other),
+    })?;
     let scratch_length = program
         .config
         .block_size
         .checked_mul(channel_count)
         .ok_or(RenderError::VmCreate(VmCreateError::SizeOverflow))?;
     let mut scratch = vec![0.0; scratch_length];
+    let mut writer = io::BufWriter::new(writer);
 
     write_wav_header_with_channels(
-        writer,
+        &mut writer,
         program.config.sample_rate,
         render.render_samples,
         channels,
@@ -219,6 +239,8 @@ pub fn render<W: io::Write>(
 
         sample_index += block_length;
     }
+
+    writer.flush()?;
 
     Ok(RenderReport {
         samples: render.render_samples,

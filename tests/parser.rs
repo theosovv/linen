@@ -367,6 +367,7 @@ fn spec_10_1_expression_depth_has_an_explicit_boundary_and_e1102() {
     let config = ParserConfig {
         max_depth: 2,
         max_nodes: 10_000,
+        max_tokens: 100_000,
     };
     let accepted = "let out = ((1)); render 1s;";
     let rejected = "let out = (((1))); render 1s;";
@@ -391,6 +392,7 @@ fn spec_10_1_ast_node_limit_has_an_explicit_boundary_and_e1103() {
     let accepted = ParserConfig {
         max_depth: 128,
         max_nodes: 3,
+        max_tokens: 100_000,
     };
     let rejected = ParserConfig {
         max_nodes: 2,
@@ -425,6 +427,7 @@ fn spec_6_2_ast_node_limit_uses_the_expression_start_token() {
             ParserConfig {
                 max_depth: 128,
                 max_nodes,
+                max_tokens: 100_000,
             },
         )
         .expect_err("the composite expression should exceed the node limit");
@@ -603,4 +606,46 @@ fn spec_7_6_parser_does_not_panic_on_deterministic_arbitrary_token_streams() {
             assert_eq!(diagnostic.primary().span(), foreign_span);
         }
     }
+}
+
+#[test]
+fn spec_6h_4_parser_passes_token_budget_to_the_lexer() {
+    let source = "let out = 1; render 1s;";
+    let exact = ParserConfig {
+        max_tokens: 9,
+        ..ParserConfig::default()
+    };
+    parse_with_config(source, test_source_id(), exact)
+        .expect("eight syntax tokens plus EOF exactly fit");
+
+    let diagnostic = parse_with_config(
+        source,
+        test_source_id(),
+        ParserConfig {
+            max_tokens: 8,
+            ..exact
+        },
+    )
+    .expect_err("EOF exceeds eight tokens");
+    assert_eq!(diagnostic.code(), ErrorCode::TokenLimit);
+    assert_eq!(
+        diagnostic.primary().span(),
+        SourceSpan::empty(test_source_id(), source.len())
+    );
+    assert_eq!(ParserConfig::default().max_tokens, 100_000);
+
+    let diagnostic = parse_with_config(
+        "",
+        test_source_id(),
+        ParserConfig {
+            max_tokens: 0,
+            ..exact
+        },
+    )
+    .expect_err("zero tokens rejects EOF before structural checks");
+    assert_eq!(diagnostic.code(), ErrorCode::TokenLimit);
+    assert_eq!(
+        diagnostic.primary().span(),
+        SourceSpan::empty(test_source_id(), 0)
+    );
 }

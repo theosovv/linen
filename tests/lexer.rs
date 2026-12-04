@@ -276,3 +276,35 @@ fn spec_7_6_lexer_does_not_panic_on_deterministic_unicode_corpus() {
         );
     }
 }
+
+#[test]
+fn spec_6h_4_token_budget_is_checked_during_lexing_including_eof() {
+    let id = test_source_id();
+    let tokens = linen::syntax::Lexer::new("1", id)
+        .with_max_tokens(2)
+        .tokenize()
+        .expect("number and EOF exactly fit the budget");
+    assert_eq!(tokens.len(), 2);
+
+    let diagnostic = linen::syntax::Lexer::new("1", id)
+        .with_max_tokens(1)
+        .tokenize()
+        .expect_err("EOF is the second token and exceeds the budget");
+    assert_eq!(diagnostic.code(), ErrorCode::TokenLimit);
+    assert_eq!(diagnostic.primary().span(), SourceSpan::empty(id, 1));
+
+    let diagnostic = linen::syntax::Lexer::new("", id)
+        .with_max_tokens(0)
+        .tokenize()
+        .expect_err("a zero budget rejects even EOF");
+    assert_eq!(diagnostic.code(), ErrorCode::TokenLimit);
+    assert_eq!(diagnostic.primary().span(), SourceSpan::empty(id, 0));
+
+    let bomb = "+ ".repeat(5_000);
+    let diagnostic = linen::syntax::Lexer::new(&bomb, id)
+        .with_max_tokens(1_000)
+        .tokenize()
+        .expect_err("the 1001st token is rejected before a full token vector is built");
+    assert_eq!(diagnostic.code(), ErrorCode::TokenLimit);
+    assert_eq!(diagnostic.primary().span(), span_for(id, 2_000, 2_001));
+}

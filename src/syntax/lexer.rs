@@ -6,6 +6,8 @@ use crate::{
 
 use super::Token;
 
+pub(crate) const DEFAULT_MAX_TOKENS: usize = 100_000;
+
 pub fn lex(source: &str, source_id: SourceId) -> Result<Vec<Token>, Diagnostic> {
     Lexer::new(source, source_id).tokenize()
 }
@@ -16,6 +18,7 @@ pub struct Lexer<'source> {
     start: usize,
     offset: usize,
     tokens: Vec<Token>,
+    max_tokens: usize,
 }
 
 impl<'source> Lexer<'source> {
@@ -26,7 +29,13 @@ impl<'source> Lexer<'source> {
             start: 0,
             offset: 0,
             tokens: Vec::new(),
+            max_tokens: DEFAULT_MAX_TOKENS,
         }
+    }
+
+    pub const fn with_max_tokens(mut self, max_tokens: usize) -> Self {
+        self.max_tokens = max_tokens;
+        self
     }
 
     pub fn tokenize(mut self) -> Result<Vec<Token>, Diagnostic> {
@@ -45,15 +54,15 @@ impl<'source> Lexer<'source> {
                 }
                 '+' => {
                     self.advance();
-                    self.add_token(TokenKind::Plus);
+                    self.add_token(TokenKind::Plus)?;
                 }
                 '-' => {
                     self.advance();
-                    self.add_token(TokenKind::Minus);
+                    self.add_token(TokenKind::Minus)?;
                 }
                 '*' => {
                     self.advance();
-                    self.add_token(TokenKind::Star);
+                    self.add_token(TokenKind::Star)?;
                 }
                 '/' => {
                     self.advance();
@@ -63,45 +72,45 @@ impl<'source> Lexer<'source> {
                             self.advance();
                         }
                     } else {
-                        self.add_token(TokenKind::Slash);
+                        self.add_token(TokenKind::Slash)?;
                     }
                 }
                 '(' => {
                     self.advance();
-                    self.add_token(TokenKind::LeftParen);
+                    self.add_token(TokenKind::LeftParen)?;
                 }
                 ')' => {
                     self.advance();
-                    self.add_token(TokenKind::RightParen);
+                    self.add_token(TokenKind::RightParen)?;
                 }
                 '{' => {
                     self.advance();
-                    self.add_token(TokenKind::LeftBrace);
+                    self.add_token(TokenKind::LeftBrace)?;
                 }
                 '}' => {
                     self.advance();
-                    self.add_token(TokenKind::RightBrace);
+                    self.add_token(TokenKind::RightBrace)?;
                 }
                 ',' => {
                     self.advance();
-                    self.add_token(TokenKind::Comma);
+                    self.add_token(TokenKind::Comma)?;
                 }
                 ':' => {
                     self.advance();
-                    self.add_token(TokenKind::Colon);
+                    self.add_token(TokenKind::Colon)?;
                 }
                 '=' => {
                     self.advance();
                     if self.consume_if('>') {
-                        self.add_token(TokenKind::FatArrow);
+                        self.add_token(TokenKind::FatArrow)?;
                     } else {
-                        self.add_token(TokenKind::Equal);
+                        self.add_token(TokenKind::Equal)?;
                     }
                 }
                 '|' => {
                     self.advance();
                     if self.consume_if('>') {
-                        self.add_token(TokenKind::PipeGreater);
+                        self.add_token(TokenKind::PipeGreater)?;
                     } else {
                         return Err(self.error(
                             ErrorCode::UnknownCharacter,
@@ -112,7 +121,7 @@ impl<'source> Lexer<'source> {
                 }
                 ';' => {
                     self.advance();
-                    self.add_token(TokenKind::Semicolon);
+                    self.add_token(TokenKind::Semicolon)?;
                 }
                 _ => {
                     self.advance();
@@ -126,10 +135,8 @@ impl<'source> Lexer<'source> {
             }
         }
 
-        self.tokens.push(Token::new(
-            TokenKind::Eof,
-            SourceSpan::empty(self.source_id, self.offset),
-        ));
+        self.start = self.offset;
+        self.add_token(TokenKind::Eof)?;
 
         Ok(self.tokens)
     }
@@ -139,6 +146,9 @@ impl<'source> Lexer<'source> {
             self.advance();
         }
 
+        let span = SourceSpan::new(self.source_id, self.start, self.offset)
+            .expect("the lexer should produce valid spans");
+        self.ensure_token_budget(span)?;
         let identifier = &self.source[self.start..self.offset];
         let kind = match identifier {
             "let" => TokenKind::Let,
@@ -161,7 +171,7 @@ impl<'source> Lexer<'source> {
             "where" => TokenKind::Where,
             _ => TokenKind::Identifier(identifier.to_string()),
         };
-        self.add_token(kind);
+        self.add_token(kind)?;
 
         Ok(())
     }
@@ -221,7 +231,7 @@ impl<'source> Lexer<'source> {
             Some(unit) => TokenKind::Duration { value, unit },
             None => TokenKind::Number(value),
         };
-        self.add_token(kind);
+        self.add_token(kind)?;
 
         Ok(())
     }
@@ -270,10 +280,29 @@ impl<'source> Lexer<'source> {
         self.source.get(self.offset..)?.chars().next()
     }
 
-    fn add_token(&mut self, kind: TokenKind) {
+    fn add_token(&mut self, kind: TokenKind) -> Result<(), Diagnostic> {
         let span = SourceSpan::new(self.source_id, self.start, self.offset)
             .expect("the lexer should produce valid spans");
+        self.ensure_token_budget(span)?;
         self.tokens.push(Token::new(kind, span));
+        Ok(())
+    }
+
+    fn ensure_token_budget(&self, span: SourceSpan) -> Result<(), Diagnostic> {
+        if self.tokens.len() < self.max_tokens {
+            return Ok(());
+        }
+        Err(Diagnostic::error(
+            ErrorCode::TokenLimit,
+            "too many tokens in source",
+            DiagnosticLabel::new(
+                span,
+                format!(
+                    "this token exceeds the configured maximum of {}",
+                    self.max_tokens
+                ),
+            ),
+        ))
     }
 
     fn error(

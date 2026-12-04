@@ -1,20 +1,57 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    Diagnostic,
+    Diagnostic, DiagnosticLabel, ErrorCode,
     bytecode::{self, BytecodeVerifyError},
     ir::{self, IrVerifyError},
     render::{CompiledProgram, RenderConfig, RenderConfigError},
     sema::{FunctionLimits, SymbolStorage, check_program},
-    source::{SourceId, SourceMap},
+    source::{SourceId, SourceMap, SourceSpan},
     syntax::{ParserConfig, Program, parse_with_config},
     vm::{Vm, VmConfig, VmCreateError},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompileConfig {
+    pub max_source_bytes: usize,
     pub parser: ParserConfig,
     pub functions: FunctionLimits,
+}
+
+impl Default for CompileConfig {
+    fn default() -> Self {
+        Self {
+            max_source_bytes: 16 * 1024 * 1024,
+            parser: ParserConfig::default(),
+            functions: FunctionLimits::default(),
+        }
+    }
+}
+
+fn source_prefix_at_limit(source: &str, limit: usize) -> &str {
+    let mut end = limit.min(source.len());
+    while !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    &source[..end]
+}
+
+fn source_limit_diagnostic(source: &str, source_id: SourceId, limit: usize) -> Option<Diagnostic> {
+    if source.len() <= limit {
+        return None;
+    }
+    let prefix_length = source_prefix_at_limit(source, limit).len();
+    Some(Diagnostic::error(
+        ErrorCode::SourceLimit,
+        format!(
+            "source contains at least {} bytes, exceeding the configured limit of {limit}",
+            limit.saturating_add(1)
+        ),
+        DiagnosticLabel::new(
+            SourceSpan::empty(source_id, prefix_length),
+            "the source byte limit ends here",
+        ),
+    ))
 }
 
 /// Owns the source map used to produce the contained result.
@@ -130,16 +167,21 @@ impl CompileSession {
             .sources
             .get(source)
             .ok_or(SessionError::UnknownSource(source))?;
-        let parsed = parse_with_config(file.text(), source, self.config.parser);
-        let result = parsed.and_then(|program| {
-            check_program(
-                &program,
-                &mut self.symbols,
-                RenderConfig::default().sample_rate,
-                self.config.functions,
-            )?;
-            Ok(program)
-        });
+        let result = if let Some(diagnostic) =
+            source_limit_diagnostic(file.text(), source, self.config.max_source_bytes)
+        {
+            Err(diagnostic)
+        } else {
+            parse_with_config(file.text(), source, self.config.parser).and_then(|program| {
+                check_program(
+                    &program,
+                    &mut self.symbols,
+                    RenderConfig::default().sample_rate,
+                    self.config.functions,
+                )?;
+                Ok(program)
+            })
+        };
         Ok(result)
     }
 
@@ -155,37 +197,42 @@ impl CompileSession {
             .sources
             .get(source)
             .ok_or(SessionError::UnknownSource(source))?;
-        let parsed = parse_with_config(file.text(), source, self.config.parser);
-        let result = parsed
-            .map_err(CompileError::Diagnostic)
-            .and_then(|program| {
-                let typed = check_program(
-                    &program,
-                    &mut self.symbols,
-                    render_config.sample_rate,
-                    self.config.functions,
-                )?;
-                let output_origin = typed
-                    .bindings()
-                    .into_iter()
-                    .find(|binding| binding.id == typed.output)
-                    .expect("typed output must refer to a binding")
-                    .value
-                    .span;
-                let graph = ir::lower(&typed, render_config.sample_rate);
-                ir::verify(&graph, &self.sources)?;
-                ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
-                let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
-                bytecode::verify(&bytecode)?;
-                bytecode::verify_origins(&bytecode, &self.sources)?;
+        let result = if let Some(diagnostic) =
+            source_limit_diagnostic(file.text(), source, self.config.max_source_bytes)
+        {
+            Err(CompileError::Diagnostic(diagnostic))
+        } else {
+            parse_with_config(file.text(), source, self.config.parser)
+                .map_err(CompileError::Diagnostic)
+                .and_then(|program| {
+                    let typed = check_program(
+                        &program,
+                        &mut self.symbols,
+                        render_config.sample_rate,
+                        self.config.functions,
+                    )?;
+                    let output_origin = typed
+                        .bindings()
+                        .into_iter()
+                        .find(|binding| binding.id == typed.output)
+                        .expect("typed output must refer to a binding")
+                        .value
+                        .span;
+                    let graph = ir::lower(&typed, render_config.sample_rate);
+                    ir::verify(&graph, &self.sources)?;
+                    ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
+                    let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
+                    bytecode::verify(&bytecode)?;
+                    bytecode::verify_origins(&bytecode, &self.sources)?;
 
-                Ok(CompiledProgram {
-                    typed,
-                    ir: graph,
-                    bytecode,
-                    config: render_config,
+                    Ok(CompiledProgram {
+                        typed,
+                        ir: graph,
+                        bytecode,
+                        config: render_config,
+                    })
                 })
-            });
+        };
         Ok(result)
     }
 }
@@ -215,10 +262,23 @@ pub fn check(source: &str) -> CheckOutcome {
 
 pub fn check_with_config(logical_name: &str, source: &str, config: CompileConfig) -> CheckOutcome {
     let mut session = CompileSession::new(config);
-    let source = session.sources_mut().add_source(logical_name, source);
-    let result = session
-        .check(source)
-        .expect("a freshly added source must belong to its session");
+    let stored_source = if source.len() > config.max_source_bytes {
+        source_prefix_at_limit(source, config.max_source_bytes)
+    } else {
+        source
+    };
+    let source_id = session
+        .sources_mut()
+        .add_source(logical_name, stored_source);
+    let result = if let Some(diagnostic) =
+        source_limit_diagnostic(source, source_id, config.max_source_bytes)
+    {
+        Err(diagnostic)
+    } else {
+        session
+            .check(source_id)
+            .expect("a freshly added source must belong to its session")
+    };
 
     CheckOutcome {
         sources: session.sources,
@@ -241,10 +301,23 @@ pub fn compile_with_config(
 ) -> Result<CompileOutcome, RenderConfigError> {
     render_config.validate()?;
     let mut session = CompileSession::new(config);
-    let source = session.sources_mut().add_source(logical_name, source);
-    let result = session
-        .compile(source, render_config)
-        .expect("a freshly added source must belong to its session");
+    let stored_source = if source.len() > config.max_source_bytes {
+        source_prefix_at_limit(source, config.max_source_bytes)
+    } else {
+        source
+    };
+    let source_id = session
+        .sources_mut()
+        .add_source(logical_name, stored_source);
+    let result = if let Some(diagnostic) =
+        source_limit_diagnostic(source, source_id, config.max_source_bytes)
+    {
+        Err(CompileError::Diagnostic(diagnostic))
+    } else {
+        session
+            .compile(source_id, render_config)
+            .expect("a freshly added source must belong to its session")
+    };
 
     Ok(CompileOutcome {
         sources: session.sources,
@@ -260,6 +333,7 @@ pub fn create_vm(program: &CompiledProgram) -> Result<Vm<'_>, VmCreateError> {
             sample_rate: program.config.sample_rate,
             block_size: program.config.block_size,
             max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: program.config.max_vm_memory_bytes,
         },
     )
 }

@@ -549,3 +549,96 @@ fn spec_6_3_stage6_runtime_error_preserves_previous_output() {
     assert_eq!(fs::read(&wav_path).unwrap(), b"original");
     assert_no_temporary_files(&source);
 }
+
+#[test]
+fn spec_6h_4_cli_rejects_source_above_the_byte_limit_with_e1002() {
+    let limit = 16 * 1024 * 1024;
+    let mut source = String::with_capacity(limit + 1);
+    source.push_str("//");
+    source.push_str(&"a".repeat(limit - 1));
+    let input = TempSource::new("source-limit", &source);
+
+    let output = run(&["check", input.path().to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    let error = stderr(&output);
+    assert!(error.starts_with("error[E1002]:"), "stderr: {error}");
+    assert!(error.contains("source-limit.ln"), "stderr: {error}");
+    assert!(error.contains(&(limit + 1).to_string()), "stderr: {error}");
+    assert!(error.contains(&limit.to_string()), "stderr: {error}");
+    assert!(!error.contains("stack overflow"), "stderr: {error}");
+}
+
+#[test]
+fn spec_6h_4_oversized_source_preserves_utf8_error_priority_at_the_boundary() {
+    let limit = 16 * 1024 * 1024;
+    let mut invalid_within_limit = vec![b'a'; limit + 1];
+    invalid_within_limit[0] = 0xff;
+    let mut invalid_beyond_limit = vec![b'a'; limit + 1];
+    invalid_beyond_limit[limit] = 0xff;
+    let mut valid_codepoint_across_limit = vec![b'a'; limit + 1];
+    valid_codepoint_across_limit[limit - 1] = 0xc3;
+    valid_codepoint_across_limit[limit] = 0xa9;
+
+    for (name, bytes, expected_code) in [
+        ("invalid-within-limit", invalid_within_limit, "E5000"),
+        ("invalid-beyond-limit", invalid_beyond_limit, "E1002"),
+        (
+            "codepoint-across-limit",
+            valid_codepoint_across_limit,
+            "E1002",
+        ),
+    ] {
+        let input = TempSource::new(name, "placeholder");
+        fs::write(input.path(), bytes).expect("the UTF-8 boundary vector should be written");
+        let output = run(&["check", input.path().to_str().unwrap()]);
+
+        assert_eq!(output.status.code(), Some(2), "{name}");
+        assert!(stdout(&output).is_empty(), "{name}");
+        let error = stderr(&output);
+        let prefix = format!("error[{expected_code}]:");
+        assert!(error.starts_with(&prefix), "{name}: stderr: {error}");
+    }
+}
+
+#[test]
+fn spec_6h_4_vm_memory_limit_is_e4005_exit_2_without_publishing_output() {
+    let input = TempSource::new("vm-memory-limit", "let out = 0; render 1ms;");
+    let output_path = input.directory.join("limited.wav");
+    let output = run(&[
+        "run",
+        input.path().to_str().unwrap(),
+        "--output",
+        output_path.to_str().unwrap(),
+        "--block-size",
+        "20000000",
+    ]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).starts_with("error[E4005]:"));
+    assert!(stderr(&output).contains("exceeding the configured limit 67108864"));
+    assert!(!output_path.exists());
+    let temporary_files = fs::read_dir(&input.directory).unwrap().count();
+    assert_eq!(temporary_files, 1, "only the input source remains");
+}
+
+#[test]
+fn spec_6h_4_vm_size_overflow_is_e4002_exit_2_without_publishing_output() {
+    let input = TempSource::new("vm-size-overflow", "let out = 0; render 1ms;");
+    let block_size = usize::MAX.to_string();
+    let (output, output_path) = run_output(
+        &input,
+        "overflow.wav",
+        &["--block-size", block_size.as_str()],
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    let error = stderr(&output);
+    assert!(error.starts_with("error[E4002]:"), "stderr: {error}");
+    assert!(error.contains("overflow"), "stderr: {error}");
+    assert!(!error.contains("internal error"), "stderr: {error}");
+    assert!(!output_path.exists());
+    assert_no_temporary_files(&input);
+}

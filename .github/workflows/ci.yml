@@ -33,6 +33,12 @@ jobs:
       - name: Run tests
         run: cargo test --all-targets --locked
 
+      - name: Run allocation tests serially
+        run: cargo test --test allocations --locked -- --test-threads=1
+
+      - name: Run release tests
+        run: cargo test --all-targets --locked --release
+
       - name: Run doctests
         run: cargo test --doc --locked
 

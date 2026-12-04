@@ -512,6 +512,8 @@ fn spec_5_8_facade_creates_vm_with_the_compiled_render_configuration() {
         "let out = sine(480); render 1ms;",
         RenderConfig {
             block_size: 3,
+            max_delay_buffer_bytes: 1_024,
+            max_vm_memory_bytes: 4_096,
             ..RenderConfig::default()
         },
     )
@@ -521,6 +523,8 @@ fn spec_5_8_facade_creates_vm_with_the_compiled_render_configuration() {
     let mut vm = create_vm(&program).expect("the facade should create a VM");
     assert_eq!(vm.config().sample_rate, 48_000);
     assert_eq!(vm.config().block_size, 3);
+    assert_eq!(vm.config().max_delay_buffer_bytes, 1_024);
+    assert_eq!(vm.config().max_vm_memory_bytes, 4_096);
 
     let mut output = [0.0; 3];
     vm.render_into(&mut output).expect("facade VM renders");
@@ -555,4 +559,125 @@ fn spec_10_1_vm_rejects_buffer_size_overflow_before_allocation() {
             .expect_err("declared runtime sizes must be rejected before allocation");
         assert_eq!(error, VmCreateError::SizeOverflow);
     }
+}
+
+#[test]
+fn spec_6h_4_vm_working_memory_budget_has_zero_exact_and_over_boundaries() {
+    let program = constant_program(1.0);
+    let requested = size_of::<f64>()
+        + 2 * size_of::<Vec<f32>>()
+        + 2 * VmConfig::default().block_size * size_of::<f32>();
+    assert_eq!(requested, 1_080);
+    assert_eq!(VmConfig::default().max_vm_memory_bytes, 64 * 1024 * 1024);
+    assert_eq!(
+        RenderConfig::default().max_vm_memory_bytes,
+        64 * 1024 * 1024
+    );
+
+    Vm::new(
+        &program,
+        VmConfig {
+            max_vm_memory_bytes: requested,
+            ..VmConfig::default()
+        },
+    )
+    .expect("an exact non-delay memory fit is accepted");
+
+    for limit in [0, requested - 1] {
+        let error = Vm::new(
+            &program,
+            VmConfig {
+                max_vm_memory_bytes: limit,
+                ..VmConfig::default()
+            },
+        )
+        .expect_err("a budget below the required bytes is rejected before allocation");
+        assert_eq!(error, VmCreateError::VmMemoryLimit { requested, limit });
+    }
+}
+
+#[test]
+fn spec_6h_5_runtime_error_poisons_vm_until_reset_restores_initial_state() {
+    let program = compile(
+        "let out = sine(0) / (sine(480) + 1); render 2ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("the deterministic runtime-error program compiles");
+    let mut vm = create_vm(&program).expect("the VM fits the default budget");
+
+    let error = vm
+        .render_into(&mut [0.0; 96])
+        .expect_err("0 / 0 first occurs at frame 75");
+    assert_eq!(error, VmRuntimeError::NonFiniteOutput { sample_index: 75 });
+    assert_eq!(vm.sample_index(), 0);
+
+    assert_eq!(vm.render_into(&mut []), Err(VmRuntimeError::Poisoned));
+    assert_eq!(vm.render_into(&mut [0.0; 1]), Err(VmRuntimeError::Poisoned));
+    assert_eq!(vm.sample_index(), 0);
+
+    vm.reset();
+    assert_eq!(vm.sample_index(), 0);
+    let mut prefix = [f32::NAN; 64];
+    vm.render_into(&mut prefix)
+        .expect("reset restores a valid initial-state prefix");
+    assert!(prefix.iter().all(|sample| *sample == 0.0));
+    assert_eq!(vm.sample_index(), 64);
+
+    let error = vm
+        .render_into(&mut [0.0; 16])
+        .expect_err("the same initial-state sequence fails again at frame 75");
+    assert_eq!(error, VmRuntimeError::NonFiniteOutput { sample_index: 75 });
+    assert_eq!(vm.sample_index(), 64);
+    assert_eq!(vm.render_into(&mut []), Err(VmRuntimeError::Poisoned));
+
+    vm.reset();
+    let mut repeated = [f32::NAN; 64];
+    vm.render_into(&mut repeated)
+        .expect("a second reset repeats the same prefix");
+    assert_eq!(repeated, prefix);
+}
+
+#[test]
+fn spec_6h_5_pre_dispatch_validation_does_not_poison_vm() {
+    let program = sine_program(480.0, false);
+    let mut vm = Vm::new(
+        &program,
+        VmConfig {
+            block_size: 2,
+            ..VmConfig::default()
+        },
+    )
+    .unwrap();
+
+    assert!(matches!(
+        vm.render_into(&mut [0.0; 3]),
+        Err(VmRuntimeError::BlockTooLarge { .. })
+    ));
+    assert_eq!(vm.render_into(&mut []), Ok(()));
+    let mut output = [0.0; 2];
+    vm.render_into(&mut output)
+        .expect("pre-dispatch validation leaves the VM usable");
+    assert_close(output[0], 0.0, 0);
+    assert_close(output[1], independent_sine(480.0, 1), 1);
+}
+
+#[test]
+fn spec_6h_4_vm_rejects_total_working_memory_addition_overflow() {
+    let mut program = constant_program(1.0);
+    program.scalar_register_count = isize::MAX as usize / size_of::<f64>();
+    program.audio_register_count = isize::MAX as usize / size_of::<Vec<f32>>();
+    program.state_count = 0;
+
+    let error = Vm::new(
+        &program,
+        VmConfig {
+            block_size: 1,
+            max_vm_memory_bytes: usize::MAX,
+            ..VmConfig::default()
+        },
+    )
+    .expect_err("individually valid sizes overflow the aggregate checked addition");
+    assert_eq!(error, VmCreateError::SizeOverflow);
 }

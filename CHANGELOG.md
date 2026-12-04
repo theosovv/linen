@@ -6,6 +6,10 @@
 
 ### Added
 
+- Production-реализация 6H по ADR 0021: structural height для binary/pipeline с `E1102`, source/token/non-delay VM budgets с `E1002`/`E1104`/`E4005`, poisoned-until-reset VM, thread-isolated allocation controls, buffered PCM16 с explicit flush и release checks в CI. Debug и release проходят по 316 integration + 5 allocation tests (321 total), allocation modes — 35/35 запусков. WAV hash сохранён; фактические before/after и VM-only measurements записаны в stage report.
+
+- Спецификация 0.10.0 и ADR 0021 для 6H: фактическая structural depth с `E1102`, source/token/non-delay VM budgets с `E1002`/`E1104`/`E4005`, poisoned VM/reset, thread-isolated allocation harness и buffered PCM16/flush contracts. На момент этой записи production-приёмка 6H ещё не заявлена; фактические результаты фиксируются отдельно.
+
 - Production-реализация этапа 6: `one_pole_lowpass`, RBJ `biquad_lowpass`, static-seconds `delay` с checked total memory budget и `feedback` со встроенной односемпловой задержкой работают через source → Typed AST → IR → bytecode → VM → WAV. Все девять заглушек удалены. Финальный aggregate — 297 integration + 3 allocation tests, 300 passed, 0 failed, 0 ignored; общий набор и реальные CLI check/run/WAV/atomic/repeated-process сценарии проходят. Этап 6 завершён 2026-12-04.
 
 - Подготовительный test-facing каркас этапа 6: descriptors, AST/Typed AST/IR/bytecode/VM/DSP representations, delay config/budget plumbing, feedback read/write, independent filters/delay/feedback reference и fixed-seed generators. Добавлены 30 integration tests, один allocation test и шесть fixtures. Оставлены ровно девять документированные заглушки. Aggregate — 284 integration + 3 allocation tests: 265 integration + 2 allocation passed, 20 ожидаемых failed только на заглушках, 0 ignored. Все 254 прежних integration + 2 allocation tests проходят. Это не production-завершение этапа 6.
@@ -59,6 +63,8 @@
 
 ### Fixed
 
+- Release verification 6H выявила потерю pointer identity у `BUILTINS`, объявленных `const` и материализованных в разных release paths. Таблица стала immutable `static`; исходный pointer-identity assertion не ослаблен и проходит в debug/release.
+
 - Этап 6 после review: checked `f32` conversion для `feedback` initial выполняется до проверки тела для literal, computed/local и function-produced values; parameter-dependent values сохраняют per-call primary/call spans. Structural bytecode verifier дополнительно отклоняет per-delay и суммарное `frames × 4` overflow через `DelayBufferSizeOverflow`. Добавлены regression fixture и ручные corruption vectors.
 
 - Этап 5 после review: IR lowering и verifier используют согласованную оценку compile-time Float seed, поэтому `noise(-0)`, арифметические и per-call computed seeds больше не приводят к внутренней `InvalidNoiseSeed`. Добавлен regression fixture и посемпловая сверка с reference.
@@ -90,6 +96,8 @@
 
 ### Completed
 
+- Этап 6H завершён 2026-12-04 по спецификации 0.10.0 и ADR 0021. Все 6H.1–6H.5 реализованы; debug/release suites, 35 allocation repetitions, CLI atomic/repeated-process, docs/rustdoc и WAV compatibility проверены. BUF-001 и VM-only benchmarks выполнены на задокументированном окружении. 7A не включён. Windows/macOS CI и полноценный fuzzing остаются отдельными SHOULD-задачами и не заявляются выполненными.
+
 - Этап 6 завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017: one-pole/RBJ lowpass, static delay с total memory budget и feedback реализованы; все девять заглушек удалены, review-дефекты diagnostic order и delay-size overflow исправлены. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI/WAV/atomic/determinism сценарии проходят.
 
 - Этап 5 завершён 2026-11-22 по спецификации 0.6.0: naive oscillators, `gain`/`mix`, `Stereo`/`pan`, interleaved VM/WAV и deterministic noise реализованы; review-дефекты computed seeds и register aliasing исправлены. Все 239 integration tests, allocation harness, общий набор и реальные CLI/atomic/determinism сценарии проходят. Anti-aliasing не входит в этот этап.
@@ -102,6 +110,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.10.0 сознательно ограничивает expressions structural height 128 уровнями с `E1102`, включая ранее неучтённые left-deep binary/pipeline chains. После runtime dispatch error нестабильный VM API требует `reset()` перед retry. Programs внутри лимита, WAV bytes, diagnostics, frame indices, CLI flags и fresh-VM rendering сохраняются; новых зависимостей нет.
 
 - Спецификация 0.8.0 добавляет сознательный contract break для пользовательских function declarations `one_pole_lowpass`, `biquad_lowpass` и `delay`: они отклоняются `E2000` как builtin replacements и требуют переименования. Одноимённые value bindings остаются допустимыми. Ранее reserved `feedback` получает grammar; прежние samples, WAV, CLI, block partitions и diagnostic codes/spans не меняются. `E4001` расширяется только на новые защищённые transitions.
 

@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.9.0
+- Версия спецификации: 0.10.0
 - Дата: 2026-12-04
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0. Production path `source → Typed AST → IR → bytecode → block VM → WAV` поддерживает функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этапы 6H и 7A–9C специфицированы, но не реализованы
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0. Production path `source → Typed AST → IR → bytecode → block VM → WAV` поддерживает функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этапы 7A–9C специфицированы, но не реализованы
 
 ## 0. Как читать документ
 
@@ -1348,8 +1348,8 @@ Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 
 Правила VM:
 
-- `VmConfig` содержит validated `sample_rate`, `block_size` и `max_delay_buffer_bytes`; block size является maximum frames и включает обязательные размеры `1`, `3`, `64`, `128`, `256`; нулевой delay budget разрешён;
-- audio register содержит буфер максимальной frame length, выбранной при создании VM; все buffers/registers/state выделяются при создании, arithmetic overflow, Vec capacity limits и total delay budget проверяются до verifier metadata и runtime allocations;
+- `VmConfig` содержит validated `sample_rate`, `block_size`, `max_delay_buffer_bytes` и `max_vm_memory_bytes`; block size является maximum frames и включает обязательные размеры `1`, `3`, `64`, `128`, `256`; нулевой delay budget разрешён;
+- audio register содержит буфер максимальной frame length, выбранной при создании VM; все buffers/registers/state выделяются при создании, arithmetic overflow, Vec capacity limits, общий non-delay VM budget по §10.1 и total delay budget проверяются до verifier metadata и runtime allocations;
 - `render_into(&mut [f32])` принимает mono samples либо interleaved stereo по ADR 0014. Пустой блок — no-op; odd stereo slice и превышение `block_size × channels` — typed error до dispatch;
 - для каждого frame instructions исполняются в Vec order, затем VM переходит к следующему frame. Scalar instructions повторяются на каждом frame без отдельной оптимизации. Это сохраняет fail-fast порядок reference и делает первый runtime diagnostic независимым от block partition;
 - состояние узла индексируется отдельным `StateId`, а не `NodeId` или номером инструкции; feedback read/write намеренно разделяют один проверенный ID;
@@ -1358,8 +1358,9 @@ Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 - filters, delay и feedback write проверяют вход/параметры/новое состояние по §4.8.5–§4.8.6. Нечисловое значение возвращает structured VM error с instruction/state/absolute frame index; state, delay buffer и cursor не меняются на ошибочном frame;
 - финальная output instruction возвращает structured `NonFiniteOutput` с absolute frame index до перехода к следующему frame. Stereo проверяет left, затем right. Все bindings текущего frame уже вычислены, поэтому прежний приоритет parameter errors над output error сохраняется;
 - VM отслеживает absolute zero-based frame index между variable-size calls. После успешного dispatch dedicated channels копируются в caller slice с interleaving;
-- `reset()` сбрасывает registers при необходимости, возвращает всё node/random/filter/feedback state в начальное состояние, зануляет delay buffers/cursors без allocations и сбрасывает absolute frame index;
-- steady-state `render_into` не выделяет память и не обращается к файловой системе, stdout, environment, сети и системным часам;
+- после ошибки во время dispatch VM poisoned; любой retry, включая empty block, возвращает `VmRuntimeError::Poisoned` до `reset()` и не выполняет dispatch; pre-dispatch block validation ошибки poison не устанавливают;
+- `reset()` очищает poison, сбрасывает registers при необходимости, возвращает всё node/random/filter/feedback state в начальное состояние, зануляет delay buffers/cursors без allocations и сбрасывает absolute frame index;
+- steady-state `render_into`, включая poison response, не выделяет память и не обращается к файловой системе, stdout, environment, сети и системным часам;
 - VM не использует размер текущего блока для изменения алгоритма, кроме выбора эквивалентного vectorized/scalar пути в будущем;
 - VM core не импортирует CLI, `render` и не знает о WAV, VST, display, GPIO или конкретном windowing toolkit;
 - любая неподдерживаемая или повреждённая инструкция — ошибка verifier/runtime, не молчаливый fallback.
@@ -1386,7 +1387,7 @@ render(program, config, Write)
 - source-level outcome владеет `SourceMap` вместе с `Result`, чтобы returned AST/diagnostic не оставались без источника. Compile outcome также сохраняет `SymbolStorage` для returned resolved IDs. Session-based caller удерживает сам session и передаёт только её IDs. Result из outcome разрешается через карту того же outcome или её идентичную копию;
 - compile outcome различает source `Diagnostic` и structured internal IR/bytecode verifier errors. Первые сохраняют source exit `1`; вторые являются compiler bugs и дают CLI exit `3`, не подменяются пользовательской diagnostic или panic. Точные Rust-сигнатуры нестабильны;
 - `SourceId` является map-local индексом. Независимые `SourceMap` могут выдавать равные ID, поэтому передача ID в другую session/outcome находится вне контракта API. Lookup, session и renderer проверяют наличие индекса, а не происхождение ID. Unknown `SourceId` означает отсутствующий в данной карте индекс и возвращает typed session/render error, а не diagnostic с неразрешимым span; foreign same-index ID не обязан обнаруживаться;
-- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит parser limits и начиная с этапа 4 `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
+- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens) и `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
 - `compile` получает явный `RenderConfig` для sample-rate-dependent проверок и сохраняет его в compiled program. Source-free `RenderConfigError` отличается от source `Diagnostic`; protective max-seconds применяется только перед render;
 - parser и последующие стадии получают уже загруженный текст/`SourceId` и не открывают файлы;
 - diagnostics не выводятся в stdout из глубины компилятора;
@@ -1695,10 +1696,12 @@ sample_index: optional zero-based u64 для runtime diagnostics
 |---|---|
 | `E1000` | Неизвестный символ |
 | `E1001` | Некорректный числовой литерал или duration |
+| `E1002` | Превышен `max_source_bytes` |
 | `E1100` | Неожиданный token |
 | `E1101` | Отсутствует обязательный `;` |
 | `E1102` | Превышен лимит вложенности выражения |
 | `E1103` | Превышен лимит числа AST-узлов |
+| `E1104` | Превышен `max_tokens` во время lexing |
 | `E2000` | Повторная привязка имени |
 | `E2001` | Неизвестное имя |
 | `E2002` | Отсутствует `out` |
@@ -1718,6 +1721,7 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E4002` | Переполнение длительности, sample/frame count или RIFF/PCM sizes |
 | `E4003` | Превышен protective `max_output_seconds` |
 | `E4004` | Превышен protective `max_delay_buffer_bytes` |
+| `E4005` | Превышен `max_vm_memory_bytes` для non-delay VM working memory |
 | `E5000` | Файловая ошибка |
 
 После появления кода его смысл нельзя незаметно переиспользовать для другой ошибки. Точный текст можно улучшать, но snapshot обновляется осознанно и отдельным изменением.
@@ -1726,8 +1730,11 @@ Lexer и parser этапов 1 и 1A завершаются на первой о
 
 - `E1100` — неожиданный token, включая token с `SourceId`, отличным от ожидаемого в source-aware arbitrary token stream; на EOF — пустой span в конце соответствующего исходника;
 - `E1101` — пустой span в начале token, на месте которого ожидался `;`, либо в EOF;
-- `E1102` — открывающий token, который требует превысить лимит вложенности;
+- `E1002` — source byte limit: в library API outcome сохраняет только prefix до последней UTF-8 boundary `<= max_source_bytes`, а primary — пустой span на конце этого prefix; на CLI host boundary возвращается source-free `E1002` с logical file name, фактическим лимитом и обнаруженным минимумом `max_source_bytes + 1`, поскольку полный source намеренно не читается и не добавляется в `SourceMap`;
+- `E1102` — открывающий token nested expression либо binary/pipeline operator, который требует превысить лимит структурной глубины;
 - `E1103` — token, с которого начинается AST-узел сверх лимита;
+- `E1104` — первый token, включая EOF, который превышает lexing-time token budget; primary — полный span этого token;
+- `E4005` — source-free ошибка превышения общего non-delay VM working-memory budget с requested/limit byte counts; renderer и CLI не относят её к internal compiler invariant;
 - отсутствующий `render` — `E2004` с пустым EOF span; неверно расположенный `render` — `E2004` с primary span его keyword; объявление, которое следует за ранним `render`, указывается как secondary;
 - отсутствующий `out` — `E2002` с primary span keyword финального `render`;
 - повторный `out` — `E2003` с primary span второго идентификатора `out` и secondary span первого.
@@ -1750,7 +1757,7 @@ Primary `SourceSpan` семантических diagnostics детерминир
 - `E2103`, `E4002`, `E4003` для render — duration literal без optional minus; delay seconds использует собственное expression правило выше;
 - `E4001` при нечисловом output channel — value expression `out`; при нечисловой frequency — expression соответствующего аргумента любого oscillator; при нечисловой pan position — position expression; на filter/delay transition — полный builtin call; при feedback write — итоговое body expression. Runtime origin добавляет secondary full call spans в порядке inner-to-outer. Все случаи содержат фактический zero-based `sample_index`, который начиная с этапа 5 означает frame index. Stereo output проверяется left перед right.
 
-`E4003` проверяется после успешной компиляции и до записи WAV header. `E4004` проверяется при compile/run до VM delay allocation и, как protective limit, не применяется `check`. `E4000` и файловая `E5000` являются source-free host/configuration errors; для них не создаётся фиктивный span. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
+`E4003` проверяется после успешной компиляции и до записи WAV header. `E4004` проверяется при compile/run до VM delay allocation и, как protective limit, не применяется `check`. Общий VM budget `E4005` проверяется до VM allocations и также не применяется `check`; это source-free render/configuration error с requested/limit и CLI exit `2`. `E4000`, файловая `E5000` и host-boundary `E1002` являются source-free host/configuration errors; для них не создаётся фиктивный span. Library over-limit `E1002` использует отдельное UTF-8-safe правило выше. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
 
 ### 6.3. WAV
 
@@ -2633,7 +2640,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 
 ### Этап 6H — Reliability и release foundations
 
-**Статус:** специфицирован, не реализован. Это следующий обязательный corrective stage после этапа 6 и перед 7A. Он не переписывает историческую приёмку этапа 6 и не добавляет языковые возможности этапов 7–9.
+**Статус:** завершён по спецификации 0.10.0. Это corrective stage после этапа 6 и перед 7A. Он не переписывает историческую приёмку этапа 6 и не добавляет языковые возможности этапов 7–9. Фактическая приёмка и измерения находятся в stage document.
 
 **Цель:** устранить подтверждённые аудитом reliability/performance пробелы baseline до добавления modules, ADT, events и probes.
 
@@ -2644,8 +2651,8 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 Требуется:
 
 - валидный source не должен вызывать process abort независимо от формы binary/pipeline chain;
-- structural depth либо ограничивается source diagnostic, либо обрабатывается плоскими/итеративными представлениями;
-- решение охватывает sema, lowering/evaluation и recursive drop, а не только parser;
+- structural depth ограничивается source `E1102` по фактической высоте AST, включая binary/desugared pipeline; точная метрика и compatibility break зафиксированы в §10.1 и ADR 0021;
+- ограничение checked AST/Typed AST охватывает sema, lowering/evaluation и recursive drop, а не только parser;
 - regression запускается в subprocess в debug и release;
 - простое увеличение stack size не считается исправлением.
 
@@ -2655,8 +2662,8 @@ Process-wide allocation suite нестабилен между повторным
 
 Требуется:
 
-- изолировать measured region/process/thread корректно;
-- отделить harness allocations от VM call;
+- изолировать measured region/process/thread корректно: общий lock для всех counter-based тестов и thread-local guard исключают allocations параллельного test harness;
+- отделить harness allocations от VM call и сохранять fixture/operation/before/after/delta при failure;
 - добавить warmup всего необходимого test path;
 - при failure сохранять полезную диагностику источника allocation;
 - подтвердить повторяемость default, serial и isolated runs;
@@ -2669,9 +2676,9 @@ Renderer вызывает `write_all` для каждого двухбайтов
 
 Требуется:
 
-- buffering на library renderer boundary, а не только в CLI;
+- `io::BufWriter` на library renderer boundary, а не только в CLI; buffer не растёт от длительности WAV;
 - сохранить точные bytes, frame indices, quantization и nonfinite diagnostics;
-- явно обработать flush и I/O errors;
+- явно вызвать `flush` после успешного render и вернуть его ошибку как `RenderError::Io`; failing render сохраняет первый diagnostic без преждевременного explicit flush;
 - сохранить atomic publish;
 - приложить before/after benchmark на одном окружении;
 - сравнить output WAV по bytes/hash для совместимого deterministic case.
@@ -2691,12 +2698,14 @@ Renderer вызывает `write_all` для каждого двухбайтов
 
 #### 6H.5. VM post-error contract
 
-Выбрать и зафиксировать одну модель:
+Для 0.1 выбрана модель poisoned VM по ADR 0021:
 
-- **предпочтительно для 0.1:** после runtime error VM poisoned и требует `reset()` перед дальнейшим render;
-- либо transactional block state/rollback при отдельном обосновании и реализации.
+- любая ошибка после начала dispatch отравляет VM; повторный `render_into`, включая empty block, до `reset()` возвращает `VmRuntimeError::Poisoned` без allocations;
+- ошибки block size/interleaved layout/index arithmetic, обнаруженные до dispatch, не отравляют VM;
+- `reset()` очищает poison и восстанавливает registers, node state и absolute sample index;
+- caller output failed block не копируется, sample index не продвигается, transactional rollback не заявляется.
 
-Недопустимо оставлять неявное состояние, при котором `sample_index` не продвинулся, а internal oscillator/filter/delay/feedback state уже частично изменился.
+Недопустимо оставлять неявное состояние, при котором `sample_index` не продвинулся, а internal oscillator/filter/delay/feedback state уже частично изменился и доступен для retry.
 
 #### 6H.6. Verification infrastructure
 
@@ -2726,7 +2735,7 @@ Renderer вызывает `write_all` для каждого двухбайтов
 
 ### Этап 7A — Minimal modules
 
-**Статус:** цель 0.1, не реализован.
+**Статус:** следующий production-этап; цель 0.1, не реализован.
 
 Реализовать семантику §5.16: multi-file source set, один entry module, explicit imports/exports/namespaces/aliases, deterministic loading, cross-file diagnostics и aggregate budgets. Source-provider boundary не выполняет скрытый filesystem I/O; stdlib использует тот же resolver.
 
@@ -2976,20 +2985,23 @@ Post-0.1 gates:
 
 ## 10. Производительность и ресурсные бюджеты
 
-Все числовые результаты в README должны быть реально измерены. Ниже — действующие contracts, цели и способ измерения, а не заранее обещанные достижения. Аудит после этапа 6 подтвердил, что текущие parser depth/node limits не закрывают left-deep structural recursion, process-wide allocation harness нестабилен, PCM16 writer не буферизован, а общий audio register budget и VM post-error contract требуют 6H. До завершения 6H эти пробелы MUST быть видны в current-state документации.
+Все числовые результаты в README должны быть реально измерены. Ниже — действующие contracts, цели и способ измерения, а не заранее обещанные достижения. Аудит после этапа 6 выявил незакрытую left-deep structural recursion, нестабильный process-wide allocation harness, небуферизованный PCM16 writer, отсутствие общего audio register budget и неявный VM post-error contract. В 6H эти пробелы закрыты по ADR 0021; фактические проверки и ограничения записаны в current-state документации.
 
 ### 10.1. Обязательные бюджеты
 
 - VM steady-state: **0 heap allocations** на `render_into` после инициализации.
 - Рендер: память не растёт линейно от длительности WAV; используется потоковая запись.
 - Audio state: память ограничена графом, размером delay buffers и числом voices.
-- Parser: текущий `ParserConfig` ограничивает метрику глубины выражения (`max_depth = 128`) и число AST-узлов (`max_nodes = 10_000`). Верхнеуровневое выражение имеет глубину `0`; вложенные скобки, operand унарного оператора и аргументы вызова увеличивают её на `1`, а функции разбора приоритетов сами по себе глубину не увеличивают. Лимит `N` допускает `N` уровней, следующий даёт `E1102`. Left-deep binary/pipeline chains этой метрикой не ограничиваются; structural stack safety parser/sema/lowering/drop обязателен для 6H.1 и не считается уже решённым.
+- Parser: `ParserConfig` ограничивает фактическую structural height выражения (`max_depth = 128`), число AST-узлов (`max_nodes = 10_000`) и tokens во время lexing (`max_tokens = 100_000`, включая EOF). Leaf имеет height `0`; unary/group/block/feedback/call добавляют один уровень к максимальному child height, binary — к `max(left, right)`, а desugared pipeline учитывается как получившийся call. Лимит `N` допускает height `0..=N`; следующий уровень даёт `E1102` с primary на opening/minus token по прежним nested rules либо на binary/pipeline operator, создавшем превышение. AST хранит checked height, поэтому left/right-deep chains не вычисляют её рекурсивно, а sema/lowering/evaluation/drop получают ограниченное дерево. Подробности — ADR 0021.
 - Подсчёт AST-узлов включает каждую `let`/`render`/function declaration и каждый `Expr`, включая группирующие скобки и blocks; корневой `Program`, identifiers, parameters, аннотации типов и payload длительности отдельными узлами не считаются. Лимит `N` допускает `N` таких узлов, следующий даёт `E1103`.
 - Function expansion: `CompileConfig.functions` содержит `FunctionLimits { max_call_depth = 128, max_expanded_nodes = 10_000 }`. Активный user call имеет глубину `1`, builtins глубину не увеличивают. Лимит `N` допускает `N` вложенных user calls, следующий даёт `E2106` до дальнейшего recursion.
 - Node budget подсчитывает каждый Typed expression visit при конкретизации пользовательского вызова, включая arguments/body, identifiers/groups/blocks и повторные visits в разных вызовах. Обычные expressions вне user call budget не расходуют. Лимит `N` допускает `N` visits, следующий даёт `E2106` до создания следующего expanded узла. Ноль для depth или nodes запрещает пользовательские вызовы, но не меняет программы только с builtins.
 - Budget применяется и к конкретизируемым вызовам внутри тел невызванных функций. Обход детерминирован: declarations в исходном порядке, args слева направо, locals затем result. Экспоненциальная композиция отклоняется до неконтролируемого allocation.
 - Runtime: sample/frame count и размеры buffers проверяются на overflow до выделения. Каждый delay имеет checked positive static frames, а суммарный `frames × 4` ограничен `RenderConfig`/`VmConfig.max_delay_buffer_bytes` (default 64 MiB) до delay allocation; ноль запрещает delay, превышение — `E4004`, `check` protective budget не применяет.
-- 6H.4: source bytes ограничиваются на host input boundary, tokens — во время lexing, а общий checked `block_size × audio_register_count × sample_size` и связанные buffer/register budgets — до VM allocations. Конфигурация `check`/`run` не должна неожиданно различаться для одинакового заявленного config.
+- 6H.4 source bytes: `CompileConfig.max_source_bytes = 16 * 1024 * 1024`. Library проверяет длину до добавления полного source в `SourceMap`; over-limit outcome содержит только UTF-8-safe prefix и `E1002` по §6.2. CLI читает не более `N + 1` bytes через bounded reader и не использует metadata как единственную проверку. Ровно `N` bytes допустимо; byte `N + 1` отклоняется до полного чтения. Нулевой source budget допускает только empty source. Невалидный UTF-8 в пределах лимита остаётся `E5000`.
+- 6H.4 tokens: lexer проверяет budget до каждого `Vec::push`, включая EOF. Ровно `max_tokens` допустимо; следующий token получает `E1104` с его полным span. Нулевой token budget отклоняет EOF. Parser передаёт свой явный config в lexer, standalone `lex` использует default.
+- 6H.4 VM memory: `RenderConfig`/`VmConfig.max_vm_memory_bytes = 64 * 1024 * 1024` ограничивает сумму `scalar_register_count × size_of::<f64>()`, `audio_register_count × size_of::<Vec<f32>>()`, `audio_register_count × block_size × size_of::<f32>()` и `state_count × size_of::<Option<NodeState>>()`. Все operations checked и выполняются вместе с `isize::MAX` capacity checks до VM allocations. Exact fit допустим, ноль запрещает VM, превышение возвращает typed `VmCreateError::VmMemoryLimit` и source-free `E4005` с exit `2`. Delay contents сохраняют отдельный `max_delay_buffer_bytes`; budget не означает peak RSS или allocator rounding.
+- 6H.4 config consistency: `CompileSession::check` явно использует 48 000 Hz и не применяет protective output/delay/VM memory limits. `compile`, `create_vm` и `render` используют один сохранённый `RenderConfig`, включая sample rate, block size и оба memory budgets. Новых CLI flags нет; `check` остаётся 48 000 Hz, а `run` использует выбранный sample rate.
 - Modules 7A: source/token/AST/module-count/depth budgets действуют суммарно на весь module graph, а не на каждый файл независимо.
 - Engine 7D+: voice capacity, delay/probe limits и capabilities проверяются до allocations/start; combined delay+probe+voice+audio usage ограничивается явно.
 - Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
@@ -3138,7 +3150,7 @@ Post-0.1 gates:
 ## 14. Ближайший практический порядок действий
 
 1. Сохранить исторические отчёты этапов 0–6 и ADR 0001–0017. Текущая реализация соответствует завершённому этапу 6 по `SPEC.md` 0.8.0; продуктовая миграция 0.9.0 не утверждает новый implementation break.
-2. Следующий и только текущий production-этап — **6H**. До его полного DoD не начинать 7A и не добавлять modules, variants, events, PM, voices или probes.
+2. **6H завершён.** Следующий и только текущий production-этап — **7A**; он требует отдельной задачи и allowlist. Modules, variants, events, PM, voices и probes не входили в 6H.
 3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
@@ -3149,6 +3161,16 @@ Post-0.1 gates:
 10. Точные module/PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR.
 
 ## Changelog спецификации
+
+### 0.10.0 — 2026-12-04
+
+- Изменение: детализирован corrective 6H. Structural depth теперь измеряет фактическую высоту AST, включая left/right-deep binary и desugared pipeline; выбран `E1102` сверх 128 уровней. Добавлены source/token/non-delay VM budgets, poisoned VM/reset contract, thread-isolated allocation measurement и buffered PCM16/flush requirements. Принят ADR 0021.
+- Причина: устранить неоднозначности stack/resource safety, post-error state и verification перед production-реализацией 6H, не перенося их в 7A.
+- Затронутые контракты: §5.7–5.8, §6.2, §9 (6H), §10.1; нестабильные Rust AST/config/VM representations расширяются. `CompileConfig.max_source_bytes = 16 MiB`, `ParserConfig.max_tokens = 100_000`, `RenderConfig`/`VmConfig.max_vm_memory_bytes = 64 MiB`; добавлены `E1002`, `E1104`, `E4005`.
+- Совместимость: сознательный break — expressions structural height больше 128 отклоняются `E1102`, хотя ранее left-deep chains могли проходить parser до исчерпания node budget. Programs в пределах лимита сохраняют syntax, diagnostics и audio. Runtime VM error теперь требует `reset()` перед retry; pre-dispatch validation errors не отравляют VM. WAV bytes, PCM quantization, frame indices, CLI flags и обычный fresh-VM renderer не меняются.
+- Новые/изменённые тесты: debug/release subprocess chains/drop, source/token/audio zero/exact/over budgets и overflow, repeated default/serial/isolated allocations, buffered write/flush/atomic/WAV bytes, VM poison/retry/reset и config consistency.
+- Production-приёмка 2026-12-04: 316 integration + 5 allocation tests (321 total) проходят в debug и release, 0 failed/ignored; doctest/rustdoc/clippy/fmt/diff checks успешны. Allocation modes прошли 35/35 запусков. WAV hash совпал с baseline, BUF-001 и VM-only медианы задокументированы в stage document. Release-only const/static descriptor identity дефект исправлен без изменения теста. Platform CI и полноценный fuzzing не добавлялись и остаются отдельными SHOULD-задачами.
+- Связанные ADR: `0021`; дополняются `0005`, `0007`, `0008`, `0011`, `0012`, `0017`, направление `0018`–`0020` не меняется.
 
 ### 0.9.0 — 2026-12-04
 
