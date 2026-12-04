@@ -106,3 +106,164 @@ fn spec_6_3_rendered_pcm_samples_are_little_endian() {
     assert_eq!(report.samples, 2);
     assert_eq!(&wav[44..], [0x00, 0x40, 0x00, 0x40]);
 }
+
+#[derive(Default)]
+struct ObservedWriter {
+    bytes: Vec<u8>,
+    writes: usize,
+    flushes: usize,
+    fail_flush: bool,
+}
+
+impl io::Write for ObservedWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        self.bytes.extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flushes += 1;
+        if self.fail_flush {
+            return Err(io::Error::other("intentional flush failure"));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn spec_6h_3_library_renderer_buffers_pcm_and_flushes_once() {
+    let program = compile("let out = 0; render 1ms;", RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("the constant program compiles");
+    let mut writer = ObservedWriter::default();
+    let report = render(&program, &mut writer).expect("buffered rendering succeeds");
+
+    assert_eq!(report.samples, 48);
+    assert_eq!(writer.bytes.len(), 44 + 48 * 2);
+    assert_eq!(writer.writes, 1, "the small WAV uses one underlying write");
+    assert_eq!(writer.flushes, 1, "successful rendering explicitly flushes");
+}
+
+#[test]
+fn spec_6h_3_flush_failure_is_an_io_error() {
+    let program = compile("let out = 0; render 1ms;", RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("the constant program compiles");
+    let mut writer = ObservedWriter {
+        fail_flush: true,
+        ..ObservedWriter::default()
+    };
+    let error = render(&program, &mut writer).expect_err("the underlying flush must fail");
+
+    assert!(matches!(error, RenderError::Io(_)));
+    assert_eq!(writer.flushes, 1);
+    assert_eq!(writer.bytes.len(), 44 + 48 * 2);
+}
+
+#[test]
+fn spec_6h_3_runtime_diagnostic_is_not_replaced_by_flush_failure() {
+    let program = compile(
+        "let out = sine(1) / 0; render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("the dynamic nonfinite program compiles");
+    let mut writer = ObservedWriter {
+        fail_flush: true,
+        ..ObservedWriter::default()
+    };
+    let error = render(&program, &mut writer).expect_err("the first sample is nonfinite");
+
+    let RenderError::Diagnostic(diagnostic) = error else {
+        panic!("runtime failure must remain a source diagnostic");
+    };
+    assert_eq!(diagnostic.code(), linen::ErrorCode::NonFiniteOutput);
+    assert_eq!(diagnostic.sample_index(), Some(0));
+    assert_eq!(writer.flushes, 0, "a failed render has no explicit flush");
+}
+
+fn expected_wav(frames: u32, channels: u16, frame: &[u8]) -> Vec<u8> {
+    assert_eq!(frame.len(), usize::from(channels) * 2);
+    let data_size = frames * u32::from(channels) * 2;
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"RIFF");
+    expected.extend_from_slice(&(36 + data_size).to_le_bytes());
+    expected.extend_from_slice(b"WAVEfmt ");
+    expected.extend_from_slice(&16_u32.to_le_bytes());
+    expected.extend_from_slice(&1_u16.to_le_bytes());
+    expected.extend_from_slice(&channels.to_le_bytes());
+    expected.extend_from_slice(&48_000_u32.to_le_bytes());
+    expected.extend_from_slice(&(48_000 * u32::from(channels) * 2).to_le_bytes());
+    expected.extend_from_slice(&(channels * 2).to_le_bytes());
+    expected.extend_from_slice(&16_u16.to_le_bytes());
+    expected.extend_from_slice(b"data");
+    expected.extend_from_slice(&data_size.to_le_bytes());
+    for _ in 0..frames {
+        expected.extend_from_slice(frame);
+    }
+    expected
+}
+
+#[test]
+fn spec_6h_3_buffered_mono_stereo_bytes_match_independent_vectors_at_every_block_size() {
+    let cases = [
+        ("let out = 0.5; render 0.00004s;", 1, 2, &[0x00, 0x40][..]),
+        (
+            "let out = stereo(0.5, -1); render 0.00008s;",
+            2,
+            4,
+            &[0x00, 0x40, 0x01, 0x80][..],
+        ),
+    ];
+
+    for (source, channels, frames, frame) in cases {
+        let expected = expected_wav(frames, channels, frame);
+        for block_size in [1, 3, 64, 128, 256] {
+            let program = compile(
+                source,
+                RenderConfig {
+                    block_size,
+                    ..RenderConfig::default()
+                },
+            )
+            .unwrap()
+            .result
+            .expect("the WAV compatibility source compiles");
+            let mut actual = Vec::new();
+            render(&program, &mut actual).expect("buffered rendering succeeds");
+            assert_eq!(
+                actual, expected,
+                "channels={channels}, block_size={block_size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spec_6h_4_render_vm_memory_limit_is_source_free_and_writes_nothing() {
+    let program = compile(
+        "let out = 0; render 1ms;",
+        RenderConfig {
+            max_vm_memory_bytes: 0,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .expect("compile does not apply the protective VM budget");
+    let mut output = Vec::new();
+    let error = render(&program, &mut output).expect_err("zero VM budget rejects creation");
+
+    assert!(matches!(
+        error,
+        RenderError::VmMemoryLimit {
+            requested,
+            limit: 0
+        } if requested > 0
+    ));
+    assert!(output.is_empty());
+}

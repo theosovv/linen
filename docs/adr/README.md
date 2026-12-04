@@ -41,6 +41,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0015 — deterministic noise с explicit seed и SplitMix64](0015-deterministic-noise-splitmix64.md).
 - [0016 — явные PolyBLEP-осцилляторы и граница будущей stdlib](0016-explicit-polyblep-oscillators.md).
 - [0017 — one-pole и RBJ lowpass с защищённым состоянием](0017-one-pole-and-rbj-lowpass.md).
+- [0021 — structural depth, resource budgets и poisoned VM](0021-reliability-budgets-and-vm-poison.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

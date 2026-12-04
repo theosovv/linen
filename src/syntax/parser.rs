@@ -7,12 +7,13 @@ use crate::{
     },
 };
 
-use super::{Program, Token, lex};
+use super::{Lexer, Program, Token, lexer::DEFAULT_MAX_TOKENS};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParserConfig {
     pub max_depth: usize,
     pub max_nodes: usize,
+    pub max_tokens: usize,
 }
 
 impl Default for ParserConfig {
@@ -20,6 +21,7 @@ impl Default for ParserConfig {
         Self {
             max_depth: 128,
             max_nodes: 10_000,
+            max_tokens: DEFAULT_MAX_TOKENS,
         }
     }
 }
@@ -33,7 +35,9 @@ pub fn parse_with_config(
     source_id: SourceId,
     config: ParserConfig,
 ) -> Result<Program, Diagnostic> {
-    let tokens = lex(source, source_id)?;
+    let tokens = Lexer::new(source, source_id)
+        .with_max_tokens(config.max_tokens)
+        .tokenize()?;
     parse_tokens_with_config(&tokens, source_id, config)
 }
 
@@ -312,7 +316,10 @@ impl<'tokens> Parser<'tokens> {
             self.peek().map(|token| &token.kind),
             Some(TokenKind::PipeGreater)
         ) {
-            self.expect(TokenKind::PipeGreater)?;
+            let operator_span = self.expect(TokenKind::PipeGreater)?.span;
+            if left.depth() >= self.config.max_depth {
+                return Err(self.structural_depth_error(operator_span));
+            }
 
             let callee = self.expect_identifier()?;
             let left_span = left.span;
@@ -345,7 +352,12 @@ impl<'tokens> Parser<'tokens> {
 
             let span = self.span_between(left_span, end_span)?;
 
-            left = self.make_expr(ExprKind::Call { callee, arguments }, span, start_span)?;
+            left = self.make_expr_with_depth_span(
+                ExprKind::Call { callee, arguments },
+                span,
+                start_span,
+                operator_span,
+            )?;
 
             if matches!(
                 self.peek().map(|token| &token.kind),
@@ -369,12 +381,15 @@ impl<'tokens> Parser<'tokens> {
                 _ => break,
             };
 
-            self.advance();
+            let operator_span = self.advance().expect("binary operator was checked").span;
+            if expr.depth() >= self.config.max_depth {
+                return Err(self.structural_depth_error(operator_span));
+            }
 
             let right = self.parse_multiplicative()?;
             let span = self.span_between(expr.span, right.span)?;
 
-            expr = self.make_expr(
+            expr = self.make_expr_with_depth_span(
                 ExprKind::Binary {
                     operator,
                     left: Box::new(expr),
@@ -382,6 +397,7 @@ impl<'tokens> Parser<'tokens> {
                 },
                 span,
                 start_span,
+                operator_span,
             )?;
         }
 
@@ -399,12 +415,15 @@ impl<'tokens> Parser<'tokens> {
                 _ => break,
             };
 
-            self.advance();
+            let operator_span = self.advance().expect("binary operator was checked").span;
+            if expr.depth() >= self.config.max_depth {
+                return Err(self.structural_depth_error(operator_span));
+            }
 
             let right = self.parse_unary()?;
             let span = self.span_between(expr.span, right.span)?;
 
-            expr = self.make_expr(
+            expr = self.make_expr_with_depth_span(
                 ExprKind::Binary {
                     operator,
                     left: Box::new(expr),
@@ -412,6 +431,7 @@ impl<'tokens> Parser<'tokens> {
                 },
                 span,
                 start_span,
+                operator_span,
             )?;
         }
 
@@ -857,8 +877,9 @@ impl<'tokens> Parser<'tokens> {
         let closing = self.expect(TokenKind::RightParen)?;
         let span = self.span_between(callee.span, closing.span)?;
 
-        expr.kind = ExprKind::Call { callee, arguments };
-        expr.span = span;
+        let kind = ExprKind::Call { callee, arguments };
+        self.ensure_structural_depth(&kind, opening.span)?;
+        expr = Expr::new(kind, span);
 
         if matches!(
             self.peek().map(|token| &token.kind),
@@ -870,12 +891,44 @@ impl<'tokens> Parser<'tokens> {
         Ok(expr)
     }
 
+    fn structural_depth_error(&self, span: SourceSpan) -> Diagnostic {
+        Diagnostic::error(
+            ErrorCode::ExpressionDepthLimit,
+            "expression nesting limit exceeded",
+            DiagnosticLabel::new(
+                span,
+                format!(
+                    "this expression exceeds the configured maximum depth of {}",
+                    self.config.max_depth
+                ),
+            ),
+        )
+    }
+
+    fn ensure_structural_depth(&self, kind: &ExprKind, span: SourceSpan) -> Result<(), Diagnostic> {
+        if Expr::kind_depth(kind).is_some_and(|depth| depth <= self.config.max_depth) {
+            return Ok(());
+        }
+        Err(self.structural_depth_error(span))
+    }
+
     fn make_expr(
         &mut self,
         kind: ExprKind,
         span: SourceSpan,
         start_span: SourceSpan,
     ) -> Result<Expr, Diagnostic> {
+        self.make_expr_with_depth_span(kind, span, start_span, start_span)
+    }
+
+    fn make_expr_with_depth_span(
+        &mut self,
+        kind: ExprKind,
+        span: SourceSpan,
+        start_span: SourceSpan,
+        depth_span: SourceSpan,
+    ) -> Result<Expr, Diagnostic> {
+        self.ensure_structural_depth(&kind, depth_span)?;
         if self.nodes >= self.config.max_nodes {
             return Err(Diagnostic::error(
                 ErrorCode::AstNodeLimit,

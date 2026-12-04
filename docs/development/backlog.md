@@ -2,24 +2,24 @@
 
 Здесь фиксируются обоснованные будущие улучшения, которые не входят в уже назначенный production-этап. Запись не является разрешением на реализацию: для работы нужна отдельная задача с allowlist, а изменение контрактов сначала получает `SPEC.md`/ADR по обычному процессу.
 
-Обязательные результаты аудита baseline не остаются бесхозным backlog: они назначены corrective stage 6H в `SPEC.md` и [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
+Обязательные результаты аудита baseline были назначены corrective stage 6H и завершены. Фактические проверки, benchmark numbers и оставшиеся SHOULD-задачи находятся в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
 
-## Назначено в 6H
+## Завершено в 6H
 
 | Элемент | Статус | Назначение |
 | --- | --- | --- |
-| Stack safety для left-deep binary/pipeline chains | Подтверждённый пробел, не начато | 6H.1 |
-| Нестабильный process-wide allocation harness | Подтверждённая measurement-проблема, не начато | 6H.2 |
-| BUF-001 — buffered PCM16 writer | Обязателен для 0.1, не начато | 6H.3 |
-| Source/token/structural/audio resource budgets | Подтверждённые пробелы, не начато | 6H.4 |
-| VM post-error contract | Требуется poison/reset либо обоснованный rollback | 6H.5 |
-| Release/platform/fuzz/docs/benchmark verification | Обязательные или SHOULD release foundations | 6H.6 |
+| Stack safety для left-deep binary/pipeline chains | Исправлено structural depth/`E1102`, debug/release regressions | 6H.1 |
+| Нестабильный process-wide allocation harness | Исправлено thread-local isolation/warmup/controls, 35/35 repeats | 6H.2 |
+| BUF-001 — buffered PCM16 writer | Реализовано; WAV hash и before/after measurements подтверждены | 6H.3 |
+| Source/token/structural/audio resource budgets | Реализованы checked limits и `E1002`/`E1104`/`E4005` | 6H.4 |
+| VM post-error contract | Реализован poison до `reset()` с regressions | 6H.5 |
+| Release/platform/fuzz/docs/benchmark verification | Release/docs/benchmarks выполнены; platform CI и полноценный fuzzing остаются отдельными SHOULD | 6H.6 |
 
-Ни один элемент не считается завершённым по этой документационной записи. Подробные contracts, test matrix и DoD находятся только в stage 6H и `SPEC.md`.
+Подробные contracts, test matrix, DoD и фактические результаты находятся в stage 6H и `SPEC.md`.
 
 ## BUF-001. Буферизация PCM16-записи при рендере
 
-- Статус: обязательный элемент 6H.3, production-работа не начата.
+- Статус: завершён в 6H.3; buffered library renderer и явный flush реализованы, совместимость WAV и новые measurements записаны в stage report.
 - Источник: benchmark baseline этапа 3 от 2026-11-21 в [`stages/stage-03-ir-bytecode-vm.md`](stages/stage-03-ir-bytecode-vm.md).
 - Программа для повторного измерения: `fixtures/valid/stage-03-benchmark.ln`.
 

@@ -20,6 +20,7 @@ pub struct Vm<'program> {
     audio_registers: Vec<Vec<f32>>,
     states: Vec<Option<NodeState>>,
     sample_index: u64,
+    poisoned: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,6 +29,7 @@ pub enum VmCreateError {
     InvalidBytecode(BytecodeVerifyError),
     SizeOverflow,
     DelayMemoryLimit { requested: usize, limit: usize },
+    VmMemoryLimit { requested: usize, limit: usize },
 }
 
 impl fmt::Display for VmCreateError {
@@ -40,6 +42,10 @@ impl fmt::Display for VmCreateError {
                 formatter,
                 "delay buffers require {requested} bytes, exceeding the configured limit {limit}"
             ),
+            Self::VmMemoryLimit { requested, limit } => write!(
+                formatter,
+                "VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            ),
         }
     }
 }
@@ -49,7 +55,7 @@ impl Error for VmCreateError {
         match self {
             Self::InvalidConfiguration(error) => Some(error),
             Self::InvalidBytecode(error) => Some(error),
-            Self::SizeOverflow | Self::DelayMemoryLimit { .. } => None,
+            Self::SizeOverflow | Self::DelayMemoryLimit { .. } | Self::VmMemoryLimit { .. } => None,
         }
     }
 }
@@ -68,6 +74,7 @@ impl From<BytecodeVerifyError> for VmCreateError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VmRuntimeError {
+    Poisoned,
     BlockTooLarge {
         requested: usize,
         maximum: usize,
@@ -131,14 +138,30 @@ impl<'program> Vm<'program> {
     pub fn new(program: &'program Bytecode, config: VmConfig) -> Result<Self, VmCreateError> {
         config.validate()?;
 
+        let scalar_bytes =
+            checked_allocation_bytes(program.scalar_register_count, size_of::<f64>())?;
         let audio_buffer_bytes = checked_allocation_bytes(config.block_size, size_of::<f32>())?;
-        program
-            .audio_register_count
-            .checked_mul(audio_buffer_bytes)
-            .ok_or(VmCreateError::SizeOverflow)?;
-        checked_allocation_bytes(program.scalar_register_count, size_of::<f64>())?;
-        checked_allocation_bytes(program.state_count, size_of::<Option<NodeState>>())?;
-        checked_allocation_bytes(program.audio_register_count, size_of::<Vec<f32>>())?;
+        let audio_payload_bytes =
+            checked_allocation_bytes(program.audio_register_count, audio_buffer_bytes)?;
+        let audio_header_bytes =
+            checked_allocation_bytes(program.audio_register_count, size_of::<Vec<f32>>())?;
+        let state_bytes =
+            checked_allocation_bytes(program.state_count, size_of::<Option<NodeState>>())?;
+        let vm_memory_bytes = [
+            scalar_bytes,
+            audio_payload_bytes,
+            audio_header_bytes,
+            state_bytes,
+        ]
+        .into_iter()
+        .try_fold(0_usize, |total, bytes| total.checked_add(bytes))
+        .ok_or(VmCreateError::SizeOverflow)?;
+        if vm_memory_bytes > config.max_vm_memory_bytes {
+            return Err(VmCreateError::VmMemoryLimit {
+                requested: vm_memory_bytes,
+                limit: config.max_vm_memory_bytes,
+            });
+        }
         config
             .block_size
             .checked_mul(program.output.channels())
@@ -219,6 +242,7 @@ impl<'program> Vm<'program> {
             audio_registers,
             states,
             sample_index: 0,
+            poisoned: false,
         })
     }
 
@@ -243,9 +267,13 @@ impl<'program> Vm<'program> {
             state.reset();
         }
         self.sample_index = 0;
+        self.poisoned = false;
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError> {
+        if self.poisoned {
+            return Err(VmRuntimeError::Poisoned);
+        }
         if output.is_empty() {
             return Ok(());
         }
@@ -271,305 +299,321 @@ impl<'program> Vm<'program> {
             .checked_add(block_length)
             .ok_or(VmRuntimeError::SampleIndexOverflow)?;
 
-        for sample_offset in 0..frames {
-            let sample_index = block_start + sample_offset as u64;
+        let dispatch = (|| -> Result<(), VmRuntimeError> {
+            for sample_offset in 0..frames {
+                let sample_index = block_start + sample_offset as u64;
 
-            for (instruction_index, instruction) in self.program.instructions.iter().enumerate() {
-                match instruction {
-                    Instruction::ConstScalar { dst, value } => {
-                        self.scalar_registers[dst.index()] = *value;
-                    }
-                    Instruction::NegScalar { dst, src } => {
-                        self.scalar_registers[dst.index()] = -self.scalar_registers[src.index()];
-                    }
-                    Instruction::BinaryScalar { op, dst, lhs, rhs } => {
-                        let lhs = self.scalar_registers[lhs.index()];
-                        let rhs = self.scalar_registers[rhs.index()];
-                        self.scalar_registers[dst.index()] = match op {
-                            BinaryOp::Add => lhs + rhs,
-                            BinaryOp::Subtract => lhs - rhs,
-                            BinaryOp::Multiply => lhs * rhs,
-                            BinaryOp::Divide => lhs / rhs,
-                        };
-                    }
-                    Instruction::Lift { dst, src } => {
-                        self.audio_registers[dst.index()][sample_offset] =
-                            self.scalar_registers[src.index()] as f32;
-                    }
-                    Instruction::NegAudio { dst, src } => {
-                        self.audio_registers[dst.index()][sample_offset] =
-                            -self.audio_registers[src.index()][sample_offset];
-                    }
-                    Instruction::BinaryAudio { op, dst, lhs, rhs } => {
-                        let lhs = operand_at(
-                            *lhs,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let rhs = operand_at(
-                            *rhs,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        self.audio_registers[dst.index()][sample_offset] = match op {
-                            BinaryOp::Add => lhs + rhs,
-                            BinaryOp::Subtract => lhs - rhs,
-                            BinaryOp::Multiply => lhs * rhs,
-                            BinaryOp::Divide => lhs / rhs,
-                        };
-                    }
-                    Instruction::Sine { dst, freq, state }
-                    | Instruction::Phasor { dst, freq, state }
-                    | Instruction::Saw { dst, freq, state }
-                    | Instruction::Square { dst, freq, state }
-                    | Instruction::SawPolyblep { dst, freq, state }
-                    | Instruction::SquarePolyblep { dst, freq, state }
-                    | Instruction::Triangle { dst, freq, state } => {
-                        let frequency = operand_at(
-                            *freq,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let result = match (instruction, node_state) {
-                            (Instruction::Sine { .. }, NodeState::Sine(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            (Instruction::Phasor { .. }, NodeState::Phasor(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            (Instruction::Saw { .. }, NodeState::Saw(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            (Instruction::Square { .. }, NodeState::Square(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            (Instruction::SawPolyblep { .. }, NodeState::SawPolyblep(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            (
-                                Instruction::SquarePolyblep { .. },
-                                NodeState::SquarePolyblep(state),
-                            ) => state.next_sample(f64::from(frequency), self.config.sample_rate),
-                            (Instruction::Triangle { .. }, NodeState::Triangle(state)) => {
-                                state.next_sample(f64::from(frequency), self.config.sample_rate)
-                            }
-                            _ => panic!("verified oscillator instruction must match its state"),
-                        };
-                        let sample = result.map_err(|_| VmRuntimeError::NonFiniteFrequency {
-                            instruction: instruction_index,
-                            state: *state,
-                            sample_index,
-                        })?;
-                        self.audio_registers[dst.index()][sample_offset] = sample;
-                    }
-                    Instruction::MakeStereo {
-                        dst_left,
-                        dst_right,
-                        src_left,
-                        src_right,
-                    } => {
-                        let left = self.audio_registers[src_left.index()][sample_offset];
-                        let right = self.audio_registers[src_right.index()][sample_offset];
-                        self.audio_registers[dst_left.index()][sample_offset] = left;
-                        self.audio_registers[dst_right.index()][sample_offset] = right;
-                    }
-                    Instruction::Pan {
-                        dst_left,
-                        dst_right,
-                        input,
-                        position,
-                    } => {
-                        let input = operand_at(
-                            *input,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let position = operand_at(
-                            *position,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let [left, right] = dsp::pan(input, position).map_err(|_| {
-                            VmRuntimeError::NonFinitePosition {
-                                instruction: instruction_index,
-                                sample_index,
-                            }
-                        })?;
-                        self.audio_registers[dst_left.index()][sample_offset] = left;
-                        self.audio_registers[dst_right.index()][sample_offset] = right;
-                    }
-                    Instruction::Noise { dst, state, .. } => {
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::Noise(noise) = node_state else {
-                            panic!("verified noise instruction must match its state");
-                        };
-                        self.audio_registers[dst.index()][sample_offset] = noise.next_sample();
-                    }
-                    Instruction::OnePoleLowpass {
-                        dst,
-                        input,
-                        cutoff,
-                        state,
-                    } => {
-                        let input = operand_at(
-                            *input,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let cutoff = operand_at(
-                            *cutoff,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::OnePoleLowpass(filter) = node_state else {
-                            panic!("verified one-pole instruction must match its state");
-                        };
-                        let sample = filter
-                            .next_sample(input, cutoff, self.config.sample_rate)
-                            .map_err(|_| VmRuntimeError::NonFiniteState {
-                                instruction: instruction_index,
-                                state: *state,
-                                sample_index,
-                            })?;
-                        self.audio_registers[dst.index()][sample_offset] = sample;
-                    }
-                    Instruction::BiquadLowpass {
-                        dst,
-                        input,
-                        cutoff,
-                        q,
-                        state,
-                    } => {
-                        let input = operand_at(
-                            *input,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let cutoff = operand_at(
-                            *cutoff,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let q = operand_at(
-                            *q,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::BiquadLowpass(filter) = node_state else {
-                            panic!("verified biquad instruction must match its state");
-                        };
-                        let sample = filter
-                            .next_sample(input, cutoff, q, self.config.sample_rate)
-                            .map_err(|_| VmRuntimeError::NonFiniteState {
-                                instruction: instruction_index,
-                                state: *state,
-                                sample_index,
-                            })?;
-                        self.audio_registers[dst.index()][sample_offset] = sample;
-                    }
-                    Instruction::Delay {
-                        dst, input, state, ..
-                    } => {
-                        let input = operand_at(
-                            *input,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::Delay(delay) = node_state else {
-                            panic!("verified delay instruction must match its state");
-                        };
-                        let sample = delay.next_sample(input).map_err(|_| {
-                            VmRuntimeError::NonFiniteState {
-                                instruction: instruction_index,
-                                state: *state,
-                                sample_index,
-                            }
-                        })?;
-                        self.audio_registers[dst.index()][sample_offset] = sample;
-                    }
-                    Instruction::FeedbackRead { dst, state, .. } => {
-                        let node_state = self.states[state.index()]
-                            .as_ref()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::Feedback(feedback) = node_state else {
-                            panic!("verified feedback read must match its state");
-                        };
-                        self.audio_registers[dst.index()][sample_offset] = feedback.read();
-                    }
-                    Instruction::FeedbackWrite { dst, value, state } => {
-                        let value = operand_at(
-                            *value,
-                            sample_offset,
-                            &self.scalar_registers,
-                            &self.audio_registers,
-                        );
-                        let node_state = self.states[state.index()]
-                            .as_mut()
-                            .expect("verified state slot must be initialized");
-                        let NodeState::Feedback(feedback) = node_state else {
-                            panic!("verified feedback write must match its state");
-                        };
-                        feedback
-                            .write(value)
-                            .map_err(|_| VmRuntimeError::NonFiniteState {
-                                instruction: instruction_index,
-                                state: *state,
-                                sample_index,
-                            })?;
-                        self.audio_registers[dst.index()][sample_offset] = value;
-                    }
-                    Instruction::SetOutput { src } => {
-                        let OutputLayout::Mono(output) = self.program.output else {
-                            panic!("verified mono output must have mono layout");
-                        };
-                        let value = self.audio_registers[src.index()][sample_offset];
-                        if !value.is_finite() {
-                            return Err(VmRuntimeError::NonFiniteOutput { sample_index });
+                for (instruction_index, instruction) in self.program.instructions.iter().enumerate()
+                {
+                    match instruction {
+                        Instruction::ConstScalar { dst, value } => {
+                            self.scalar_registers[dst.index()] = *value;
                         }
-                        self.audio_registers[output.index()][sample_offset] = value;
-                    }
-                    Instruction::SetStereoOutput {
-                        src_left,
-                        src_right,
-                    } => {
-                        let OutputLayout::Stereo { left, right } = self.program.output else {
-                            panic!("verified stereo output must have stereo layout");
-                        };
-                        let left_value = self.audio_registers[src_left.index()][sample_offset];
-                        let right_value = self.audio_registers[src_right.index()][sample_offset];
-                        if !left_value.is_finite() || !right_value.is_finite() {
-                            return Err(VmRuntimeError::NonFiniteOutput { sample_index });
+                        Instruction::NegScalar { dst, src } => {
+                            self.scalar_registers[dst.index()] =
+                                -self.scalar_registers[src.index()];
                         }
-                        self.audio_registers[left.index()][sample_offset] = left_value;
-                        self.audio_registers[right.index()][sample_offset] = right_value;
+                        Instruction::BinaryScalar { op, dst, lhs, rhs } => {
+                            let lhs = self.scalar_registers[lhs.index()];
+                            let rhs = self.scalar_registers[rhs.index()];
+                            self.scalar_registers[dst.index()] = match op {
+                                BinaryOp::Add => lhs + rhs,
+                                BinaryOp::Subtract => lhs - rhs,
+                                BinaryOp::Multiply => lhs * rhs,
+                                BinaryOp::Divide => lhs / rhs,
+                            };
+                        }
+                        Instruction::Lift { dst, src } => {
+                            self.audio_registers[dst.index()][sample_offset] =
+                                self.scalar_registers[src.index()] as f32;
+                        }
+                        Instruction::NegAudio { dst, src } => {
+                            self.audio_registers[dst.index()][sample_offset] =
+                                -self.audio_registers[src.index()][sample_offset];
+                        }
+                        Instruction::BinaryAudio { op, dst, lhs, rhs } => {
+                            let lhs = operand_at(
+                                *lhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let rhs = operand_at(
+                                *rhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            self.audio_registers[dst.index()][sample_offset] = match op {
+                                BinaryOp::Add => lhs + rhs,
+                                BinaryOp::Subtract => lhs - rhs,
+                                BinaryOp::Multiply => lhs * rhs,
+                                BinaryOp::Divide => lhs / rhs,
+                            };
+                        }
+                        Instruction::Sine { dst, freq, state }
+                        | Instruction::Phasor { dst, freq, state }
+                        | Instruction::Saw { dst, freq, state }
+                        | Instruction::Square { dst, freq, state }
+                        | Instruction::SawPolyblep { dst, freq, state }
+                        | Instruction::SquarePolyblep { dst, freq, state }
+                        | Instruction::Triangle { dst, freq, state } => {
+                            let frequency = operand_at(
+                                *freq,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let result = match (instruction, node_state) {
+                                (Instruction::Sine { .. }, NodeState::Sine(state)) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (Instruction::Phasor { .. }, NodeState::Phasor(state)) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (Instruction::Saw { .. }, NodeState::Saw(state)) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (Instruction::Square { .. }, NodeState::Square(state)) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (
+                                    Instruction::SawPolyblep { .. },
+                                    NodeState::SawPolyblep(state),
+                                ) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (
+                                    Instruction::SquarePolyblep { .. },
+                                    NodeState::SquarePolyblep(state),
+                                ) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                (Instruction::Triangle { .. }, NodeState::Triangle(state)) => {
+                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
+                                }
+                                _ => panic!("verified oscillator instruction must match its state"),
+                            };
+                            let sample =
+                                result.map_err(|_| VmRuntimeError::NonFiniteFrequency {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.audio_registers[dst.index()][sample_offset] = sample;
+                        }
+                        Instruction::MakeStereo {
+                            dst_left,
+                            dst_right,
+                            src_left,
+                            src_right,
+                        } => {
+                            let left = self.audio_registers[src_left.index()][sample_offset];
+                            let right = self.audio_registers[src_right.index()][sample_offset];
+                            self.audio_registers[dst_left.index()][sample_offset] = left;
+                            self.audio_registers[dst_right.index()][sample_offset] = right;
+                        }
+                        Instruction::Pan {
+                            dst_left,
+                            dst_right,
+                            input,
+                            position,
+                        } => {
+                            let input = operand_at(
+                                *input,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let position = operand_at(
+                                *position,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let [left, right] = dsp::pan(input, position).map_err(|_| {
+                                VmRuntimeError::NonFinitePosition {
+                                    instruction: instruction_index,
+                                    sample_index,
+                                }
+                            })?;
+                            self.audio_registers[dst_left.index()][sample_offset] = left;
+                            self.audio_registers[dst_right.index()][sample_offset] = right;
+                        }
+                        Instruction::Noise { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::Noise(noise) = node_state else {
+                                panic!("verified noise instruction must match its state");
+                            };
+                            self.audio_registers[dst.index()][sample_offset] = noise.next_sample();
+                        }
+                        Instruction::OnePoleLowpass {
+                            dst,
+                            input,
+                            cutoff,
+                            state,
+                        } => {
+                            let input = operand_at(
+                                *input,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let cutoff = operand_at(
+                                *cutoff,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::OnePoleLowpass(filter) = node_state else {
+                                panic!("verified one-pole instruction must match its state");
+                            };
+                            let sample = filter
+                                .next_sample(input, cutoff, self.config.sample_rate)
+                                .map_err(|_| VmRuntimeError::NonFiniteState {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.audio_registers[dst.index()][sample_offset] = sample;
+                        }
+                        Instruction::BiquadLowpass {
+                            dst,
+                            input,
+                            cutoff,
+                            q,
+                            state,
+                        } => {
+                            let input = operand_at(
+                                *input,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let cutoff = operand_at(
+                                *cutoff,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let q = operand_at(
+                                *q,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::BiquadLowpass(filter) = node_state else {
+                                panic!("verified biquad instruction must match its state");
+                            };
+                            let sample = filter
+                                .next_sample(input, cutoff, q, self.config.sample_rate)
+                                .map_err(|_| VmRuntimeError::NonFiniteState {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.audio_registers[dst.index()][sample_offset] = sample;
+                        }
+                        Instruction::Delay {
+                            dst, input, state, ..
+                        } => {
+                            let input = operand_at(
+                                *input,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::Delay(delay) = node_state else {
+                                panic!("verified delay instruction must match its state");
+                            };
+                            let sample = delay.next_sample(input).map_err(|_| {
+                                VmRuntimeError::NonFiniteState {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                }
+                            })?;
+                            self.audio_registers[dst.index()][sample_offset] = sample;
+                        }
+                        Instruction::FeedbackRead { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_ref()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::Feedback(feedback) = node_state else {
+                                panic!("verified feedback read must match its state");
+                            };
+                            self.audio_registers[dst.index()][sample_offset] = feedback.read();
+                        }
+                        Instruction::FeedbackWrite { dst, value, state } => {
+                            let value = operand_at(
+                                *value,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::Feedback(feedback) = node_state else {
+                                panic!("verified feedback write must match its state");
+                            };
+                            feedback
+                                .write(value)
+                                .map_err(|_| VmRuntimeError::NonFiniteState {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.audio_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::SetOutput { src } => {
+                            let OutputLayout::Mono(output) = self.program.output else {
+                                panic!("verified mono output must have mono layout");
+                            };
+                            let value = self.audio_registers[src.index()][sample_offset];
+                            if !value.is_finite() {
+                                return Err(VmRuntimeError::NonFiniteOutput { sample_index });
+                            }
+                            self.audio_registers[output.index()][sample_offset] = value;
+                        }
+                        Instruction::SetStereoOutput {
+                            src_left,
+                            src_right,
+                        } => {
+                            let OutputLayout::Stereo { left, right } = self.program.output else {
+                                panic!("verified stereo output must have stereo layout");
+                            };
+                            let left_value = self.audio_registers[src_left.index()][sample_offset];
+                            let right_value =
+                                self.audio_registers[src_right.index()][sample_offset];
+                            if !left_value.is_finite() || !right_value.is_finite() {
+                                return Err(VmRuntimeError::NonFiniteOutput { sample_index });
+                            }
+                            self.audio_registers[left.index()][sample_offset] = left_value;
+                            self.audio_registers[right.index()][sample_offset] = right_value;
+                        }
                     }
                 }
             }
+            Ok(())
+        })();
+        if let Err(error) = dispatch {
+            self.poisoned = true;
+            return Err(error);
         }
 
         match self.program.output {

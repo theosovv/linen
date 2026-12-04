@@ -1,9 +1,12 @@
 #![allow(unsafe_code)]
 
 use std::alloc::{GlobalAlloc, Layout};
-use std::sync::Mutex;
+use std::cell::Cell;
+use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex, MutexGuard};
 
+use linen::vm::{Vm, VmRuntimeError};
 use linen::{RenderConfig, compile, create_vm};
 
 struct CountingAllocator;
@@ -11,22 +14,32 @@ struct CountingAllocator;
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+thread_local! {
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+}
+
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+fn record_allocation() {
+    if MEASURING.with(Cell::get) {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         unsafe { std::alloc::System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         unsafe { std::alloc::System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        record_allocation();
         unsafe { std::alloc::System.realloc(pointer, layout, size) }
     }
 
@@ -35,11 +48,76 @@ unsafe impl GlobalAlloc for CountingAllocator {
     }
 }
 
+struct MeasurementGuard;
+
+impl MeasurementGuard {
+    fn new() -> Self {
+        MEASURING.with(|measuring| measuring.set(true));
+        Self
+    }
+}
+
+impl Drop for MeasurementGuard {
+    fn drop(&mut self) {
+        MEASURING.with(|measuring| measuring.set(false));
+    }
+}
+
+struct Measurement<T> {
+    result: T,
+    before: usize,
+    after: usize,
+}
+
+fn measure<T>(operation: impl FnOnce() -> T) -> Measurement<T> {
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let guard = MeasurementGuard::new();
+    let result = operation();
+    drop(guard);
+    let after = ALLOCATIONS.load(Ordering::Relaxed);
+    Measurement {
+        result,
+        before,
+        after,
+    }
+}
+
+fn test_lock() -> MutexGuard<'static, ()> {
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn exercise_vm(
+    vm: &mut Vm<'_>,
+    block: &mut [f32],
+    lengths: &[usize],
+) -> Result<(), VmRuntimeError> {
+    for &length in lengths {
+        vm.render_into(&mut block[..length])?;
+    }
+    vm.reset();
+    Ok(())
+}
+
+fn assert_zero_allocations(label: &str, measurement: Measurement<Result<(), VmRuntimeError>>) {
+    let Measurement {
+        result,
+        before,
+        after,
+    } = measurement;
+    result.unwrap_or_else(|error| panic!("{label}: VM operation failed: {error}"));
+    assert_eq!(
+        after,
+        before,
+        "{label}: steady-state allocated; before={before}, after={after}, delta={}",
+        after - before
+    );
+}
+
 #[test]
 fn spec_10_1_render_into_and_reset_have_zero_allocations_after_initialization() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = test_lock();
     for source in [
         include_str!("../fixtures/valid/stage-03-block-partitions.ln"),
         include_str!("../fixtures/valid/stage-04-blocks-pipeline.ln"),
@@ -55,22 +133,12 @@ fn spec_10_1_render_into_and_reset_have_zero_allocations_after_initialization() 
         let channels = program.bytecode.output.channels();
         let mut vm = create_vm(&program).expect("compiled bytecode must create a VM");
         let mut block = vec![0.0; program.config.block_size * channels];
+        let lengths = [1, 7, 2, 128, 3, 0].map(|frames| frames * channels);
 
-        vm.render_into(&mut block)
-            .expect("the initialization warm-up must succeed");
-
-        let before = ALLOCATIONS.load(Ordering::Relaxed);
-        for frames in [1, 7, 2, 128, 3, 0] {
-            vm.render_into(&mut block[..frames * channels])
-                .expect("steady-state rendering must succeed");
-        }
-        vm.reset();
-        let after = ALLOCATIONS.load(Ordering::Relaxed);
-
-        assert_eq!(
-            after, before,
-            "render_into and reset must not allocate heap memory"
-        );
+        exercise_vm(&mut vm, &mut block, &lengths)
+            .expect("the complete initialization warm-up must succeed");
+        let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+        assert_zero_allocations(source, measurement);
     }
     assert_stage5_stereo_render_and_reset_have_zero_allocations();
 }
@@ -119,22 +187,16 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
     };
     let mut vm = Vm::new(&bytecode, VmConfig::default()).unwrap();
     let mut block = vec![0.0; 256];
-    vm.render_into(&mut block[..2]).unwrap();
+    let lengths = [2, 6, 4, 256, 0];
 
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
-    for length in [2, 6, 4, 256, 0] {
-        vm.render_into(&mut block[..length]).unwrap();
-    }
-    vm.reset();
-    let after = ALLOCATIONS.load(Ordering::Relaxed);
-    assert_eq!(after, before, "stereo steady-state must not allocate");
+    exercise_vm(&mut vm, &mut block, &lengths).expect("stereo warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("manual stereo bytecode", measurement);
 }
 
 #[test]
 fn spec_10_1_polyblep_render_and_reset_have_zero_steady_state_allocations() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = test_lock();
     let source = include_str!("../fixtures/valid/stage-05d-polyblep.ln");
     let program = compile(source, RenderConfig::default())
         .expect("the default config is valid")
@@ -142,29 +204,16 @@ fn spec_10_1_polyblep_render_and_reset_have_zero_steady_state_allocations() {
         .expect("the PolyBLEP allocation fixture must compile");
     let mut vm = create_vm(&program).expect("compiled PolyBLEP bytecode must create a VM");
     let mut block = vec![0.0; program.config.block_size];
+    let lengths = [1, 7, 2, 128, 3, 0];
 
-    vm.render_into(&mut block)
-        .expect("the initialization warm-up must succeed");
-
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
-    for frames in [1, 7, 2, 128, 3, 0] {
-        vm.render_into(&mut block[..frames])
-            .expect("PolyBLEP steady-state rendering must succeed");
-    }
-    vm.reset();
-    let after = ALLOCATIONS.load(Ordering::Relaxed);
-
-    assert_eq!(
-        after, before,
-        "PolyBLEP render_into and reset must not allocate heap memory"
-    );
+    exercise_vm(&mut vm, &mut block, &lengths).expect("PolyBLEP warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("PolyBLEP", measurement);
 }
 
 #[test]
 fn spec_10_1_stage6_render_and_reset_have_zero_steady_state_allocations() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = test_lock();
     for source in [
         include_str!("../fixtures/valid/stage-06-filters.ln"),
         include_str!("../fixtures/valid/stage-06-delay.ln"),
@@ -176,15 +225,55 @@ fn spec_10_1_stage6_render_and_reset_have_zero_steady_state_allocations() {
             .expect("the stage 6 allocation fixture must compile");
         let mut vm = create_vm(&program).expect("stage 6 bytecode must create a VM");
         let mut block = vec![0.0; program.config.block_size];
-        vm.render_into(&mut block).expect("warm-up must succeed");
+        let lengths = [1, 7, 2, 128, 3, 0];
 
-        let before = ALLOCATIONS.load(Ordering::Relaxed);
-        for frames in [1, 7, 2, 128, 3, 0] {
-            vm.render_into(&mut block[..frames])
-                .expect("stage 6 steady-state rendering must succeed");
-        }
-        vm.reset();
-        let after = ALLOCATIONS.load(Ordering::Relaxed);
-        assert_eq!(after, before, "stage 6 render/reset must not allocate");
+        exercise_vm(&mut vm, &mut block, &lengths).expect("stage 6 warm-up must succeed");
+        let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+        assert_zero_allocations(source, measurement);
     }
+}
+
+#[test]
+fn spec_6h_2_allocation_counter_detects_an_intentional_same_thread_control() {
+    let _guard = test_lock();
+    let measurement = measure(|| {
+        let allocation = Vec::<u8>::with_capacity(64);
+        black_box(allocation);
+    });
+    assert_eq!(
+        measurement.after - measurement.before,
+        1,
+        "the intentional Vec allocation identifies the same-thread control"
+    );
+}
+
+#[test]
+fn spec_6h_2_parallel_harness_allocation_does_not_enter_the_measured_delta() {
+    let _guard = test_lock();
+    let enter = std::sync::Arc::new(Barrier::new(2));
+    let exit = std::sync::Arc::new(Barrier::new(2));
+    let worker_enter = enter.clone();
+    let worker_exit = exit.clone();
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            worker_enter.wait();
+            let allocation = Vec::<u8>::with_capacity(64);
+            black_box(allocation);
+            worker_exit.wait();
+        }
+    });
+
+    enter.wait();
+    exit.wait();
+    let measurement = measure(|| {
+        enter.wait();
+        exit.wait();
+    });
+    worker
+        .join()
+        .expect("the allocation control worker succeeds");
+    assert_eq!(
+        measurement.after, measurement.before,
+        "the worker allocation must remain outside the current-thread measured region"
+    );
 }

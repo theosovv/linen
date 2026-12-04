@@ -4,7 +4,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -53,15 +53,15 @@ fn main() -> ExitCode {
 }
 
 fn run_check(path: &Path) -> ExitCode {
-    let (logical_name, source) = match read_input(path) {
+    let config = CompileConfig::default();
+    let (logical_name, source) = match read_input(path, config.max_source_bytes) {
         Ok(input) => input,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
-    let CheckOutcome { sources, result } =
-        linen::check_with_config(&logical_name, &source, CompileConfig::default());
+    let CheckOutcome { sources, result } = linen::check_with_config(&logical_name, &source, config);
 
     match result {
         Ok(_) => ExitCode::SUCCESS,
@@ -90,7 +90,8 @@ fn run_from_args(arguments: &[OsString]) -> ExitCode {
 }
 
 fn run_render(options: RunOptions) -> ExitCode {
-    let (logical_name, source) = match read_input(&options.input) {
+    let compile_config = CompileConfig::default();
+    let (logical_name, source) = match read_input(&options.input, compile_config.max_source_bytes) {
         Ok(input) => input,
         Err(error) => {
             eprintln!("{error}");
@@ -119,12 +120,7 @@ fn run_render(options: RunOptions) -> ExitCode {
 
     let CompileOutcome {
         sources, result, ..
-    } = match linen::compile_with_config(
-        &logical_name,
-        &source,
-        CompileConfig::default(),
-        options.config,
-    ) {
+    } = match linen::compile_with_config(&logical_name, &source, compile_config, options.config) {
         Ok(outcome) => outcome,
         Err(error) => {
             eprintln!("error[E4000]: {error}");
@@ -171,6 +167,18 @@ fn run_render(options: RunOptions) -> ExitCode {
             );
             return ExitCode::from(2);
         }
+        (Err(linen::RenderError::VmCreate(linen::vm::VmCreateError::SizeOverflow)), _) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!("error[E4002]: VM buffer sizes overflow usize");
+            return ExitCode::from(2);
+        }
+        (Err(linen::RenderError::VmMemoryLimit { requested, limit }), _) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!(
+                "error[E4005]: VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            return ExitCode::from(2);
+        }
         (Err(linen::RenderError::Diagnostic(diagnostic)), _) => {
             let _ = fs::remove_file(&temporary_path);
             return source_error(&sources, &diagnostic);
@@ -214,8 +222,35 @@ fn publish_output(temporary: &Path, output: &Path, force: bool) -> io::Result<()
     fs::remove_file(temporary)
 }
 
-fn read_input(path: &Path) -> Result<(String, String), String> {
-    let source = fs::read_to_string(path)
+fn read_input(path: &Path, max_source_bytes: usize) -> Result<(String, String), String> {
+    let file = File::open(path)
+        .map_err(|error| format!("error[E5000]: could not read '{}': {error}", path.display()))?;
+    let read_limit = u64::try_from(max_source_bytes)
+        .ok()
+        .and_then(|limit| limit.checked_add(1))
+        .unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    file.take(read_limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("error[E5000]: could not read '{}': {error}", path.display()))?;
+    if bytes.len() > max_source_bytes {
+        if let Err(error) = std::str::from_utf8(&bytes[..max_source_bytes])
+            && error.error_len().is_some()
+        {
+            return Err(format!(
+                "error[E5000]: could not read '{}': {error}",
+                path.display()
+            ));
+        }
+        let logical_name = path
+            .file_name()
+            .map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy());
+        return Err(format!(
+            "error[E1002]: source '{logical_name}' contains at least {} bytes, exceeding the configured limit of {max_source_bytes}",
+            bytes.len()
+        ));
+    }
+    let source = String::from_utf8(bytes)
         .map_err(|error| format!("error[E5000]: could not read '{}': {error}", path.display()))?;
     let file_name = path.file_name().ok_or_else(|| {
         format!(
@@ -346,6 +381,7 @@ impl RunOptions {
             block_size: block_size.unwrap_or(128),
             max_output_seconds: max_seconds.unwrap_or(600),
             max_delay_buffer_bytes: 64 * 1024 * 1024,
+            max_vm_memory_bytes: 64 * 1024 * 1024,
         };
         config.validate().map_err(ArgumentError::Config)?;
 

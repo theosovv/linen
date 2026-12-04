@@ -6,7 +6,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6 are complete. The implemented path is `source → Typed AST → IR → bytecode → block VM → WAV`. Corrective stage **6H is specified but not implemented**, and **Linen Core 0.1.0 has not been released**. The 0.9.0 specification documents the new direction; it does not claim new runtime functionality.
+> **Current status:** stages 0–6 and corrective **6H** are complete. The implemented path is `source → Typed AST → IR → bytecode → block VM → WAV`. The next stage is **7A**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -40,23 +40,24 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
-- Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, and structured non-finite-sample diagnostics.
+- Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
+- Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
 - `linen check` and `linen run`, including configurable sample rate/block size/render limit and atomic output publication.
 - Integration, differential, property, compatibility, allocation, doctest, formatting, lint, and documentation checks, plus an independent test-only reference implementation.
 
 The stage-6 acceptance report recorded **297 integration tests + 3 allocation tests**. Those are historical baseline results, not a substitute for the corrective reliability work below.
 
-## Current limitations and reliability caveats
+## Reliability baseline after 6H
 
-A later audit identified the following required **6H** work:
+Corrective **6H is complete**:
 
-1. Long left-deep binary/pipeline chains are not covered by the current parser depth metric and can expose recursive compiler/drop paths to stack overflow.
-2. Isolated steady-state allocation scenarios report zero heap allocations, but the process-wide allocation suite has reproduced run-to-run instability. A universal “the allocation suite always proves zero allocations” claim is therefore not currently justified.
-3. The library renderer writes each PCM16 sample with a separate `write_all` call (BUF-001).
-4. Source-byte, lexing-time token, structural AST, and combined audio buffer/register budgets are incomplete.
-5. The VM needs an explicit post-error contract: preferably poisoned until `reset()`, or a separately justified transactional rollback.
+1. Structural AST height, including binary/pipeline chains, is limited to 128 levels with `E1102`; debug/release subprocess regressions cover compiler traversals and drop.
+2. The allocation harness isolates the measured thread, warms the complete path, and includes same-thread and parallel controls. All five allocation tests passed five default, five serial, and five isolated repetitions each. This supports the measured VM scenarios, not an unbounded guarantee for arbitrary future hosts.
+3. The library renderer buffers PCM16 output and explicitly propagates write/flush errors without changing WAV bytes or atomic publication.
+4. Source bytes, tokens, AST nodes/depth, aggregate non-delay VM memory, and delay contents have explicit checked budgets and diagnostics.
+5. A dispatch error poisons the VM until `reset()`; pre-dispatch block validation does not. Reset restores the documented initial state.
 
-Release/platform/fuzz/documentation/benchmark verification also needs strengthening before Core 0.1. See the [current 6H stage document](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
+The local debug and release suites each passed **316 integration + 5 allocation tests** with no ignored tests. The 6H report contains the actual WAV/VM benchmark environment and measurements. Windows/macOS CI and full parser/compiler fuzzing remain separate release-foundation tasks; neither is claimed here.
 
 Not implemented yet: user multi-file modules, imports/exports, source stdlib, variants/records/`match`, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
@@ -82,6 +83,7 @@ The full project check set is:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
+cargo test --all-targets --locked --release
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 ```
@@ -121,6 +123,8 @@ The unstable Rust API currently exposes:
 - `create_vm(&program)` for a preallocated block VM;
 - `render(&program, writer)` for streaming WAV through `std::io::Write`.
 
+`CompileConfig` limits source bytes, tokens, and AST structure. `RenderConfig`/`VmConfig` carry the same sample rate, block size, delay budget, and 64 MiB non-delay VM working-memory budget into compilation and execution. `check` intentionally uses 48,000 Hz and does not apply protective render/VM budgets. After a dispatch runtime error, direct VM callers must call `reset()` before any retry, including an empty block; pre-dispatch block-size/layout errors do not poison the VM.
+
 `SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist.
 
 The future `ExecutableProgram → Engine → offline/realtime hosts` boundary is specified for 7D/7E but is not the current API.
@@ -131,8 +135,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 
 | Stage | Status | Intended result |
 | --- | --- | --- |
-| **6H — Reliability and release foundations** | **Next; specified, not implemented** | Stack/resource safety, stable allocation harness, buffered WAV, VM post-error contract |
-| **7A — Minimal modules** | Specified, not implemented | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
+| **6H — Reliability and release foundations** | **Complete** | Stack/resource safety, stable allocation harness, buffered WAV, VM poison/reset |
+| **7A — Minimal modules** | **Next; specified, not implemented** | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
 | **7B — Structured graph construction** | Specified, not implemented | Variants, records, exhaustive graph-construction `match` |
 | **7C — Kernel/numeric/stdlib gate** | Specified, not implemented | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
 | **7D — Executable/Engine/offline host** | Specified, not implemented | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
@@ -162,7 +166,7 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Explainable FM product concept](docs/explainable-fm.md).
 - [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
 - [Development process and current state](docs/development/README.md).
-- [Current stage 6H](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
+- [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
 - [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 

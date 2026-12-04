@@ -109,7 +109,7 @@ const DELAY_RESOURCES: ResourceModel = ResourceModel {
     state_bytes: size_of::<usize>(),
 };
 
-pub const BUILTINS: [BuiltinDescriptor; 15] = [
+pub static BUILTINS: [BuiltinDescriptor; 15] = [
     phase_builtin(BuiltinId::SINE, "sine"),
     phase_builtin(BuiltinId::PHASOR, "phasor"),
     phase_builtin(BuiltinId::SAW, "saw"),

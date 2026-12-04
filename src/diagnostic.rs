@@ -34,10 +34,12 @@ impl fmt::Display for Severity {
 pub enum ErrorCode {
     UnknownCharacter,
     InvalidNumberOrDuration,
+    SourceLimit,
     UnexpectedToken,
     MissingSemicolon,
     ExpressionDepthLimit,
     AstNodeLimit,
+    TokenLimit,
     DuplicateBinding,
     UnknownName,
     MissingOutput,
@@ -57,17 +59,20 @@ pub enum ErrorCode {
     RenderOverflow,
     RenderLimitExceeded,
     DelayMemoryLimit,
+    VmMemoryLimit,
     FileIo,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 29] = [
         Self::UnknownCharacter,
         Self::InvalidNumberOrDuration,
+        Self::SourceLimit,
         Self::UnexpectedToken,
         Self::MissingSemicolon,
         Self::ExpressionDepthLimit,
         Self::AstNodeLimit,
+        Self::TokenLimit,
         Self::DuplicateBinding,
         Self::UnknownName,
         Self::MissingOutput,
@@ -87,6 +92,7 @@ impl ErrorCode {
         Self::RenderOverflow,
         Self::RenderLimitExceeded,
         Self::DelayMemoryLimit,
+        Self::VmMemoryLimit,
         Self::FileIo,
     ];
 
@@ -94,10 +100,12 @@ impl ErrorCode {
         match self {
             Self::UnknownCharacter => "E1000",
             Self::InvalidNumberOrDuration => "E1001",
+            Self::SourceLimit => "E1002",
             Self::UnexpectedToken => "E1100",
             Self::MissingSemicolon => "E1101",
             Self::ExpressionDepthLimit => "E1102",
             Self::AstNodeLimit => "E1103",
+            Self::TokenLimit => "E1104",
             Self::DuplicateBinding => "E2000",
             Self::UnknownName => "E2001",
             Self::MissingOutput => "E2002",
@@ -117,6 +125,7 @@ impl ErrorCode {
             Self::RenderOverflow => "E4002",
             Self::RenderLimitExceeded => "E4003",
             Self::DelayMemoryLimit => "E4004",
+            Self::VmMemoryLimit => "E4005",
             Self::FileIo => "E5000",
         }
     }
