@@ -5,4 +5,4 @@ let out = feedback(previous, 0) {
   input + delay(previous, 0.3) * 0.4
 };
 
-render 120s;
+render 1ms;
