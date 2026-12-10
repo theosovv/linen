@@ -1,0 +1,1 @@
+export let scale = (input: Sig, amount: Sig): Sig => input * amount;

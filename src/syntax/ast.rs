@@ -2,6 +2,42 @@ use crate::source::SourceSpan;
 
 use super::DurationUnit;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ModuleKind {
+    Entry,
+    Library,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Module {
+    pub imports: Vec<ImportDecl>,
+    pub declarations: Vec<ModuleTopDecl>,
+    pub render: Option<RenderDecl>,
+    pub span: SourceSpan,
+    pub token_count: usize,
+    pub node_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleTopDecl {
+    pub exported: bool,
+    pub declaration: TopDecl,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImportDecl {
+    pub path: ModulePathLiteral,
+    pub alias: Identifier,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModulePathLiteral {
+    pub value: String,
+    pub span: SourceSpan,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub declarations: Vec<TopDecl>,
@@ -73,6 +109,8 @@ pub struct RenderDecl {
 pub struct Identifier {
     pub name: String,
     pub span: SourceSpan,
+    pub member_span: SourceSpan,
+    pub namespace: Option<Box<Identifier>>,
 }
 
 impl Identifier {
@@ -80,6 +118,18 @@ impl Identifier {
         Self {
             name: name.into(),
             span,
+            member_span: span,
+            namespace: None,
+        }
+    }
+
+    pub fn qualified(namespace: Self, name: Self, span: SourceSpan) -> Self {
+        debug_assert!(namespace.namespace.is_none());
+        Self {
+            name: name.name,
+            span,
+            member_span: name.span,
+            namespace: Some(Box::new(namespace)),
         }
     }
 }

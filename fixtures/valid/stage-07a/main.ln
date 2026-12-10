@@ -1,0 +1,5 @@
+use "lib/math.ln" as math;
+use "lib/osc.ln" as osc;
+
+let out = osc.tone(480) |> math.scale(0.5);
+render 1ms;

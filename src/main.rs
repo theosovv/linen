@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linen::{
-    CheckOutcome, CompileConfig, CompileError, CompileOutcome, Diagnostic, RenderConfig,
-    RenderConfigError, SourceMap,
+    CompileConfig, Diagnostic, ModuleCompileError, ModuleError, ModulePath, ModuleProviderError,
+    ModuleSourceProvider, RenderConfig, RenderConfigError, SourceMap,
 };
 
 const HELP: &str = concat!(
@@ -61,11 +61,25 @@ fn run_check(path: &Path) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let CheckOutcome { sources, result } = linen::check_with_config(&logical_name, &source, config);
+    let mut provider = match FsModuleProvider::new(path, &logical_name, source) {
+        Ok(provider) => provider,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let outcome = {
+        let entry = provider.entry().clone();
+        linen::check_modules_with(&mut provider, &entry, config)
+    };
 
-    match result {
+    match outcome.result {
         Ok(_) => ExitCode::SUCCESS,
-        Err(diagnostic) => source_error(&sources, &diagnostic),
+        Err(ModuleError::Diagnostic(diagnostic)) => source_error(&outcome.sources, &diagnostic),
+        Err(ModuleError::Provider(error)) => {
+            eprintln!("{error}");
+            ExitCode::from(2)
+        }
     }
 }
 
@@ -118,19 +132,31 @@ fn run_render(options: RunOptions) -> ExitCode {
         }
     }
 
-    let CompileOutcome {
-        sources, result, ..
-    } = match linen::compile_with_config(&logical_name, &source, compile_config, options.config) {
-        Ok(outcome) => outcome,
+    let mut provider = match FsModuleProvider::new(&options.input, &logical_name, source) {
+        Ok(provider) => provider,
         Err(error) => {
-            eprintln!("error[E4000]: {error}");
+            eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
-    let program = match result {
+    let outcome = {
+        let entry = provider.entry().clone();
+        match linen::compile_modules_with(&mut provider, &entry, compile_config, options.config) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                eprintln!("error[E4000]: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let program = match outcome.result {
         Ok(program) => program,
-        Err(CompileError::Diagnostic(diagnostic)) => {
-            return source_error(&sources, &diagnostic);
+        Err(ModuleCompileError::Diagnostic(diagnostic)) => {
+            return source_error(&outcome.sources, &diagnostic);
+        }
+        Err(ModuleCompileError::Provider(error)) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
         }
         Err(error) => {
             eprintln!("internal error: {error}");
@@ -181,7 +207,7 @@ fn run_render(options: RunOptions) -> ExitCode {
         }
         (Err(linen::RenderError::Diagnostic(diagnostic)), _) => {
             let _ = fs::remove_file(&temporary_path);
-            return source_error(&sources, &diagnostic);
+            return source_error(&outcome.sources, &diagnostic);
         }
         (Err(error), _) => {
             let _ = fs::remove_file(&temporary_path);
@@ -259,6 +285,98 @@ fn read_input(path: &Path, max_source_bytes: usize) -> Result<(String, String), 
         )
     })?;
     Ok((file_name.to_string_lossy().into_owned(), source))
+}
+
+struct FsModuleProvider {
+    root: PathBuf,
+    entry: ModulePath,
+    pending_entry: Option<String>,
+}
+
+impl FsModuleProvider {
+    fn new(input: &Path, logical_name: &str, source: String) -> Result<Self, String> {
+        let entry = ModulePath::new(logical_name).map_err(|error| {
+            format!("error[E5000]: invalid entry module name '{logical_name}': {error}")
+        })?;
+        Ok(Self {
+            root: input
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_path_buf(),
+            entry,
+            pending_entry: Some(source),
+        })
+    }
+
+    const fn entry(&self) -> &ModulePath {
+        &self.entry
+    }
+
+    fn read_dependency(
+        root: &Path,
+        logical: &ModulePath,
+        max_bytes: usize,
+    ) -> Result<Option<String>, ModuleProviderError> {
+        let path = root.join(logical.as_str());
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(ModuleProviderError::new(format!(
+                    "error[E5000]: could not read '{}': {error}",
+                    path.display()
+                )));
+            }
+        };
+        let read_limit = u64::try_from(max_bytes)
+            .ok()
+            .and_then(|limit| limit.checked_add(1))
+            .unwrap_or(u64::MAX);
+        let mut bytes = Vec::new();
+        file.take(read_limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                ModuleProviderError::new(format!(
+                    "error[E5000]: could not read '{}': {error}",
+                    path.display()
+                ))
+            })?;
+        if bytes.len() > max_bytes {
+            if let Err(error) = std::str::from_utf8(&bytes[..max_bytes])
+                && error.error_len().is_some()
+            {
+                return Err(ModuleProviderError::new(format!(
+                    "error[E5000]: could not read '{}': {error}",
+                    path.display()
+                )));
+            }
+            return Err(ModuleProviderError::new(format!(
+                "error[E1002]: source '{logical}' contains at least {} bytes, exceeding the remaining aggregate limit of {max_bytes}",
+                bytes.len()
+            )));
+        }
+        String::from_utf8(bytes).map(Some).map_err(|error| {
+            ModuleProviderError::new(format!(
+                "error[E5000]: could not read '{}': {error}",
+                path.display()
+            ))
+        })
+    }
+}
+
+impl ModuleSourceProvider for FsModuleProvider {
+    fn read_module(
+        &mut self,
+        path: &ModulePath,
+        max_bytes: usize,
+    ) -> Result<Option<String>, ModuleProviderError> {
+        if path == &self.entry
+            && let Some(source) = self.pending_entry.take()
+        {
+            return Ok(Some(source));
+        }
+        Self::read_dependency(&self.root, path, max_bytes)
+    }
 }
 
 fn source_error(sources: &SourceMap, diagnostic: &Diagnostic) -> ExitCode {

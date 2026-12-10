@@ -4,8 +4,12 @@ use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     bytecode::{self, BytecodeVerifyError},
     ir::{self, IrVerifyError},
+    module::{
+        self, ModuleGraph, ModuleLimits, ModuleLoadError, ModulePath, ModuleProviderError,
+        ModuleSourceProvider, ModuleSourceSet,
+    },
     render::{CompiledProgram, RenderConfig, RenderConfigError},
-    sema::{FunctionLimits, SymbolStorage, check_program},
+    sema::{self, FunctionLimits, SymbolStorage, TypedModuleGraph, check_program},
     source::{SourceId, SourceMap, SourceSpan},
     syntax::{ParserConfig, Program, parse_with_config},
     vm::{Vm, VmConfig, VmCreateError},
@@ -16,6 +20,7 @@ pub struct CompileConfig {
     pub max_source_bytes: usize,
     pub parser: ParserConfig,
     pub functions: FunctionLimits,
+    pub modules: ModuleLimits,
 }
 
 impl Default for CompileConfig {
@@ -24,6 +29,7 @@ impl Default for CompileConfig {
             max_source_bytes: 16 * 1024 * 1024,
             parser: ParserConfig::default(),
             functions: FunctionLimits::default(),
+            modules: ModuleLimits::default(),
         }
     }
 }
@@ -69,6 +75,134 @@ pub struct CompileOutcome {
     pub sources: SourceMap,
     pub symbols: SymbolStorage,
     pub result: Result<CompiledProgram, CompileError>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleCheckOutcome {
+    pub sources: SourceMap,
+    pub symbols: SymbolStorage,
+    pub result: Result<TypedModuleGraph, ModuleError>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleCompileOutcome {
+    pub sources: SourceMap,
+    pub symbols: SymbolStorage,
+    pub result: Result<CompiledProgram, ModuleCompileError>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ModuleError {
+    Diagnostic(Diagnostic),
+    Provider(ModuleProviderError),
+}
+
+impl ModuleError {
+    pub const fn as_diagnostic(&self) -> Option<&Diagnostic> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::Provider(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for ModuleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diagnostic(diagnostic) => diagnostic.fmt(formatter),
+            Self::Provider(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for ModuleError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::Provider(error) => Some(error),
+        }
+    }
+}
+
+impl From<Diagnostic> for ModuleError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::Diagnostic(diagnostic)
+    }
+}
+
+impl From<ModuleLoadError> for ModuleError {
+    fn from(error: ModuleLoadError) -> Self {
+        match error {
+            ModuleLoadError::Diagnostic(diagnostic) => Self::Diagnostic(diagnostic),
+            ModuleLoadError::Provider(error) => Self::Provider(error),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModuleCompileError {
+    Diagnostic(Diagnostic),
+    Provider(ModuleProviderError),
+    IrVerify(IrVerifyError),
+    BytecodeVerify(BytecodeVerifyError),
+}
+
+impl ModuleCompileError {
+    pub const fn as_diagnostic(&self) -> Option<&Diagnostic> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::Provider(_) | Self::IrVerify(_) | Self::BytecodeVerify(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for ModuleCompileError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Diagnostic(diagnostic) => diagnostic.fmt(formatter),
+            Self::Provider(error) => error.fmt(formatter),
+            Self::IrVerify(error) => error.fmt(formatter),
+            Self::BytecodeVerify(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for ModuleCompileError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::Provider(error) => Some(error),
+            Self::IrVerify(error) => Some(error),
+            Self::BytecodeVerify(error) => Some(error),
+        }
+    }
+}
+
+impl From<Diagnostic> for ModuleCompileError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::Diagnostic(diagnostic)
+    }
+}
+
+impl From<ModuleError> for ModuleCompileError {
+    fn from(error: ModuleError) -> Self {
+        match error {
+            ModuleError::Diagnostic(diagnostic) => Self::Diagnostic(diagnostic),
+            ModuleError::Provider(error) => Self::Provider(error),
+        }
+    }
+}
+
+impl From<IrVerifyError> for ModuleCompileError {
+    fn from(error: IrVerifyError) -> Self {
+        Self::IrVerify(error)
+    }
+}
+
+impl From<BytecodeVerifyError> for ModuleCompileError {
+    fn from(error: BytecodeVerifyError) -> Self {
+        Self::BytecodeVerify(error)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -237,6 +371,81 @@ impl CompileSession {
     }
 }
 
+fn check_loaded_modules(
+    session: &mut CompileSession,
+    loaded: Result<ModuleGraph, ModuleLoadError>,
+    sample_rate: u32,
+) -> Result<TypedModuleGraph, ModuleError> {
+    let graph = loaded.map_err(ModuleError::from)?;
+    sema::check_modules(
+        &graph,
+        &mut session.symbols,
+        sample_rate,
+        session.config.functions,
+    )
+    .map_err(ModuleError::Diagnostic)
+}
+
+fn check_module_sources(
+    session: &mut CompileSession,
+    supplied: &ModuleSourceSet,
+    sample_rate: u32,
+) -> Result<TypedModuleGraph, ModuleError> {
+    let loaded = module::load_module_graph(
+        supplied,
+        &mut session.sources,
+        session.config.max_source_bytes,
+        session.config.parser,
+        session.config.modules,
+    );
+    check_loaded_modules(session, loaded, sample_rate)
+}
+
+fn check_module_provider<P: ModuleSourceProvider>(
+    session: &mut CompileSession,
+    provider: &mut P,
+    entry: &ModulePath,
+    sample_rate: u32,
+) -> Result<TypedModuleGraph, ModuleError> {
+    let loaded = module::load_module_graph_with(
+        provider,
+        entry,
+        &mut session.sources,
+        session.config.max_source_bytes,
+        session.config.parser,
+        session.config.modules,
+    );
+    check_loaded_modules(session, loaded, sample_rate)
+}
+
+fn compile_typed_modules(
+    session: &CompileSession,
+    typed_graph: &TypedModuleGraph,
+    render_config: RenderConfig,
+) -> Result<CompiledProgram, ModuleCompileError> {
+    let typed = typed_graph.entry_program();
+    let output_origin = typed
+        .bindings()
+        .into_iter()
+        .find(|binding| binding.id == typed.output)
+        .expect("typed module output must refer to an entry binding")
+        .value
+        .span;
+    let graph = ir::lower_modules(typed_graph, render_config.sample_rate);
+    ir::verify(&graph, &session.sources)?;
+    ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
+    let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
+    bytecode::verify(&bytecode)?;
+    bytecode::verify_origins(&bytecode, &session.sources)?;
+
+    Ok(CompiledProgram {
+        typed,
+        ir: graph,
+        bytecode,
+        config: render_config,
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionError {
     UnknownSource(SourceId),
@@ -320,6 +529,72 @@ pub fn compile_with_config(
     };
 
     Ok(CompileOutcome {
+        sources: session.sources,
+        symbols: session.symbols,
+        result,
+    })
+}
+
+pub fn check_modules(supplied: &ModuleSourceSet, config: CompileConfig) -> ModuleCheckOutcome {
+    let mut session = CompileSession::new(config);
+    let result = check_module_sources(&mut session, supplied, RenderConfig::default().sample_rate);
+    ModuleCheckOutcome {
+        sources: session.sources,
+        symbols: session.symbols,
+        result,
+    }
+}
+
+pub fn compile_modules(
+    supplied: &ModuleSourceSet,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    render_config.validate()?;
+    let mut session = CompileSession::new(config);
+    let result = check_module_sources(&mut session, supplied, render_config.sample_rate)
+        .map_err(ModuleCompileError::from)
+        .and_then(|typed_graph| compile_typed_modules(&session, &typed_graph, render_config));
+
+    Ok(ModuleCompileOutcome {
+        sources: session.sources,
+        symbols: session.symbols,
+        result,
+    })
+}
+
+pub fn check_modules_with<P: ModuleSourceProvider>(
+    provider: &mut P,
+    entry: &ModulePath,
+    config: CompileConfig,
+) -> ModuleCheckOutcome {
+    let mut session = CompileSession::new(config);
+    let result = check_module_provider(
+        &mut session,
+        provider,
+        entry,
+        RenderConfig::default().sample_rate,
+    );
+    ModuleCheckOutcome {
+        sources: session.sources,
+        symbols: session.symbols,
+        result,
+    }
+}
+
+pub fn compile_modules_with<P: ModuleSourceProvider>(
+    provider: &mut P,
+    entry: &ModulePath,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    render_config.validate()?;
+    let mut session = CompileSession::new(config);
+    let result = check_module_provider(&mut session, provider, entry, render_config.sample_rate)
+        .map_err(ModuleCompileError::from)
+        .and_then(|typed_graph| compile_typed_modules(&session, &typed_graph, render_config));
+
+    Ok(ModuleCompileOutcome {
         sources: session.sources,
         symbols: session.symbols,
         result,

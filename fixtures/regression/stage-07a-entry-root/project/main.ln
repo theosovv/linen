@@ -1,0 +1,3 @@
+use "../shared.ln" as shared;
+let out = shared.value;
+render 1ms;

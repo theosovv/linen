@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use crate::{
-    source::SourceSpan,
+    module::{ModuleId, ModulePath},
+    source::{SourceId, SourceSpan},
     syntax::{BinaryOp, DurationLiteral, Identifier, TypeAnnotation, UnaryOp},
 };
 
@@ -23,7 +26,7 @@ impl BindingId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FunctionId(usize);
 
 impl FunctionId {
@@ -105,6 +108,60 @@ impl TypedProgram {
             Some(function)
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedModuleGraph {
+    pub entry: ModuleId,
+    pub modules: Vec<TypedModule>,
+    pub output: BindingId,
+    pub render: TypedRender,
+    pub span: SourceSpan,
+}
+
+impl TypedModuleGraph {
+    pub fn get(&self, id: ModuleId) -> Option<&TypedModule> {
+        self.modules.get(id.index())
+    }
+
+    pub fn entry_program(&self) -> TypedProgram {
+        let entry = self
+            .get(self.entry)
+            .expect("the typed entry module must belong to its graph");
+        TypedProgram {
+            declarations: entry
+                .declarations
+                .iter()
+                .map(|declaration| declaration.declaration.clone())
+                .collect(),
+            output: self.output,
+            render: self.render.clone(),
+            span: self.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedModule {
+    pub id: ModuleId,
+    pub path: ModulePath,
+    pub source: SourceId,
+    pub declarations: Vec<TypedModuleTopDecl>,
+    pub exports: BTreeMap<String, ExportedSymbol>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedModuleTopDecl {
+    pub exported: bool,
+    pub declaration: TypedTopDecl,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportedSymbol {
+    Value(BindingId),
+    Function(FunctionId),
 }
 
 #[derive(Clone, Debug, PartialEq)]

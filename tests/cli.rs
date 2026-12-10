@@ -642,3 +642,131 @@ fn spec_6h_4_vm_size_overflow_is_e4002_exit_2_without_publishing_output() {
     assert!(!output_path.exists());
     assert_no_temporary_files(&input);
 }
+
+#[test]
+fn spec_9_stage7a_cli_modules_render_identical_wav_across_processes_and_blocks() {
+    let project = TempSource::new(
+        "modules",
+        include_str!("../fixtures/valid/stage-07a/main.ln"),
+    );
+    let lib = project.directory.join("lib");
+    fs::create_dir_all(&lib).expect("the module directory should be created");
+    fs::write(
+        lib.join("math.ln"),
+        include_str!("../fixtures/valid/stage-07a/lib/math.ln"),
+    )
+    .expect("the math module should be written");
+    fs::write(
+        lib.join("osc.ln"),
+        include_str!("../fixtures/valid/stage-07a/lib/osc.ln"),
+    )
+    .expect("the oscillator module should be written");
+
+    let check = run(&["check", project.path().to_str().unwrap()]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    assert!(stdout(&check).is_empty());
+    assert!(stderr(&check).is_empty());
+
+    let first = project.directory.join("first.wav");
+    let second = project.directory.join("second.wav");
+    let first_output = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        first.to_str().unwrap(),
+        "--block-size",
+        "128",
+    ]);
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        stderr(&first_output)
+    );
+    assert!(stdout(&first_output).contains("samples: 48"));
+
+    let second_output = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        second.to_str().unwrap(),
+        "--block-size",
+        "1",
+    ]);
+    assert!(
+        second_output.status.success(),
+        "stderr: {}",
+        stderr(&second_output)
+    );
+    let first_bytes = fs::read(first).expect("the first WAV should exist");
+    let second_bytes = fs::read(second).expect("the second WAV should exist");
+    assert_eq!(first_bytes.len(), 44 + 48 * 2);
+    assert_eq!(first_bytes, second_bytes);
+}
+
+#[test]
+fn spec_6_1_stage7a_missing_dependency_is_a_source_diagnostic() {
+    let project = TempSource::new(
+        "missing-module",
+        "use \"missing.ln\" as missing; let out = 1; render 1ms;",
+    );
+    let output = run(&["check", project.path().to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("error[E2201]"));
+    assert!(stderr(&output).contains("missing-module.ln:1:5"));
+    assert!(!stderr(&output).contains(project.directory.to_str().unwrap()));
+}
+
+#[test]
+fn spec_6_1_stage7a_dependency_io_error_is_not_missing_module() {
+    let project = TempSource::new(
+        "invalid-dependency",
+        "use \"lib.ln\" as lib; let out = 1; render 1ms;",
+    );
+    fs::write(project.directory.join("lib.ln"), [0xff]).expect("invalid UTF-8 fixture");
+    let output = run(&["check", project.path().to_str().unwrap()]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("error[E5000]"));
+    assert!(!stderr(&output).contains("error[E2201]"));
+}
+
+#[test]
+fn spec_6_1_stage7a_module_runtime_error_preserves_existing_output() {
+    let project = TempSource::new(
+        "module-atomic",
+        concat!(
+            "use \"lib.ln\" as lib; let zero = sine(0); ",
+            "let out = lib.run(1 / zero); render 1ms;"
+        ),
+    );
+    fs::write(
+        project.directory.join("lib.ln"),
+        "export let run = (frequency: Sig): Sig => sine(frequency);",
+    )
+    .expect("the runtime module should be written");
+    let output_path = project.directory.join("output.wav");
+    fs::write(&output_path, b"previous output").expect("existing output should be written");
+
+    let output = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        output_path.to_str().unwrap(),
+        "--force",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("error[E4001]"));
+    assert!(stderr(&output).contains("lib.ln:1:"));
+    assert_eq!(
+        fs::read(&output_path).expect("existing output should remain"),
+        b"previous output"
+    );
+    let temporary_left = fs::read_dir(&project.directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
+    assert!(!temporary_left);
+}

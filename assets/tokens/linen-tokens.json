@@ -1,0 +1,65 @@
+{
+  "brand": {
+    "name": "linen",
+    "logo": "Woven L",
+    "wordmark": "lowercase",
+    "clearSpace": "2u, where u = main thread width",
+    "minimumStandardSizePx": 24,
+    "responsiveSmallSizePx": 16
+  },
+  "color": {
+    "light": {
+      "canvas": "#F4F1E9",
+      "surface": "#FFFEFA",
+      "text": "#142521",
+      "muted": "#6E7B74",
+      "brand": "#176957",
+      "accent": "#C58B45"
+    },
+    "dark": {
+      "canvas": "#101816",
+      "surface": "#17231F",
+      "text": "#FFFEFA",
+      "muted": "#8FAF9E",
+      "brand": "#83C5A7",
+      "accent": "#D3AE79"
+    },
+    "semantic": {
+      "sig": "#4B78C2",
+      "modulation": "#8B6BB1",
+      "feedback": "#C58B45",
+      "probe": "#D3AE79",
+      "error": "#C6534C"
+    }
+  },
+  "typography": {
+    "ui": "Onest",
+    "code": "JetBrains Mono",
+    "wordmark": "Onest 560, outlined in SVG"
+  },
+  "graph": {
+    "audio": {
+      "line": "solid",
+      "marker": "arrow"
+    },
+    "modulation": {
+      "line": "solid",
+      "marker": "diamond"
+    },
+    "feedback": {
+      "line": "dash",
+      "delay": "explicit 1 sample"
+    },
+    "probe": {
+      "line": "dot",
+      "marker": "oval"
+    }
+  },
+  "logoFiles": {
+    "standard": "svg/woven-l-standard.svg",
+    "small": "svg/woven-l-small.svg",
+    "horizontal": "svg/linen-horizontal.svg",
+    "vertical": "svg/linen-vertical.svg",
+    "favicon": "svg/favicon.svg"
+  }
+}

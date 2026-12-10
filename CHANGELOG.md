@@ -6,6 +6,8 @@
 
 ### Added
 
+- Production-реализация 7A по ADR 0022: namespace imports/exports, canonical importer-relative paths, deterministic source-provider loading, cross-module resolved IDs/origins, first-use module evaluation и aggregate source/token/AST/module budgets. CLI `check`/`run` загружает dependencies через explicit filesystem provider с source/host error separation и atomic WAV. Все четыре заглушки удалены. Debug и release проходят по **348 integration + 5 allocation tests (353 total)**, 0 failed/ignored. Этап 7A завершён 2026-12-10; следующий — 7B.
+
 - Production-реализация 6H по ADR 0021: structural height для binary/pipeline с `E1102`, source/token/non-delay VM budgets с `E1002`/`E1104`/`E4005`, poisoned-until-reset VM, thread-isolated allocation controls, buffered PCM16 с explicit flush и release checks в CI. Debug и release проходят по 316 integration + 5 allocation tests (321 total), allocation modes — 35/35 запусков. WAV hash сохранён; фактические before/after и VM-only measurements записаны в stage report.
 
 - Спецификация 0.10.0 и ADR 0021 для 6H: фактическая structural depth с `E1102`, source/token/non-delay VM budgets с `E1002`/`E1104`/`E4005`, poisoned VM/reset, thread-isolated allocation harness и buffered PCM16/flush contracts. На момент этой записи production-приёмка 6H ещё не заявлена; фактические результаты фиксируются отдельно.
@@ -61,7 +63,13 @@
 - Ручные lexer/parser, tokens/AST, `ParserConfig`, source diagnostics и рабочая команда `check` для этапа 1.
 - Fixtures и независимые lexer/parser/diagnostics/CLI contract tests.
 
+- Подготовительная спецификация 0.11.0 и ADR 0022 для 7A: namespace-only imports/exports, importer-relative canonical paths, builtin-only prelude, first-use module evaluation, deterministic loading и aggregate budgets. Подготавливаются mechanical scaffold и independent contract tests с четырьмя документированными заглушками; production 7A не реализован и этап не завершён.
+
+- Подготовительный test-facing каркас 7A: ModulePath/SourceSet/Graph и AST/Typed AST representations, quoted-path/dot lexing, семь diagnostic codes, aggregate config/outcome plumbing, 23 integration tests и три fixture files. Module suite — 6 passed, 17 expected failed только на parser/loader stubs; aggregate — 339 integration + 5 allocation tests, 327 passed, 17 expected failed, 0 ignored. Все 316 прежних integration + 5 allocation tests проходят. Это не production-завершение 7A.
+
 ### Fixed
+
+- Этап 7A: direct call теперь заряжает ровно один AST node после разбора аргументов, а preliminary callee identifier не расходует budget. Добавлены `fixtures/regression/stage-07a-direct-call-node-budget.ln`, exact/over checks и primary-span regression; существующие defaults и прежние programs сохраняются.
 
 - Release verification 6H выявила потерю pointer identity у `BUILTINS`, объявленных `const` и материализованных в разных release paths. Таблица стала immutable `static`; исходный pointer-identity assertion не ослаблен и проходит в debug/release.
 
@@ -96,6 +104,8 @@
 
 ### Completed
 
+- Этап 7A завершён 2026-12-10 по спецификации 0.11.0 и ADR 0022. Minimal modules, deterministic loading, cross-file diagnostics/origins, aggregate budgets и real CLI check/run реализованы; все четыре заглушки удалены. Debug/release по 348 integration + 5 allocation tests (353 total), 0 failed/ignored. Этап 7B не начинался.
+
 - Этап 6H завершён 2026-12-04 по спецификации 0.10.0 и ADR 0021. Все 6H.1–6H.5 реализованы; debug/release suites, 35 allocation repetitions, CLI atomic/repeated-process, docs/rustdoc и WAV compatibility проверены. BUF-001 и VM-only benchmarks выполнены на задокументированном окружении. 7A не включён. Windows/macOS CI и полноценный fuzzing остаются отдельными SHOULD-задачами и не заявляются выполненными.
 
 - Этап 6 завершён 2026-12-04 по спецификации 0.8.0 и ADR 0008/0017: one-pole/RBJ lowpass, static delay с total memory budget и feedback реализованы; все девять заглушек удалены, review-дефекты diagnostic order и delay-size overflow исправлены. Все 297 integration + 3 allocation tests (300 total), общий набор и реальные CLI/WAV/atomic/determinism сценарии проходят.
@@ -110,6 +120,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.11.0/ADR 0022 задаёт module grammar только на новом multi-source path. Прежние валидные однофайловые programs, diagnostics, samples, WAV и CLI flags сохраняются; новые tokens влияют лишь на ранее невалидные inputs. Добавлены `E1003`, `E1105`, `E1106`, `E2200`–`E2203`; старые коды не переиспользованы. Подготовительный scaffold не менял existing CLI; production 7A затем подключил его через explicit host provider и прошёл compatibility/real CLI checks.
 
 - Спецификация 0.10.0 сознательно ограничивает expressions structural height 128 уровнями с `E1102`, включая ранее неучтённые left-deep binary/pipeline chains. После runtime dispatch error нестабильный VM API требует `reset()` перед retry. Programs внутри лимита, WAV bytes, diagnostics, frame indices, CLI flags и fresh-VM rendering сохраняются; новых зависимостей нет.
 

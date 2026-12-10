@@ -2,8 +2,9 @@ use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     source::{SourceId, SourceSpan},
     syntax::{
-        BinaryOp, DurationLiteral, Expr, ExprKind, FunctionDecl, Identifier, LetDecl, Parameter,
-        RenderDecl, TokenKind, TopDecl, TypeAnnotation, TypeName, UnaryOp,
+        BinaryOp, DurationLiteral, Expr, ExprKind, FunctionDecl, Identifier, ImportDecl, LetDecl,
+        Module, ModuleKind, ModulePathLiteral, ModuleTopDecl, Parameter, RenderDecl, TokenKind,
+        TopDecl, TypeAnnotation, TypeName, UnaryOp,
     },
 };
 
@@ -41,6 +42,32 @@ pub fn parse_with_config(
     parse_tokens_with_config(&tokens, source_id, config)
 }
 
+pub fn parse_module(
+    source: &str,
+    source_id: SourceId,
+    kind: ModuleKind,
+) -> Result<Module, Diagnostic> {
+    parse_module_with_config(source, source_id, kind, ParserConfig::default())
+}
+
+pub fn parse_module_with_config(
+    source: &str,
+    source_id: SourceId,
+    kind: ModuleKind,
+    config: ParserConfig,
+) -> Result<Module, Diagnostic> {
+    let tokens = Lexer::new(source, source_id)
+        .with_max_tokens(config.max_tokens)
+        .tokenize()?;
+    let token_count = tokens.len();
+    let mut parser = Parser::new(&tokens, source_id, config);
+    parser.allow_qualified_names = true;
+    let mut module = parser.parse_module(kind)?;
+    module.token_count = token_count;
+    module.node_count = parser.nodes;
+    Ok(module)
+}
+
 pub fn parse_tokens(tokens: &[Token], source_id: SourceId) -> Result<Program, Diagnostic> {
     parse_tokens_with_config(tokens, source_id, ParserConfig::default())
 }
@@ -59,6 +86,7 @@ pub struct Parser<'tokens> {
     current: usize,
     expression_depth: usize,
     nodes: usize,
+    allow_qualified_names: bool,
     config: ParserConfig,
 }
 
@@ -70,8 +98,206 @@ impl<'tokens> Parser<'tokens> {
             current: 0,
             expression_depth: 0,
             nodes: 0,
+            allow_qualified_names: false,
             config,
         }
+    }
+
+    fn parse_module(&mut self, kind: ModuleKind) -> Result<Module, Diagnostic> {
+        if let Some(token) = self
+            .tokens
+            .iter()
+            .find(|token| token.span.source() != self.source_id)
+        {
+            return Err(self.unexpected_token(Some(token), Some("tokens from the expected source")));
+        }
+
+        let mut imports = Vec::new();
+        while matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Use)) {
+            imports.push(self.parse_import_decl()?);
+        }
+
+        let mut declarations = Vec::new();
+        while matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::Let | TokenKind::Export)
+        ) {
+            declarations.push(self.parse_module_top_decl()?);
+        }
+
+        if kind == ModuleKind::Library {
+            if let Some(token) = self.peek()
+                && token.kind == TokenKind::Render
+            {
+                return Err(Diagnostic::error(
+                    ErrorCode::MissingOrMisplacedRender,
+                    "library module cannot contain a render declaration",
+                    DiagnosticLabel::new(token.span, "render is allowed only in the entry module"),
+                ));
+            }
+            if !self.is_at_end() {
+                return Err(self.unexpected_token(
+                    self.peek(),
+                    Some("an import, declaration, or end of the library module"),
+                ));
+            }
+            let start_span = imports
+                .first()
+                .map(|import| import.span)
+                .or_else(|| declarations.first().map(|declaration| declaration.span))
+                .unwrap_or_else(|| self.eof_span());
+            let end_span = declarations
+                .last()
+                .map_or(start_span, |declaration| declaration.span);
+            return Ok(Module {
+                imports,
+                declarations,
+                render: None,
+                span: self.span_between(start_span, end_span)?,
+                token_count: 0,
+                node_count: 0,
+            });
+        }
+
+        if self.is_at_end() {
+            return Err(Diagnostic::error(
+                ErrorCode::MissingOrMisplacedRender,
+                "missing render declaration",
+                DiagnosticLabel::new(
+                    self.eof_span(),
+                    "expected a render declaration at the end of the entry module",
+                ),
+            ));
+        }
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::Render)
+        ) {
+            return Err(self.unexpected_token(
+                self.peek(),
+                Some("an import, declaration, or render declaration"),
+            ));
+        }
+
+        let render_keyword_span = self.span_here();
+        let render = self.parse_render_decl()?;
+        if let Some(token) = self.peek()
+            && token.kind != TokenKind::Eof
+        {
+            return Err(Diagnostic::error(
+                ErrorCode::MissingOrMisplacedRender,
+                "render declaration must be the last declaration",
+                DiagnosticLabel::new(
+                    render_keyword_span,
+                    "this render is followed by another declaration",
+                ),
+            )
+            .with_secondary(DiagnosticLabel::new(
+                token.span,
+                "move this declaration before the render declaration",
+            )));
+        }
+
+        let mut first_out: Option<SourceSpan> = None;
+        for declaration in &declarations {
+            let TopDecl::Let(binding) = &declaration.declaration else {
+                continue;
+            };
+            if binding.name.name != "out" {
+                continue;
+            }
+            if let Some(first_out) = first_out {
+                return Err(Diagnostic::error(
+                    ErrorCode::MultipleOutputs,
+                    "multiple out bindings",
+                    DiagnosticLabel::new(binding.name.span, "the second out binding is here"),
+                )
+                .with_secondary(DiagnosticLabel::new(
+                    first_out,
+                    "the first out binding is here",
+                )));
+            }
+            first_out = Some(binding.name.span);
+        }
+        if first_out.is_none() {
+            return Err(Diagnostic::error(
+                ErrorCode::MissingOutput,
+                "missing out binding",
+                DiagnosticLabel::new(
+                    render_keyword_span,
+                    "the entry module must contain exactly one out binding",
+                ),
+            ));
+        }
+
+        let start_span = imports
+            .first()
+            .map(|import| import.span)
+            .or_else(|| declarations.first().map(|declaration| declaration.span))
+            .unwrap_or(render_keyword_span);
+        let span = self.span_between(start_span, render.span)?;
+        Ok(Module {
+            imports,
+            declarations,
+            render: Some(render),
+            span,
+            token_count: 0,
+            node_count: 0,
+        })
+    }
+
+    fn parse_import_decl(&mut self) -> Result<ImportDecl, Diagnostic> {
+        self.count_declaration()?;
+        let keyword = self.expect(TokenKind::Use)?;
+        let path = match self.peek() {
+            Some(Token {
+                kind: TokenKind::ModulePath(value),
+                span,
+            }) => {
+                let path = ModulePathLiteral {
+                    value: value.clone(),
+                    span: *span,
+                };
+                self.advance();
+                path
+            }
+            _ => {
+                return Err(self.unexpected_token(self.peek(), Some("a quoted module path")));
+            }
+        };
+        self.expect(TokenKind::As)?;
+        let alias = self.expect_identifier()?;
+        let semicolon = self.expect_semicolon()?;
+        let span = self.span_between(keyword.span, semicolon.span)?;
+        Ok(ImportDecl { path, alias, span })
+    }
+
+    fn parse_module_top_decl(&mut self) -> Result<ModuleTopDecl, Diagnostic> {
+        let export = if matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::Export)
+        ) {
+            self.advance().map(|token| token.span)
+        } else {
+            None
+        };
+        if export.is_some() && !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Let))
+        {
+            return Err(self.unexpected_token(
+                self.tokens.get(self.current - 1),
+                Some("`let` after `export`"),
+            ));
+        }
+        let declaration = self.parse_top_decl()?;
+        let span = self.span_between(
+            export.unwrap_or_else(|| declaration.span()),
+            declaration.span(),
+        )?;
+        Ok(ModuleTopDecl {
+            exported: export.is_some(),
+            declaration,
+            span,
+        })
     }
 
     pub fn parse_program(&mut self) -> Result<Program, Diagnostic> {
@@ -321,7 +547,7 @@ impl<'tokens> Parser<'tokens> {
                 return Err(self.structural_depth_error(operator_span));
             }
 
-            let callee = self.expect_identifier()?;
+            let callee = self.expect_name()?;
             let left_span = left.span;
             let mut arguments = vec![left];
             let end_span = if matches!(
@@ -727,6 +953,26 @@ impl<'tokens> Parser<'tokens> {
         Err(self.unexpected_token(self.peek(), Some("Identifier")))
     }
 
+    fn expect_name(&mut self) -> Result<Identifier, Diagnostic> {
+        let first = self.expect_identifier()?;
+        if !self.allow_qualified_names
+            || !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Dot))
+        {
+            return Ok(first);
+        }
+
+        self.advance();
+        let member = self.expect_identifier()?;
+        let span = self.span_between(first.span, member.span)?;
+        if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Dot)) {
+            return Err(self.unexpected_token(
+                self.peek(),
+                Some("the end of a single-level qualified name"),
+            ));
+        }
+        Ok(Identifier::qualified(first, member, span))
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
         let token = self
             .peek()
@@ -740,11 +986,9 @@ impl<'tokens> Parser<'tokens> {
                 self.advance();
                 self.make_expr(ExprKind::Number(value), span, span)
             }
-            TokenKind::Identifier(value) => {
-                let identifier = Identifier::new(value.clone(), token.span);
-                let span = token.span;
-
-                self.advance();
+            TokenKind::Identifier(_) => {
+                let identifier = self.expect_name()?;
+                let span = identifier.span;
                 self.make_expr(ExprKind::Identifier(identifier), span, span)
             }
             TokenKind::LeftParen => self.parse_group(),
@@ -857,6 +1101,10 @@ impl<'tokens> Parser<'tokens> {
                 );
             }
         };
+        self.nodes = self
+            .nodes
+            .checked_sub(1)
+            .expect("a parsed call callee has one preliminary expression node");
         let mut arguments = Vec::new();
 
         if !matches!(
@@ -877,9 +1125,9 @@ impl<'tokens> Parser<'tokens> {
         let closing = self.expect(TokenKind::RightParen)?;
         let span = self.span_between(callee.span, closing.span)?;
 
+        let start_span = callee.span;
         let kind = ExprKind::Call { callee, arguments };
-        self.ensure_structural_depth(&kind, opening.span)?;
-        expr = Expr::new(kind, span);
+        expr = self.make_expr_with_depth_span(kind, span, start_span, opening.span)?;
 
         if matches!(
             self.peek().map(|token| &token.kind),

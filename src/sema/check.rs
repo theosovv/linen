@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
+    module::{ModuleGraph, ModuleId},
     source::SourceSpan,
     syntax::{
         BinaryOp, Expr, ExprKind, FunctionDecl, Identifier, LetDecl, Program, RenderDecl, TopDecl,
@@ -10,8 +11,10 @@ use crate::{
 };
 
 use super::{
-    BindingId, FunctionLimits, Scopes, SymbolStorage, Type, TypedBinding, TypedExpr, TypedExprKind,
-    TypedFunction, TypedParameter, TypedProgram, TypedRender, TypedTopDecl, builtin_by_name,
+    BindingId, ExportedSymbol, FunctionId, FunctionLimits, Scopes, SymbolStorage, Type,
+    TypedBinding, TypedExpr, TypedExprKind, TypedFunction, TypedModule, TypedModuleGraph,
+    TypedModuleTopDecl, TypedParameter, TypedProgram, TypedRender, TypedTopDecl, builtin_by_name,
+    resolve::Namespace,
 };
 
 fn duplicate_declaration(name: &Identifier, first_span: SourceSpan) -> Diagnostic {
@@ -29,23 +32,214 @@ fn duplicate_declaration(name: &Identifier, first_span: SourceSpan) -> Diagnosti
     ))
 }
 
-pub fn check_program(
-    program: &Program,
+fn semantic_order(graph: &ModuleGraph) -> Vec<ModuleId> {
+    fn visit(graph: &ModuleGraph, id: ModuleId, visited: &mut [bool], order: &mut Vec<ModuleId>) {
+        if visited[id.index()] {
+            return;
+        }
+        visited[id.index()] = true;
+        let module = graph.get(id).expect("a resolved module must exist");
+        for import in &module.imports {
+            visit(graph, import.target, visited, order);
+        }
+        order.push(id);
+    }
+
+    let mut visited = vec![false; graph.modules.len()];
+    let mut order = Vec::with_capacity(graph.modules.len());
+    visit(graph, graph.entry, &mut visited, &mut order);
+    order
+}
+
+fn typed_name(declaration: &TypedTopDecl) -> &Identifier {
+    match declaration {
+        TypedTopDecl::Binding(binding) => &binding.name,
+        TypedTopDecl::Function(function) => &function.name,
+    }
+}
+
+fn typed_export(declaration: &TypedTopDecl) -> ExportedSymbol {
+    match declaration {
+        TypedTopDecl::Binding(binding) => ExportedSymbol::Value(binding.id),
+        TypedTopDecl::Function(function) => ExportedSymbol::Function(function.id),
+    }
+}
+
+fn namespace_for(module: &TypedModule) -> Namespace {
+    let mut private = BTreeMap::new();
+    for declaration in &module.declarations {
+        if !declaration.exported {
+            let name = typed_name(&declaration.declaration);
+            private.insert(name.name.clone(), name.span);
+        }
+    }
+    Namespace {
+        exported: module.exports.clone(),
+        private,
+    }
+}
+
+pub fn check_modules(
+    graph: &ModuleGraph,
     symbols: &mut SymbolStorage,
     sample_rate: u32,
     limits: FunctionLimits,
-) -> Result<TypedProgram, Diagnostic> {
+) -> Result<TypedModuleGraph, Diagnostic> {
     symbols.clear();
-    let mut scopes = Scopes::new();
+    let order = semantic_order(graph);
     let mut constants = HashMap::new();
-    let mut declarations = Vec::with_capacity(program.declarations.len());
-    let mut declared_names: BTreeMap<String, SourceSpan> = BTreeMap::new();
     let mut functions = Vec::new();
     let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate);
+    let mut typed_by_id = BTreeMap::new();
     let mut output = None;
+    let mut render = None;
 
-    for top_declaration in &program.declarations {
-        match top_declaration {
+    for id in order {
+        let parsed = graph.get(id).expect("semantic order contains a module");
+        let mut scopes = Scopes::new();
+        let mut declared_names = BTreeMap::new();
+
+        for import in &parsed.imports {
+            if let Some(first_span) = declared_names.get(&import.alias.name).copied() {
+                return Err(duplicate_declaration(&import.alias, first_span));
+            }
+            let imported = typed_by_id
+                .get(&import.target)
+                .expect("dependency post-order provides the typed module");
+            scopes.define_namespace(import.alias.name.clone(), namespace_for(imported));
+            declared_names.insert(import.alias.name.clone(), import.alias.span);
+        }
+
+        let source_declarations: Vec<_> = parsed
+            .ast
+            .declarations
+            .iter()
+            .map(|declaration| &declaration.declaration)
+            .collect();
+        let declarations = check_declarations(
+            &source_declarations,
+            &mut DeclarationContext {
+                symbols,
+                scopes: &mut scopes,
+                constants: &mut constants,
+                functions: &mut functions,
+                evaluator: &mut evaluator,
+                declared_names: &mut declared_names,
+                entry: id == graph.entry,
+            },
+        )?;
+
+        if id == graph.entry {
+            let output_id = scopes.lookup_value("out").ok_or_else(|| {
+                let render = parsed
+                    .ast
+                    .render
+                    .as_ref()
+                    .expect("entry parser guarantees render");
+                Diagnostic::error(
+                    ErrorCode::MissingOutput,
+                    "missing required `out` binding",
+                    DiagnosticLabel::new(
+                        render.span,
+                        "add `let out = ...;` before this render declaration",
+                    ),
+                )
+            })?;
+            let output_type = symbols
+                .get(output_id)
+                .expect("the output binding must have a stored symbol")
+                .ty;
+            let channels = match output_type {
+                Type::Sig => 1,
+                Type::Stereo => 2,
+                Type::Float => unreachable!("output Float receives an explicit mono lift"),
+            };
+            output = Some(output_id);
+            render = Some(check_render(
+                parsed
+                    .ast
+                    .render
+                    .as_ref()
+                    .expect("entry parser guarantees render"),
+                sample_rate,
+                channels,
+            )?);
+        }
+
+        let mut exports = BTreeMap::new();
+        let declarations = declarations
+            .into_iter()
+            .zip(&parsed.ast.declarations)
+            .map(|(declaration, source)| {
+                if source.exported {
+                    exports.insert(
+                        typed_name(&declaration).name.clone(),
+                        typed_export(&declaration),
+                    );
+                }
+                TypedModuleTopDecl {
+                    exported: source.exported,
+                    declaration,
+                    span: source.span,
+                }
+            })
+            .collect();
+        typed_by_id.insert(
+            id,
+            TypedModule {
+                id,
+                path: parsed.path.clone(),
+                source: parsed.source,
+                declarations,
+                exports,
+                span: parsed.ast.span,
+            },
+        );
+    }
+
+    let modules = (0..graph.modules.len())
+        .map(|index| {
+            typed_by_id
+                .remove(&ModuleId::new(index))
+                .expect("every loaded module must be typed")
+        })
+        .collect();
+    Ok(TypedModuleGraph {
+        entry: graph.entry,
+        modules,
+        output: output.expect("entry output is checked"),
+        render: render.expect("entry render is checked"),
+        span: graph.entry_module().ast.span,
+    })
+}
+
+struct DeclarationContext<'a> {
+    symbols: &'a mut SymbolStorage,
+    scopes: &'a mut Scopes,
+    constants: &'a mut HashMap<BindingId, f64>,
+    functions: &'a mut Vec<TypedFunction>,
+    evaluator: &'a mut ExpansionEvaluator,
+    declared_names: &'a mut BTreeMap<String, SourceSpan>,
+    entry: bool,
+}
+
+fn check_declarations(
+    declarations: &[&TopDecl],
+    context: &mut DeclarationContext,
+) -> Result<Vec<TypedTopDecl>, Diagnostic> {
+    let DeclarationContext {
+        symbols,
+        scopes,
+        constants,
+        functions,
+        evaluator,
+        declared_names,
+        entry,
+    } = context;
+    let mut typed_declarations = Vec::with_capacity(declarations.len());
+
+    for top_declaration in declarations {
+        match *top_declaration {
             TopDecl::Function(function) => {
                 if let Some(first_span) = declared_names.get(&function.name.name).copied() {
                     return Err(duplicate_declaration(&function.name, first_span));
@@ -66,19 +260,13 @@ pub fn check_program(
                     .with_note("user-defined functions cannot replace builtins"));
                 }
 
-                let typed = check_function(
-                    function,
-                    &mut scopes,
-                    symbols,
-                    &constants,
-                    &functions,
-                    &mut evaluator,
-                )?;
+                let typed =
+                    check_function(function, scopes, symbols, constants, functions, evaluator)?;
 
                 scopes.define_function(function.name.name.clone(), typed.id);
                 declared_names.insert(function.name.name.clone(), function.name.span);
                 functions.push(typed.clone());
-                declarations.push(TypedTopDecl::Function(typed));
+                typed_declarations.push(TypedTopDecl::Function(typed));
             }
             TopDecl::Let(declaration) => {
                 if let Some(first_span) = declared_names.get(&declaration.name.name).copied() {
@@ -88,16 +276,16 @@ pub fn check_program(
                 let mut values = HashMap::new();
                 let value = check_expression(
                     &declaration.value,
-                    &mut scopes,
+                    scopes,
                     symbols,
-                    &constants,
-                    &functions,
-                    &mut evaluator,
+                    constants,
+                    functions,
+                    evaluator,
                     &mut values,
                 )?;
-                let value = apply_declaration_type(declaration, value, &constants)?;
+                let value = apply_declaration_type(declaration, value, constants, *entry)?;
                 let constant =
-                    evaluator.evaluate(&value, &constants, &functions, &mut HashMap::new())?;
+                    evaluator.evaluate(&value, constants, functions, &mut HashMap::new())?;
                 if value.ty == Type::Float && constant.is_none() {
                     return Err(invalid_float(value.span));
                 }
@@ -114,12 +302,7 @@ pub fn check_program(
 
                 scopes.define_value(declaration.name.name.clone(), id);
                 declared_names.insert(declaration.name.name.clone(), declaration.name.span);
-
-                if declaration.name.name == "out" {
-                    output = Some(id);
-                }
-
-                declarations.push(TypedTopDecl::Binding(TypedBinding {
+                typed_declarations.push(TypedTopDecl::Binding(TypedBinding {
                     id,
                     name: declaration.name.clone(),
                     annotation: declaration.annotation.clone(),
@@ -130,7 +313,36 @@ pub fn check_program(
         }
     }
 
-    let output = output.ok_or_else(|| {
+    Ok(typed_declarations)
+}
+
+pub fn check_program(
+    program: &Program,
+    symbols: &mut SymbolStorage,
+    sample_rate: u32,
+    limits: FunctionLimits,
+) -> Result<TypedProgram, Diagnostic> {
+    symbols.clear();
+    let mut scopes = Scopes::new();
+    let mut constants = HashMap::new();
+    let mut declared_names = BTreeMap::new();
+    let mut functions = Vec::new();
+    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate);
+    let source_declarations: Vec<_> = program.declarations.iter().collect();
+    let declarations = check_declarations(
+        &source_declarations,
+        &mut DeclarationContext {
+            symbols,
+            scopes: &mut scopes,
+            constants: &mut constants,
+            functions: &mut functions,
+            evaluator: &mut evaluator,
+            declared_names: &mut declared_names,
+            entry: true,
+        },
+    )?;
+
+    let output = scopes.lookup_value("out").ok_or_else(|| {
         Diagnostic::error(
             ErrorCode::MissingOutput,
             "missing required `out` binding",
@@ -380,22 +592,63 @@ fn apply_local_annotation(
     coerce_to_type(value, expected, Some(annotation.span), constants)
 }
 
+fn resolve_qualified(
+    scopes: &Scopes,
+    identifier: &Identifier,
+    callee: bool,
+) -> Result<ExportedSymbol, Diagnostic> {
+    let alias = identifier
+        .namespace
+        .as_deref()
+        .expect("qualified resolution requires a namespace");
+    let code = if callee {
+        ErrorCode::UnknownFunction
+    } else {
+        ErrorCode::UnknownName
+    };
+    let Some(namespace) = scopes.lookup_namespace(&alias.name) else {
+        return Err(Diagnostic::error(
+            code,
+            format!("unknown module alias `{}`", alias.name),
+            DiagnosticLabel::new(alias.span, "no previous import defines this alias"),
+        ));
+    };
+
+    if let Some(exported) = namespace.exported.get(&identifier.name) {
+        return Ok(*exported);
+    }
+    if let Some(private_span) = namespace.private.get(&identifier.name) {
+        return Err(Diagnostic::error(
+            ErrorCode::PrivateModuleMember,
+            format!("module member `{}` is private", identifier.name),
+            DiagnosticLabel::new(
+                identifier.span,
+                "this declaration is not exported from the imported module",
+            ),
+        )
+        .with_secondary(DiagnosticLabel::new(
+            *private_span,
+            "the private declaration is here",
+        )));
+    }
+
+    Err(Diagnostic::error(
+        code,
+        format!("unknown module member `{}`", identifier.name),
+        DiagnosticLabel::new(
+            identifier.span,
+            format!("module alias `{}` has no such member", alias.name),
+        ),
+    ))
+}
+
 fn check_function_call(
     expression: &Expr,
     callee: &Identifier,
     arguments: &[Expr],
+    function: FunctionId,
     context: &mut CheckContext<'_>,
 ) -> Result<TypedExpr, Diagnostic> {
-    let function = context
-        .scopes
-        .lookup_function(&callee.name)
-        .ok_or_else(|| {
-            Diagnostic::error(
-                ErrorCode::UnknownFunction,
-                format!("unknown function `{}`", callee.name),
-                DiagnosticLabel::new(callee.span, "this callee is not a builtin function"),
-            )
-        })?;
     let definition = context
         .symbols
         .get_function(function)
@@ -479,19 +732,35 @@ fn check_expression(
             Ok(expression)
         }
         ExprKind::Identifier(identifier) => {
-            let id = scopes.lookup_value(&identifier.name).ok_or_else(|| {
-                Diagnostic::error(
-                    ErrorCode::UnknownName,
-                    format!("unknown name `{}`", identifier.name),
-                    DiagnosticLabel::new(
-                        identifier.span,
-                        format!("no previous binding defines `{}`", identifier.name),
-                    ),
-                )
-                .with_note(
-                    "declare bindings before use; self and forward references are not allowed",
-                )
-            })?;
+            let id = if identifier.namespace.is_some() {
+                match resolve_qualified(scopes, identifier, false)? {
+                    ExportedSymbol::Value(id) => id,
+                    ExportedSymbol::Function(_) => {
+                        return Err(Diagnostic::error(
+                            ErrorCode::UnknownName,
+                            format!("`{}` is a function, not a value", identifier.name),
+                            DiagnosticLabel::new(
+                                identifier.span,
+                                "a function cannot be used as a value",
+                            ),
+                        ));
+                    }
+                }
+            } else {
+                scopes.lookup_value(&identifier.name).ok_or_else(|| {
+                    Diagnostic::error(
+                        ErrorCode::UnknownName,
+                        format!("unknown name `{}`", identifier.name),
+                        DiagnosticLabel::new(
+                            identifier.span,
+                            format!("no previous binding defines `{}`", identifier.name),
+                        ),
+                    )
+                    .with_note(
+                        "declare bindings before use; self and forward references are not allowed",
+                    )
+                })?
+            };
             let symbol = symbols
                 .get(id)
                 .expect("a scoped binding must have a stored symbol");
@@ -506,8 +775,33 @@ fn check_expression(
             })
         }
         ExprKind::Call { callee, arguments } => {
+            if callee.namespace.is_some() {
+                let function = match resolve_qualified(scopes, callee, true)? {
+                    ExportedSymbol::Function(function) => function,
+                    ExportedSymbol::Value(_) => {
+                        return Err(Diagnostic::error(
+                            ErrorCode::UnknownFunction,
+                            format!("`{}` is a value, not a function", callee.name),
+                            DiagnosticLabel::new(
+                                callee.span,
+                                "a module value cannot be used as a callee",
+                            ),
+                        ));
+                    }
+                };
+                let mut context = CheckContext {
+                    scopes,
+                    symbols,
+                    constants,
+                    functions,
+                    evaluator,
+                    values,
+                };
+                return check_function_call(expression, callee, arguments, function, &mut context);
+            }
+
             let Some(builtin) = builtin_by_name(&callee.name) else {
-                if scopes.lookup_function(&callee.name).is_some() {
+                if let Some(function) = scopes.lookup_function(&callee.name) {
                     let mut context = CheckContext {
                         scopes,
                         symbols,
@@ -516,7 +810,13 @@ fn check_expression(
                         evaluator,
                         values,
                     };
-                    return check_function_call(expression, callee, arguments, &mut context);
+                    return check_function_call(
+                        expression,
+                        callee,
+                        arguments,
+                        function,
+                        &mut context,
+                    );
                 }
                 return Err(Diagnostic::error(
                     ErrorCode::UnknownFunction,
@@ -746,8 +1046,9 @@ fn apply_declaration_type(
     declaration: &LetDecl,
     value: TypedExpr,
     constants: &HashMap<BindingId, f64>,
+    entry: bool,
 ) -> Result<TypedExpr, Diagnostic> {
-    if declaration.name.name == "out" {
+    if entry && declaration.name.name == "out" {
         if let Some(annotation) = &declaration.annotation {
             let expected = match annotation.kind {
                 TypeName::Float => {

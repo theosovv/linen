@@ -2,12 +2,19 @@ use std::collections::BTreeMap;
 
 use crate::source::SourceSpan;
 
-use super::{BindingId, FunctionId, Type};
+use super::{BindingId, ExportedSymbol, FunctionId, Type};
+
+#[derive(Clone, Debug)]
+pub(crate) struct Namespace {
+    pub exported: BTreeMap<String, ExportedSymbol>,
+    pub private: BTreeMap<String, SourceSpan>,
+}
 
 #[derive(Debug)]
 pub struct Scopes {
     values: Vec<BTreeMap<String, BindingId>>,
     functions: BTreeMap<String, FunctionId>,
+    namespaces: BTreeMap<String, Namespace>,
 }
 
 impl Scopes {
@@ -15,6 +22,7 @@ impl Scopes {
         Self {
             values: vec![BTreeMap::new()],
             functions: BTreeMap::new(),
+            namespaces: BTreeMap::new(),
         }
     }
 
@@ -44,6 +52,15 @@ impl Scopes {
 
     pub fn lookup_function(&self, name: &str) -> Option<FunctionId> {
         self.functions.get(name).copied()
+    }
+
+    pub(crate) fn define_namespace(&mut self, name: String, namespace: Namespace) {
+        let previous = self.namespaces.insert(name, namespace);
+        debug_assert!(previous.is_none(), "duplicate aliases are diagnosed first");
+    }
+
+    pub(crate) fn lookup_namespace(&self, name: &str) -> Option<&Namespace> {
+        self.namespaces.get(name)
     }
 
     pub fn define_function(&mut self, name: impl Into<String>, id: FunctionId) {

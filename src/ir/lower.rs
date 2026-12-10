@@ -1,16 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     SourceSpan,
     ir::{CallOrigin, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType},
+    module::ModuleId,
     sema::{
         BindingId, BuiltinId, FunctionId, Type, TypedBinding, TypedExpr, TypedExprKind,
-        TypedFunction, TypedProgram, TypedTopDecl, checked_delay_frames,
+        TypedFunction, TypedModuleGraph, TypedProgram, TypedTopDecl, checked_delay_frames,
     },
     syntax::BinaryOp,
 };
 
 use super::{Graph, graph::const_float_value};
+
+struct ModuleLowering<'a> {
+    program: &'a TypedModuleGraph,
+    binding_definitions: BTreeMap<BindingId, ModuleId>,
+    function_definitions: BTreeMap<FunctionId, ModuleId>,
+    instantiated: BTreeSet<ModuleId>,
+}
 
 struct Lowering<'a> {
     nodes: Vec<Node>,
@@ -18,6 +26,7 @@ struct Lowering<'a> {
     bindings: BTreeMap<BindingId, NodeId>,
     functions: Vec<&'a TypedFunction>,
     call_stack: Vec<CallOrigin>,
+    modules: Option<ModuleLowering<'a>>,
     sample_rate: u32,
 }
 
@@ -50,6 +59,56 @@ fn restore_bindings(lowering: &mut Lowering, saved: Vec<(BindingId, Option<NodeI
         } else {
             lowering.bindings.remove(&id);
         }
+    }
+}
+
+fn ensure_module(id: ModuleId, entry_program: &TypedProgram, lowering: &mut Lowering) {
+    let Some(modules) = lowering.modules.as_mut() else {
+        return;
+    };
+    if !modules.instantiated.insert(id) {
+        return;
+    }
+    let module_program = modules.program;
+    let module = module_program
+        .get(id)
+        .expect("a module reference must have a typed definition");
+
+    for declaration in &module.declarations {
+        let TypedTopDecl::Binding(binding) = &declaration.declaration else {
+            continue;
+        };
+        let value = lower_expr(&binding.value, entry_program, lowering);
+        lowering.bindings.insert(binding.id, value);
+        lowering.roots.push(value);
+    }
+}
+
+fn ensure_binding_definition(
+    binding: BindingId,
+    entry_program: &TypedProgram,
+    lowering: &mut Lowering,
+) {
+    let module = lowering
+        .modules
+        .as_ref()
+        .and_then(|modules| modules.binding_definitions.get(&binding).copied());
+    if let Some(module) = module {
+        ensure_module(module, entry_program, lowering);
+    }
+}
+
+fn ensure_function_definition(
+    function: FunctionId,
+    entry_program: &TypedProgram,
+    lowering: &mut Lowering,
+) {
+    let module = lowering
+        .modules
+        .as_ref()
+        .and_then(|modules| modules.function_definitions.get(&function).copied());
+    if let Some(module) = module {
+        ensure_module(module, entry_program, lowering);
     }
 }
 
@@ -93,6 +152,7 @@ fn lower_function_call(
         saved.push((parameter.id, previous));
     }
 
+    ensure_function_definition(function, program, lowering);
     let call = CallOrigin {
         function,
         call_span: expression.span,
@@ -449,11 +509,14 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             ValueType::Float,
             value.span,
         ),
-        crate::sema::TypedExprKind::Identifier { id, identifier: _ } => lowering
-            .bindings
-            .get(id)
-            .copied()
-            .expect("resolved binding must be lowered before use"),
+        crate::sema::TypedExprKind::Identifier { id, identifier: _ } => {
+            ensure_binding_definition(*id, program, lowering);
+            lowering
+                .bindings
+                .get(id)
+                .copied()
+                .expect("resolved binding must be lowered before use")
+        }
         crate::sema::TypedExprKind::BuiltinCall {
             builtin,
             callee: _,
@@ -509,6 +572,56 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
     }
 }
 
+pub fn lower_modules(program: &TypedModuleGraph, sample_rate: u32) -> Graph {
+    let entry_program = program.entry_program();
+    let mut binding_definitions = BTreeMap::new();
+    let mut function_definitions = BTreeMap::new();
+    let mut functions = Vec::new();
+
+    for module in &program.modules {
+        for declaration in &module.declarations {
+            match &declaration.declaration {
+                TypedTopDecl::Binding(binding) => {
+                    binding_definitions.insert(binding.id, module.id);
+                }
+                TypedTopDecl::Function(function) => {
+                    function_definitions.insert(function.id, module.id);
+                    functions.push(function);
+                }
+            }
+        }
+    }
+    functions.sort_by_key(|function| function.id.index());
+
+    let mut lowering = Lowering {
+        nodes: Vec::new(),
+        roots: Vec::new(),
+        bindings: BTreeMap::new(),
+        functions,
+        call_stack: Vec::new(),
+        modules: Some(ModuleLowering {
+            program,
+            binding_definitions,
+            function_definitions,
+            instantiated: BTreeSet::new(),
+        }),
+        sample_rate,
+    };
+    ensure_module(program.entry, &entry_program, &mut lowering);
+    let output = lowering
+        .bindings
+        .get(&program.output)
+        .copied()
+        .expect("typed module output must be lowered");
+
+    Graph {
+        nodes: lowering.nodes,
+        roots: lowering.roots,
+        output,
+        render_samples: program.render.render_samples,
+    }
+}
+
 pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
     let functions = program.functions().collect();
     let mut lowering = Lowering {
@@ -517,6 +630,7 @@ pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
         bindings: BTreeMap::new(),
         functions,
         call_stack: Vec::new(),
+        modules: None,
         sample_rate,
     };
 
