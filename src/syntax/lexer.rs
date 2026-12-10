@@ -52,6 +52,9 @@ impl<'source> Lexer<'source> {
                 'a'..='z' | 'A'..='Z' | '_' => {
                     self.identifier()?;
                 }
+                '"' => {
+                    self.module_path()?;
+                }
                 '+' => {
                     self.advance();
                     self.add_token(TokenKind::Plus)?;
@@ -74,6 +77,18 @@ impl<'source> Lexer<'source> {
                     } else {
                         self.add_token(TokenKind::Slash)?;
                     }
+                }
+                '.' if self.peek_next().is_some_and(|ch| ch.is_ascii_digit()) => {
+                    self.advance();
+                    return Err(self.error(
+                        ErrorCode::UnknownCharacter,
+                        "unexpected character '.'",
+                        "a number cannot start with a decimal point",
+                    ));
+                }
+                '.' => {
+                    self.advance();
+                    self.add_token(TokenKind::Dot)?;
                 }
                 '(' => {
                     self.advance();
@@ -139,6 +154,30 @@ impl<'source> Lexer<'source> {
         self.add_token(TokenKind::Eof)?;
 
         Ok(self.tokens)
+    }
+
+    fn module_path(&mut self) -> Result<(), Diagnostic> {
+        self.advance();
+        let content_start = self.offset;
+
+        while let Some(ch) = self.peek() {
+            if ch == '"' {
+                let value = self.source[content_start..self.offset].to_string();
+                self.advance();
+                self.add_token(TokenKind::ModulePath(value))?;
+                return Ok(());
+            }
+            if matches!(ch, '\n' | '\r') {
+                break;
+            }
+            self.advance();
+        }
+
+        Err(self.error(
+            ErrorCode::InvalidModulePathLiteral,
+            "unterminated module path literal",
+            "expected a closing quote before the end of the line",
+        ))
     }
 
     fn identifier(&mut self) -> Result<(), Diagnostic> {
@@ -278,6 +317,10 @@ impl<'source> Lexer<'source> {
 
     fn peek(&self) -> Option<char> {
         self.source.get(self.offset..)?.chars().next()
+    }
+
+    fn peek_next(&self) -> Option<char> {
+        self.source.get(self.offset + 1..)?.chars().next()
     }
 
     fn add_token(&mut self, kind: TokenKind) -> Result<(), Diagnostic> {

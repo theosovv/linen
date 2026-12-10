@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.10.0
+- Версия спецификации: 0.11.0
 - Дата: 2026-12-04
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0. Production path `source → Typed AST → IR → bytecode → block VM → WAV` поддерживает функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этапы 7A–9C специфицированы, но не реализованы
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Следующий этап 7B специфицирован, но не реализован; этапы 7B–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -154,7 +154,7 @@ linen run beep.ln --output beep.wav
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests. Последующий аудит выявил пробелы stack/resource safety, нестабильность process-wide allocation suite, небуферизованную PCM16-запись и неявный VM post-error contract. Они не отменяют завершение этапа 6, но обязательны для corrective stage 6H до этапа 7A.
 
-`inspect`, пользовательские multi-file programs, imports/exports, source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
+Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. `inspect`, source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
 
 ### 2.2. Цель 0.1: завершённый Linen Core
 
@@ -310,7 +310,7 @@ render 4s;
 - Неизвестный символ — ошибка лексера, а не silently ignored token. Его primary span охватывает весь UTF-8 code point.
 - Резервированные слова Beep: `let`, `render`, `Float`, `Sig`, `true`, `false`.
 - `out` — контекстно специальное имя верхнеуровневой привязки, а не отдельный token лексера.
-- Для будущей совместимости резервируются: `type`, `match`, `mod`, `use`, `export`, `package`, `from`, `as`, `feedback`, `event`, `mut`, `where`. Это только лексическое резервирование: grammar и семантика declarations/imports/exports не добавляются, а keyword на месте identifier отклоняется обычным `E1100`.
+- Для будущей совместимости резервируются: `type`, `match`, `mod`, `use`, `export`, `package`, `from`, `as`, `feedback`, `event`, `mut`, `where`. В однофайловой Beep grammar это только лексическое резервирование: keyword на месте identifier отклоняется обычным `E1100`. Отдельный module parser 7A добавляет grammar для `use`/`export`/`as` по §4.14; остальные reserved words не получают новые declarations попутно.
 - `SourceSpan` хранит `SourceId` и полуинтервал байтовых offsets `[start, end)`. Диагностика дополнительно вычисляет 1-based line и column через соответствующий `SourceFile`; column считает Unicode scalar values, а не байты. LF и CRLF считаются одним переводом строки, lone CR — whitespace в той же строке, tab — один символ колонки.
 
 EBNF Beep:
@@ -972,6 +972,86 @@ source_origin
 
 Guided macros относятся к post-0.1 FM Lab и обязаны раскрываться в обычные parameter mappings. Непрозрачный macro, который нельзя разложить в исходные parameters, противоречит explainability.
 
+### 4.14. Minimal modules — этап 7A
+
+Этап 7A добавляет отдельный module parsing path, сохраняя существующий однофайловый `Program` facade. Один `.ln` файл является одним модулем; `mod` declarations, nested modules, packages и manifests не добавляются.
+
+```linen
+// main.ln
+use "lib/math.ln" as math;
+use "lib/osc.ln" as osc;
+
+let out = osc.tone(480) |> math.scale(0.5);
+render 1ms;
+```
+
+```linen
+// lib/math.ln
+export let scale = (input: Sig, amount: Sig): Sig => input * amount;
+```
+
+```linen
+// lib/osc.ln
+export let tone = (freq: Sig): Sig => sine(freq);
+```
+
+Расширение грамматики:
+
+```ebnf
+entry_module    = { import_decl }, { module_top_decl }, render_decl ;
+library_module  = { import_decl }, { module_top_decl } ;
+module_top_decl = [ "export" ], (let_decl | function_decl) ;
+import_decl     = "use", module_path, "as", identifier, ";" ;
+module_path     = '"', { path_character }, '"' ;
+
+qualified_identifier = identifier, ".", identifier ;
+primary_expr    = number
+                | identifier
+                | qualified_identifier
+                | "(", expr, ")"
+                | block_expr ;
+```
+
+Qualified identifier допускается как value reference, named callee и RHS pipeline. `x |> alias.f(a)` desugars в `alias.f(x, a)` с сохранением полного call span и namespace/member spans. Разрешён ровно один namespace separator: `a.b.c`, arbitrary member access и вызов произвольного expression не добавляются. Generic string expressions не добавляются; quoted module path вне `use` получает обычный `E1100`.
+
+Лексические правила module path:
+
+- открывающая и закрывающая `"` входят в token span, а значение token содержит текст между ними без escape processing;
+- escape sequences не поддерживаются; backslash остаётся содержимым и затем отклоняется path validation как `E2200`;
+- LF, CRLF либо EOF до closing quote — `E1003`; primary начинается открывающей quote и заканчивается перед line break либо на EOF;
+- `.` является отдельным token для qualified names. Запись `.5` сохраняет прежний `E1000` на точке, а не превращается в float literal.
+
+Структурные правила:
+
+- Imports находятся до всех value/function declarations. Alias обязателен; selective (`use ... { name }`), unqualified, glob и re-export forms отсутствуют. `use` после declaration и `export use` — `E1100`.
+- `export` разрешён только перед top-level `let` value/function declaration. Локальные values, parameters и imports нельзя экспортировать. Symbols приватны по умолчанию.
+- Entry сохраняет требования ровно одного финального `render` и ровно одного top-level `out`. `render` в library — `E2004` с primary keyword; library `out` является обычным binding без output semantics.
+- Imports, values и functions не являются первоклассными namespace values. Bare alias в value/callee position получает обычный `E2001`/`E2102`.
+- Alias и top-level value/function declarations образуют один local declaration namespace. Duplicate alias либо collision с declaration — `E2000` с primary второго alias/identifier и secondary первого definition. Одинаковые имена в разных modules не конфликтируют.
+- Повторный import одного canonical module с разными aliases разрешён и не дублирует module. Duplicate alias запрещён даже для того же path.
+- Внутри каждого module сохраняются source-order visibility, запрет self/forward references и recursion, eager args/locals, builtin function collision и все type rules прежних этапов. Imports precede declarations и видны после своего объявления.
+- Prelude каждого module содержит только существующий builtin descriptor registry. Ни один `.ln` stdlib source не импортируется неявно; будущий stdlib использует обычный `use` и тот же resolver.
+
+Paths и identity:
+
+- Import разрешается относительно parent importer. Logical root source set совпадает с parent entry file. `.` удаляется, `..` поднимается на уровень; выход за root запрещён.
+- Canonical module path — nonempty case-sensitive UTF-8 relative path с `/` и обязательным расширением `.ln`; имя файла перед расширением непустое. Absolute paths, backslash, drive/colon forms, control characters, empty segments и escaping `..` — `E2200` с primary полного quoted path literal.
+- `./a.ln` и `sub/../a.ln` обозначают один canonical ModuleId. Одинаковые filenames в разных directories различны. Физический absolute path, filesystem canonicalization и directory enumeration не входят в ModuleId.
+- `ModuleId` — типизированный compilation-local index, отдельный от map-local `SourceId`. `SourceMap` содержит canonical logical path каждого loaded module и все SourceSpans сохраняют исходный SourceId.
+
+Resolution и evaluation:
+
+- Qualified reference разрешается напрямую к compilation-wide `BindingId`/`FunctionId` definition в исходном module. Private declarations недоступны importer; повторный строковый global namespace не создаётся.
+- Unknown alias/member в value position — `E2001`, в callee position — `E2102`, с primary полного qualified name для unknown member и primary alias для unknown alias. Existing private member — `E2203` с primary полного qualified name и secondary private declaration.
+- Все loaded modules проходят semantic checks, включая unused imports и uncalled functions. Supplied sources, не достижимые imports из entry, не загружаются, не проверяются и не расходуют budgets.
+- Import сам не создаёт IR nodes, evaluation roots или VM state. Entry top-level values сохраняют прежнюю eager semantics.
+- Dependency module инстанцируется при первом фактическом lowering-reference к exported value либо при конкретном вызове его функции. Resolution, import и uncalled function body не инстанцируют module.
+- При instantiation все top-level values dependency module lower eager в source order и становятся evaluation roots. Один compiled graph содержит не более одного instance каждого module; repeated aliases и diamond imports не дублируют module-level values.
+- Exported module-level value явно разделяется consumers. Каждый function call создаёт fresh state собственного body, а captured module-level values сохраняют sharing. Состояние не разделяется между compilations или VM instances.
+- Demand-driven instantiation сохраняет существующий deterministic обход: entry declarations в source order, args слева направо, locals затем result. Module cycles запрещены; cycle diagnostics и aggregate loading определяются §5.16/§6.2.
+
+Package versions, registry, lockfile, build scripts, conditional compilation, stable package/bytecode ABI и public stdlib layout не входят в 7A. Подробная архитектура loading/evaluation — ADR 0022.
+
 ## 5. Архитектура
 
 ### 5.1. Общий pipeline
@@ -1078,6 +1158,7 @@ linen/
 │   ├── lib.rs                 # небольшой библиотечный facade
 │   ├── main.rs                # только CLI entry point
 │   ├── source.rs              # SourceId, SourceFile, SourceMap, SourceSpan
+│   ├── module.rs              # ModuleId/Path, supplied sources, deterministic graph loading (7A)
 │   ├── api.rs                 # CompileSession и check/compile/render высокого уровня
 │   ├── diagnostic.rs          # Diagnostic, severity, коды ошибок, source rendering
 │   ├── syntax/
@@ -1117,6 +1198,7 @@ linen/
 ├── tests/
 │   ├── common/mod.rs
 │   ├── source.rs
+│   ├── modules.rs             # synthetic multi-source contracts (7A)
 │   ├── lexer.rs
 │   ├── parser.rs
 │   ├── sema.rs
@@ -1157,7 +1239,8 @@ linen/
 | `source` | Source identity, loaded text, logical names, line index | Открывать файлы, знать о parser/packages или назначать module identity |
 | `diagnostic` | Diagnostic, severity, коды, source rendering | Зависеть от parser, VM и CLI; выбирать источник по строковому имени |
 | `syntax` | Tokens, AST, lexer, parser, SourceSpans | Проверять типы, строить IR, обрабатывать WAV или выполнять I/O |
-| `sema` | Resolved IDs, scopes, builtin descriptors, типы, Typed AST | Знать о bytecode/буферах, загружать файлы или использовать строку как глобальную identity |
+| `module` | ModuleId/Path, supplied source set, deterministic graph loading и aggregate frontend budgets | Открывать файлы, проверять типы, назначать BindingId/FunctionId или знать о VM/packages |
+| `sema` | Resolved IDs, scopes, module exports/namespaces, builtin descriptors, типы, Typed AST | Знать о bytecode/буферах, загружать файлы или использовать строку как глобальную identity |
 | `ir` | Типизированный DAG, NodeOrigin, lowering, verifier | Парсить исходник и исполнять инструкции |
 | `bytecode` | Инструкции, codegen, verifier, optional debug origin | Содержать DSP-формулы или объявлять преждевременный stable ABI |
 | `dsp` | Числовые алгоритмы и state transitions | Знать о lexer/parser/CLI/host I/O |
@@ -1169,7 +1252,7 @@ linen/
 Разрешённая цепочка зависимостей:
 
 ```text
-source ← diagnostic ← syntax ← sema ← ir ← bytecode ← vm ← render ← api ← main
+source ← diagnostic ← syntax ← module ← sema ← ir ← bytecode ← vm ← render ← api ← main
 
 dsp ← vm
 ```
@@ -1376,6 +1459,10 @@ Renderer выделяет один interleaved scratch block вне steady-state
 ```text
 check(source, config)       → diagnostics или успех
 compile(source, config)     → CompiledProgram или diagnostics
+check_modules(source_set, config)
+                            → TypedModuleGraph или diagnostics
+compile_modules(source_set, config)
+                            → CompiledProgram или diagnostics
 create_vm(program, config)  → VM
 render(program, config, Write)
                           → RenderReport или diagnostics
@@ -1387,7 +1474,8 @@ render(program, config, Write)
 - source-level outcome владеет `SourceMap` вместе с `Result`, чтобы returned AST/diagnostic не оставались без источника. Compile outcome также сохраняет `SymbolStorage` для returned resolved IDs. Session-based caller удерживает сам session и передаёт только её IDs. Result из outcome разрешается через карту того же outcome или её идентичную копию;
 - compile outcome различает source `Diagnostic` и structured internal IR/bytecode verifier errors. Первые сохраняют source exit `1`; вторые являются compiler bugs и дают CLI exit `3`, не подменяются пользовательской diagnostic или panic. Точные Rust-сигнатуры нестабильны;
 - `SourceId` является map-local индексом. Независимые `SourceMap` могут выдавать равные ID, поэтому передача ID в другую session/outcome находится вне контракта API. Lookup, session и renderer проверяют наличие индекса, а не происхождение ID. Unknown `SourceId` означает отсутствующий в данной карте индекс и возвращает typed session/render error, а не diagnostic с неразрешимым span; foreign same-index ID не обязан обнаруживаться;
-- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens) и `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
+- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens), `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }` и с 7A `ModuleLimits { max_modules: 128, max_depth: 32 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
+- Multi-source `check_modules`/`compile_modules` получают один `ModuleSourceSet` с явным entry и supplied in-memory sources. Их outcomes владеют той же SourceMap/SymbolStorage, что и returned graph/diagnostics. Loader начинается только с entry, игнорирует unreachable supplied files и не выполняет I/O; filesystem provider является отдельной host boundary;
 - `compile` получает явный `RenderConfig` для sample-rate-dependent проверок и сохраняет его в compiled program. Source-free `RenderConfigError` отличается от source `Diagnostic`; protective max-seconds применяется только перед render;
 - parser и последующие стадии получают уже загруженный текст/`SourceId` и не открывают файлы;
 - diagnostics не выводятся в stdout из глубины компилятора;
@@ -1571,25 +1659,28 @@ ADR обязан сравнить минимум:
 
 Выбор обязан определить representation и диапазон phase, conversions, accumulation/wrap, `2π`, sample rate arithmetic, audio output conversion, NaN/Inf policy, reset/retrigger, deterministic profile, analytic tolerances и допустимость platform-specific optimized paths. До этого решения `f32` compatibility и «всё написано на Linen» не имеют приоритета над звуковой корректностью. Точное representation в этой миграции не выбирается.
 
-### 5.16. Минимальная module system — цель 7A
+### 5.16. Минимальная module system — этап 7A
 
-Modules входят в Core 0.1.0, потому что source stdlib и независимые algorithm libraries без них не имеют практической границы. Минимальный scope:
+Modules входят в Core 0.1.0, потому что source stdlib и независимые algorithm libraries без них не имеют практической границы. Пользовательский syntax, visibility, paths, prelude и evaluation определяются §4.14 и ADR 0022. Минимальный architecture scope:
 
-- multi-file programs с одним явным entry module;
-- explicit exports и imports, qualified names/namespaces и documented alias rules;
-- отсутствие неявного доступа к private declarations;
-- минимальный prelude либо полностью explicit stdlib imports; выбор фиксируется module ADR, скрытая магия запрещена;
-- deterministic module identity, resolution order и diagnostics независимо от filesystem enumeration order;
+- multi-file `ModuleSourceSet` с одним явным entry module и typed compilation-local `ModuleId`;
+- explicit exports и namespace imports с обязательными aliases; private declarations недоступны importer;
+- builtin-only prelude и обычный resolver для будущих explicit stdlib imports, без скрытого stdlib resolver;
+- deterministic canonical module identity, resolution order и diagnostics независимо от filesystem/supplied-source enumeration;
 - `SourceMap` покрывает каждый loaded module; `SourceId`/spans и inner-to-outer origins работают через module boundaries;
-- missing modules, cycles, duplicate exports/names и invalid paths получают bounded source-aware diagnostics;
-- source/token/AST/module-count/depth budgets действуют на весь module graph суммарно;
-- repeated compilation одного source set даёт equivalent typed artifact и одинаковую diagnostics ordering;
-- compiler core работает с supplied module sources; CLI/host владеет filesystem loading;
-- stdlib импортируется тем же механизмом, без отдельного скрытого resolver.
+- missing modules, cycles, duplicate exports/names и invalid paths получают bounded source-aware diagnostics по §6.2;
+- source/token/AST/module-count/module-depth budgets действуют на весь loaded graph суммарно по §10.1;
+- repeated compilation одного source set даёт structurally equivalent typed artifact и одинаковую diagnostics ordering;
+- compiler core работает с supplied module sources; CLI/host владеет filesystem loading и bounded host reads;
+- unused supplied files не загружаются. Все loaded modules проверяются semantically, но import без фактического использования не создаёт IR/state.
 
-Diamond imports не создают неявное глобальное состояние; состояние возникает при конкретном вызове/создании узла, а не от факта import. Модули не имеют скрытых top-level host side effects. DoD включает минимум две независимые `.ln` libraries и entry program.
+Loading начинается с entry и выполняет DFS по imports в source order. Entry получает ModuleId и SourceId 0; новые loaded modules получают индексы в entry-first pre-order. Повторный canonical target использует существующие IDs. Parse/load fail-fast order совпадает с этим DFS. Semantic checks выполняются dependency post-order DFS с imports в source order, entry последний. Поэтому порядок supplied files не влияет на IDs, resolved symbols, diagnostics или artifacts.
 
-Package versions, remote registry, lockfile, build scripts, conditional compilation и stable package ABI НЕ входят в минимальный этап. Точные syntax и path rules остаются предметом module ADR, но не могут отменить перечисленные semantics.
+Core MAY предоставлять explicit source-provider boundary для host loading, но parser/resolver/type checker/lowering не вызывают filesystem напрямую. Missing canonical dependency является source diagnostic; другие host I/O failures не маскируются под missing module. CLI logical root — parent entry file, canonical logical paths используют `/`, а absolute physical paths не попадают в semantic artifacts.
+
+Diamond imports не создают неявное глобальное состояние. First-use instantiation, eager roots и sharing определяются §4.14. Модули не имеют скрытых top-level host side effects. DoD включает минимум две независимые `.ln` libraries и entry program, source-order differential, cross-file origins и real CLI scenarios.
+
+Package versions, remote registry, lockfile, build scripts, conditional compilation и stable package ABI НЕ входят в минимальный этап. Подготовительный scaffold был заменён production-реализацией; фактический полный DoD зафиксирован в §9 и stage document 7A.
 
 ### 5.17. Baseline optimizer — цель 7F
 
@@ -1645,7 +1736,7 @@ linen inspect bytecode input.ln            # цель 9C
 - на этапах 1 и 1A `check` выполнял только lexer, parser и структурные проверки из §4.3. Начиная с этапа 2 `check` также выполняет name/type/duration checks с sample rate 48 000 Гц, но не применяет protective max-seconds;
 - ошибка исходника, типов или рендера даёт exit code `1`; ошибка использования, конфигурации `E4000` или чтения UTF-8 файла — exit code `2`, файловая ошибка использует `E5000`;
 - человекочитаемая source diagnostic содержит код, logical source name и 1-based line/column primary span; однофайловый CLI использует `file_name`, а не absolute/canonical path. Файловая `E5000` может содержать фактический путь как host I/O diagnostic. Source-free `E4000`/`E5000` не получают искусственный span. Полное оформление не является стабильным snapshot-контрактом;
-- module source loading появляется в 7A без package CLI; `linen add/install/publish`, manifest и registry commands остаются post-0.1;
+- module source loading реализована в 7A без package CLI и новых flags. Entry CLI argument задаёт physical entry и logical root его parent; imports загружаются importer-relative через host provider с canonical paths §4.14. Missing dependency — source `E2201` с exit `1`; entry I/O и прочие dependency I/O failures — source-free `E5000` с exit `2`. Host читает каждый source в пределах оставшегося aggregate byte budget, не использует directory enumeration как semantic input и не переносит absolute paths в SourceMap. Parser/resolver logic остаётся вне `main`; `linen add/install/publish`, manifest и registry commands остаются post-0.1;
 - человекочитаемый `inspect` не является стабильным snapshot-контрактом, если явно не указано обратное;
 - `run` сначала пишет во временный файл в той же директории и переименовывает только после успешного завершения; temporary file удаляется при ошибке;
 - после ошибки не остаётся видимого частичного `.wav`, а существующий destination не должен быть испорчен;
@@ -1697,11 +1788,14 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E1000` | Неизвестный символ |
 | `E1001` | Некорректный числовой литерал или duration |
 | `E1002` | Превышен `max_source_bytes` |
+| `E1003` | Незавершённый quoted module path literal |
 | `E1100` | Неожиданный token |
 | `E1101` | Отсутствует обязательный `;` |
 | `E1102` | Превышен лимит вложенности выражения |
 | `E1103` | Превышен лимит числа AST-узлов |
 | `E1104` | Превышен `max_tokens` во время lexing |
+| `E1105` | Превышен aggregate `max_modules` |
+| `E1106` | Превышен aggregate `max_module_depth` |
 | `E2000` | Повторная привязка имени |
 | `E2001` | Неизвестное имя |
 | `E2002` | Отсутствует `out` |
@@ -1716,6 +1810,10 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E2106` | Превышен лимит глубины или числа expression visits при инстанцировании пользовательских функций |
 | `E2107` | Finite `noise` seed не является целым в `0..=2^53−1` |
 | `E2108` | Finite `delay` seconds неположительны или округляются в ноль frames |
+| `E2200` | Некорректный canonical module path |
+| `E2201` | Imported module отсутствует в supplied sources |
+| `E2202` | Цикл module imports |
+| `E2203` | Обращение к private module member |
 | `E4000` | Некорректный sample rate, block size или numeric render option |
 | `E4001` | NaN/Inf в audio parameter, на защищённом filter/delay/feedback transition или на любом output channel |
 | `E4002` | Переполнение длительности, sample/frame count или RIFF/PCM sizes |
@@ -1756,6 +1854,17 @@ Primary `SourceSpan` семантических diagnostics детерминир
 - `E2106` — полный direct/desugared pipeline call, чья конкретизация превысила depth/node budget; активные outer calls являются secondary в порядке inner-to-outer;
 - `E2103`, `E4002`, `E4003` для render — duration literal без optional minus; delay seconds использует собственное expression правило выше;
 - `E4001` при нечисловом output channel — value expression `out`; при нечисловой frequency — expression соответствующего аргумента любого oscillator; при нечисловой pan position — position expression; на filter/delay transition — полный builtin call; при feedback write — итоговое body expression. Runtime origin добавляет secondary full call spans в порядке inner-to-outer. Все случаи содержат фактический zero-based `sample_index`, который начиная с этапа 5 означает frame index. Stereo output проверяется left перед right.
+
+Module diagnostics 7A детерминированы и source-aware:
+
+- `E1003` — quoted module path от opening quote до последнего содержимого перед LF/CRLF либо до EOF; closing quote отсутствует в span. Пустой незакрытый literal имеет span opening quote;
+- `E1105`/`E1106` — quoted import literal, который требует превысить aggregate module count/depth. Если `max_modules = 0` отклоняет entry, primary — пустой span в offset 0 entry source. Entry имеет depth 0 и входит в count;
+- aggregate `E1002` использует UTF-8-safe prefix текущего over-limit module и существующее empty-prefix-end правило; aggregate `E1104` — первый token сверх оставшегося budget, aggregate `E1103` — начало declaration/expression сверх оставшегося budget. Import declaration считается одним AST node, export modifier отдельным node не является;
+- `E2200`/`E2201` — полный quoted import path literal, включая quotes. Некорректный entry logical path является typed source-set/host configuration error до source compilation; source diagnostic с фиктивным span не создаётся;
+- `E2202` — quoted import literal, закрывающий цикл. Secondary содержат import literals активного пути от entry к текущему module в порядке root-to-leaf; self-cycle secondary не имеет. Повторный import уже завершённого module не является cycle;
+- duplicate import alias использует `E2000`: primary второй alias, secondary первый alias либо colliding declaration. Duplicate exports остаются обычными duplicate declarations внутри module;
+- unknown alias — `E2001`/`E2102` с primary alias; unknown qualified member — тот же value/callee code с primary полного `alias.member`. `E2203` — полный qualified name существующего private member и secondary identifier его private definition;
+- parse/load fail-fast порядок — entry-first pre-order DFS по imports в source order; semantic fail-fast порядок — dependency post-order DFS, entry последний. Permutations supplied files не меняют выбранную первую diagnostic, её labels или SourceIds. SourceIds назначаются в том же deterministic load pre-order, entry = 0.
 
 `E4003` проверяется после успешной компиляции и до записи WAV header. `E4004` проверяется при compile/run до VM delay allocation и, как protective limit, не применяется `check`. Общий VM budget `E4005` проверяется до VM allocations и также не применяется `check`; это source-free render/configuration error с requested/limit и CLI exit `2`. `E4000`, файловая `E5000` и host-boundary `E1002` являются source-free host/configuration errors; для них не создаётся фиктивный span. Library over-limit `E1002` использует отдельное UTF-8-safe правило выше. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
 
@@ -2735,19 +2844,38 @@ Renderer вызывает `write_all` для каждого двухбайтов
 
 ### Этап 7A — Minimal modules
 
-**Статус:** следующий production-этап; цель 0.1, не реализован.
+**Статус:** завершён 2026-12-10 по спецификации 0.11.0 и ADR 0022. Подготовительный SDD/scaffold/test-facing diff, production parser/loader/sema/lowering, CLI provider, review-исправление AST budget и полная приёмка выполнены. Все четыре временные заглушки удалены.
 
-Реализовать семантику §5.16: multi-file source set, один entry module, explicit imports/exports/namespaces/aliases, deterministic loading, cross-file diagnostics и aggregate budgets. Source-provider boundary не выполняет скрытый filesystem I/O; stdlib использует тот же resolver.
+Реализовать семантику §4.14/§5.16: multi-file source set, один entry module, namespace imports/exports/aliases, deterministic loading, cross-file diagnostics и aggregate budgets. Source-provider boundary не выполняет скрытый filesystem I/O; stdlib использует тот же resolver.
+
+**Production, отдельными маленькими шагами:**
+
+- module lexer/parser с quoted paths, qualified names, export wrappers, entry/library structural rules и exact spans;
+- canonical `ModulePath`/`ModuleSourceSet`, deterministic supplied-source loader, cycle/missing diagnostics, SourceMap/ModuleId assignment и aggregate budgets;
+- per-module resolver/type checker с private-by-default exports и compilation-wide BindingIds/FunctionIds;
+- module-aware lowering с first-use instantiation, eager module roots, diamond sharing, fresh function calls и cross-module origins;
+- explicit CLI filesystem provider, bounded reads, source/host error separation и сохранение atomic WAV/repeated-process behavior;
+- две независимые `.ln` libraries + entry, analytic audio и полный compatibility/determinism/resource suite.
+
+**Агенту можно по подготовительной задаче:**
+
+- зафиксировать SPEC/ADR/stage/task и diagnostics/budget contracts;
+- механически добавить representations, path/source-set utilities, lexer tokens, config/outcome/facade plumbing и ровно четыре заглушки: `parse_module_with_config`, `load_module_graph`, `check_modules`, `lower_modules`;
+- подготовить synthetic multi-source contract tests, analytic audio vectors, source-order/budget/origin cases и library fixtures;
+- не переводить existing single-file CLI на неработающий scaffold и не реализовывать основную module semantics.
 
 **DoD:**
 
-- imports/exports/namespaces/aliases и prelude policy специфицированы до parser implementation;
-- cycles/missing/duplicates/invalid paths дают bounded source-aware diagnostics;
+- imports/exports/namespaces/aliases и builtin-only prelude соответствуют §4.14; module grammar принят до parser implementation;
+- cycles/missing/duplicates/invalid paths дают bounded source-aware diagnostics с точными SourceIds/spans и deterministic fail-fast order;
 - origins переживают cross-module inlining/lowering и указывают на правильные file/span;
-- aggregate source/token/AST/module-count/depth budgets проверяются на всём graph;
+- aggregate source/token/AST/module-count/module-depth budgets проверяются на всём loaded graph, включая zero/exact/over;
 - differential fixtures собирают один source set разными порядками supplied files и получают equivalent artifact/diagnostics;
-- минимум две независимые `.ln` libraries и entry program работают;
-- package manager/registry не добавлены.
+- unused imports не создают state; first-use/eager roots/diamond sharing/fresh calls проверены;
+- минимум две независимые `.ln` libraries и entry program работают через library API и real CLI с analytic expected audio;
+- package manager/registry не добавлены; все четыре подготовительные заглушки удалены и полный общий набор проходит.
+
+Подробный контракт, allowlist и фактические результаты: `docs/development/stages/stage-07a-minimal-modules.md`.
 
 ### Этап 7B — Structured graph construction
 
@@ -3002,7 +3130,7 @@ Post-0.1 gates:
 - 6H.4 tokens: lexer проверяет budget до каждого `Vec::push`, включая EOF. Ровно `max_tokens` допустимо; следующий token получает `E1104` с его полным span. Нулевой token budget отклоняет EOF. Parser передаёт свой явный config в lexer, standalone `lex` использует default.
 - 6H.4 VM memory: `RenderConfig`/`VmConfig.max_vm_memory_bytes = 64 * 1024 * 1024` ограничивает сумму `scalar_register_count × size_of::<f64>()`, `audio_register_count × size_of::<Vec<f32>>()`, `audio_register_count × block_size × size_of::<f32>()` и `state_count × size_of::<Option<NodeState>>()`. Все operations checked и выполняются вместе с `isize::MAX` capacity checks до VM allocations. Exact fit допустим, ноль запрещает VM, превышение возвращает typed `VmCreateError::VmMemoryLimit` и source-free `E4005` с exit `2`. Delay contents сохраняют отдельный `max_delay_buffer_bytes`; budget не означает peak RSS или allocator rounding.
 - 6H.4 config consistency: `CompileSession::check` явно использует 48 000 Hz и не применяет protective output/delay/VM memory limits. `compile`, `create_vm` и `render` используют один сохранённый `RenderConfig`, включая sample rate, block size и оба memory budgets. Новых CLI flags нет; `check` остаётся 48 000 Hz, а `run` использует выбранный sample rate.
-- Modules 7A: source/token/AST/module-count/depth budgets действуют суммарно на весь module graph, а не на каждый файл независимо.
+- Modules 7A: `CompileConfig.modules = ModuleLimits { max_modules = 128, max_depth = 32 }`. Entry входит в module count и имеет depth 0; ровно N modules/edges разрешено, следующий даёт `E1105`/`E1106`. Существующие `max_source_bytes = 16 MiB`, `ParserConfig.max_tokens = 100_000` и `max_nodes = 10_000` являются суммарными budgets всех loaded modules: imports считаются одним AST node, export modifier отдельным node не является. Unreachable supplied files не расходуют budgets. `ParserConfig.max_depth = 128` остаётся per-expression structural limit и не суммируется между modules. Function expansion evaluator общий для typed module graph. Все сложения/remaining-budget вычитания checked; diagnostics и spans определяются §6.2.
 - Engine 7D+: voice capacity, delay/probe limits и capabilities проверяются до allocations/start; combined delay+probe+voice+audio usage ограничивается явно.
 - Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
@@ -3150,7 +3278,7 @@ Post-0.1 gates:
 ## 14. Ближайший практический порядок действий
 
 1. Сохранить исторические отчёты этапов 0–6 и ADR 0001–0017. Текущая реализация соответствует завершённому этапу 6 по `SPEC.md` 0.8.0; продуктовая миграция 0.9.0 не утверждает новый implementation break.
-2. **6H завершён.** Следующий и только текущий production-этап — **7A**; он требует отдельной задачи и allowlist. Modules, variants, events, PM, voices и probes не входили в 6H.
+2. **6H и 7A завершены.** Следующий и только текущий production-этап — **7B**; он требует отдельной задачи и allowlist. Спецификация 0.11.0 и ADR 0022 для 7A реализованы и приняты; variants/records/match, events, PM, voices и probes не входили в 7A.
 3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
@@ -3158,9 +3286,20 @@ Post-0.1 gates:
 7. До 7C не переносить oscillators/PM в `.ln` и не удалять native paths. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
 8. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity.
 9. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
-10. Точные module/PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR.
+10. Точные PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022 и реализован.
 
 ## Changelog спецификации
+
+### 0.11.0 — 2026-12-04
+
+- Изменение: начат этап 7A; детализированы namespace-only `use "path.ln" as alias`, `export let`, qualified values/calls/pipeline, importer-relative canonical paths, entry/library structural rules, private-by-default visibility, builtin-only prelude и first-use module instantiation. Добавлены deterministic DFS/semantic order, supplied-source/CLI host boundary, aggregate source/token/AST/module-count/module-depth budgets и ADR 0022. Добавлены `E1003`, `E1105`, `E1106`, `E2200`–`E2203`.
+- Причина: устранить открытые syntax/path/prelude/evaluation/loading вопросы перед ручной реализацией parser/loader/sema/lowering и подготовить независимые contract tests без package manager или premature stdlib layout.
+- Затронутые контракты: §0, §4.3/§4.14, §5.1–§5.8/§5.16, §6.1–§6.2, §7, §9 (7A), §10.1 и §14; нестабильные Rust AST/Typed AST/config/module representations расширяются. Существующий CompiledProgram/IR/bytecode/VM/WAV numeric contract сохраняется.
+- Совместимость: прежние валидные однофайловые programs, SourceIds/spans, diagnostic codes/order, samples, WAV и CLI flags не меняются. Ранее reserved `use`/`export`/`as` получают grammar только на новом module path; `.` и quoted module path tokens меняют ошибки лишь ранее невалидных inputs. Duplicate module aliases используют существующий `E2000`, unknown names/functions — `E2001`/`E2102`. Подготовительные заглушки и ожидаемые красные tests не являются работающим 7A.
+- Новые/изменённые тесты: syntax/spans/malformed forms, canonical paths/source-set duplicates, missing/cycles/visibility/diamond/unused imports, first-use/sharing/fresh state, cross-file origins, supplied permutations, aggregate zero/exact/over budgets, analytic two-library audio, partitions/reset/debug stripping и compatibility. Фактические counts и ожидаемые failures фиксируются после запусков.
+- Подготовительная приёмка 2026-12-04: добавлены 23 integration tests и три fixture files; ровно четыре разрешённые заглушки, `unimplemented!()` и ignored tests отсутствуют. Module suite — 6 passed, 17 expected failed только на parser/loader stubs. Aggregate — 339 integration + 5 allocation tests: 322 integration + 5 allocation passed (327 total), 17 expected failed, 0 ignored. Все 316 прежних integration + 5 allocation tests проходят. Compile/static/doctest/rustdoc/diff checks успешны. Production parser/loader/sema/lowering, real CLI и полный DoD 7A не выполнены.
+- Production-приёмка 2026-12-10: реализованы module parser, deterministic provider-based loader, cross-module sema, first-use lowering и CLI filesystem provider. Все четыре заглушки удалены. Добавлены aggregate/origin/evaluation/visibility regressions и четыре real CLI tests; исправлен учёт direct-call AST nodes с regression fixture. Финальный corpus — **348 integration + 5 allocation tests (353 total)**, debug и release: 0 failed/ignored. Общий static/doctest/rustdoc набор и real CLI check/run/WAV/atomic/repeated-process scenarios проходят. Полный DoD выполнен, следующий этап — 7B.
+- Связанные ADR: `0022`; дополняются `0007`, `0012`, `0019`, `0021`, остальные решения сохраняются.
 
 ### 0.10.0 — 2026-12-04
 

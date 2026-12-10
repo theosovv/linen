@@ -1,12 +1,20 @@
-# Linen
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/svg/linen-horizontal-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/svg/linen-horizontal.svg">
+    <img alt="Linen" src="assets/svg/linen-horizontal.svg" width="360">
+  </picture>
+</h1>
 
-[![CI](https://github.com/theosovv/linen/actions/workflows/ci.yml/badge.svg)](https://github.com/theosovv/linen/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/theosovv/linen/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/theosovv/linen/actions/workflows/ci.yml/badge.svg"></a>
+</p>
 
 **Linen is an experimental, statically typed functional DSP language with a verified compiler pipeline, deterministic block VM, and source-to-sample diagnostics.**
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6 and corrective **6H** are complete. The implemented path is `source → Typed AST → IR → bytecode → block VM → WAV`. The next stage is **7A**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, and **7A** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`. The next stage is **7B**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -32,6 +40,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 
 - A Rust library and binary in one package, currently with no external Rust dependencies.
 - Source-aware tokens, AST, Typed AST, IR, bytecode, and diagnostics using `SourceId`, `SourceMap`, and `SourceSpan`.
+- Multi-file source sets with one entry, explicit `use "path.ln" as alias` namespace imports, `export let`, canonical importer-relative paths, deterministic loading, and cross-file origins.
 - Unicode-aware source locations, deterministic map-local source IDs, and explicit `CompileSession` ownership.
 - Immutable `let` bindings, checked `Float`/`Sig`/`Stereo` types, explicit `Float → Sig` lifts, user functions, nested blocks, shadowing, and pipeline desugaring.
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
@@ -42,7 +51,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
-- `linen check` and `linen run`, including configurable sample rate/block size/render limit and atomic output publication.
+- `linen check` and `linen run`, including filesystem module loading, configurable sample rate/block size/render limit and atomic output publication.
 - Integration, differential, property, compatibility, allocation, doctest, formatting, lint, and documentation checks, plus an independent test-only reference implementation.
 
 The stage-6 acceptance report recorded **297 integration tests + 3 allocation tests**. Those are historical baseline results, not a substitute for the corrective reliability work below.
@@ -59,7 +68,9 @@ Corrective **6H is complete**:
 
 The local debug and release suites each passed **316 integration + 5 allocation tests** with no ignored tests. The 6H report contains the actual WAV/VM benchmark environment and measurements. Windows/macOS CI and full parser/compiler fuzzing remain separate release-foundation tasks; neither is claimed here.
 
-Not implemented yet: user multi-file modules, imports/exports, source stdlib, variants/records/`match`, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+The 7A debug and release suites each passed **348 integration + 5 allocation tests** with no ignored tests. This includes synthetic module-graph coverage and real CLI check/run, repeated-process, WAV, missing-module, host-I/O, and atomic-error scenarios.
+
+Not implemented yet: source stdlib, variants/records/`match`, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -136,8 +147,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | Stage | Status | Intended result |
 | --- | --- | --- |
 | **6H — Reliability and release foundations** | **Complete** | Stack/resource safety, stable allocation harness, buffered WAV, VM poison/reset |
-| **7A — Minimal modules** | **Next; specified, not implemented** | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
-| **7B — Structured graph construction** | Specified, not implemented | Variants, records, exhaustive graph-construction `match` |
+| **7A — Minimal modules** | **Complete** | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
+| **7B — Structured graph construction** | **Next; specified, not implemented** | Variants, records, exhaustive graph-construction `match` |
 | **7C — Kernel/numeric/stdlib gate** | Specified, not implemented | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
 | **7D — Executable/Engine/offline host** | Specified, not implemented | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
 | **7E — Minimal realtime output** | Specified, not implemented | Target `play`, one reference backend, fake-device parity, audible RT-01 |
@@ -163,9 +174,11 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 ## Documentation
 
 - [`SPEC.md`](SPEC.md) — the single source of truth for language semantics, external contracts, implementation status, and the Core 0.1 roadmap.
+- [Brand assets and usage](docs/branding.md) — logo variants, design tokens, the complete asset inventory, and GitHub setup.
 - [Explainable FM product concept](docs/explainable-fm.md).
 - [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
 - [Development process and current state](docs/development/README.md).
+- [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
 - [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).

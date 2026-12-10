@@ -27,11 +27,11 @@
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Приёмка 6H — 316 integration + 5 allocation tests (321 total) в debug и release, 0 failed/ignored, 35/35 повторов allocation modes. Это подтверждает конкретные measured scenarios и не является универсальной гарантией для будущих hosts.
 
-**6H завершён; следующий и только текущий production-этап — 7A.** Он требует отдельной задачи и allowlist. Отчёт 6H с DoD, benchmark environment и ограничениями находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
+**6H и 7A завершены; следующий и только текущий production-этап — 7B.** Он требует отдельной задачи и allowlist. Minimal modules реализованы по `SPEC.md` 0.11.0 и ADR 0022: parser/loader/sema/lowering, explicit CLI filesystem provider, aggregate budgets и cross-file origins проходят полный DoD. Debug и release приёмка — 348 integration + 5 allocation tests, 0 failed/ignored. Основной отчёт: [`stages/stage-07a-minimal-modules.md`](stages/stage-07a-minimal-modules.md). Отчёт 6H находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
 
 Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
 
-`inspect`, multi-file programs, imports/exports, source stdlib, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
+`inspect`, source stdlib, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Multi-file programs, imports/exports и deterministic module loading работают с 7A. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
 
 Завершённые reports:
 
@@ -39,6 +39,7 @@ Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, н
 - [этап 2](stages/stage-02-types-interpreter-wav.md), [этап 3](stages/stage-03-ir-bytecode-vm.md), [этап 4](stages/stage-04-functions-blocks-pipeline.md);
 - [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md);
 - [корректирующий этап 6H](stages/stage-06h-reliability-and-release-foundations.md).
+- [этап 7A](stages/stage-07a-minimal-modules.md).
 
 ## Цикл работы
 

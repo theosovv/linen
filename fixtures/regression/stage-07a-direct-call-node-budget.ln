@@ -1,0 +1,1 @@
+let out = sine(1); render 1ms;

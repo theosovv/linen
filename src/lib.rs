@@ -27,6 +27,7 @@ pub mod bytecode;
 pub mod diagnostic;
 pub mod dsp;
 pub mod ir;
+pub mod module;
 pub mod render;
 pub mod sema;
 pub mod source;
@@ -34,12 +35,15 @@ pub mod syntax;
 pub mod vm;
 
 pub use api::{
-    CheckOutcome, CompileConfig, CompileError, CompileOutcome, CompileSession, SessionError, check,
-    check_with_config, compile, compile_with_config, create_vm,
+    CheckOutcome, CompileConfig, CompileError, CompileOutcome, CompileSession, ModuleCheckOutcome,
+    ModuleCompileError, ModuleCompileOutcome, ModuleError, SessionError, check, check_modules,
+    check_modules_with, check_with_config, compile, compile_modules, compile_modules_with,
+    compile_with_config, create_vm,
 };
 pub use diagnostic::{
     Diagnostic, DiagnosticLabel, DiagnosticRenderError, ErrorCode, Severity, render_diagnostic,
 };
+pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};
 pub use render::{
     CompiledProgram, RenderConfig, RenderConfigError, RenderError, RenderReport, render,
 };

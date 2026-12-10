@@ -1,0 +1,15 @@
+:root {
+  --linen-canvas: #F4F1E9; --linen-surface: #FFFEFA;
+  --linen-text: #142521; --linen-muted: #6E7B74;
+  --linen-brand: #176957; --linen-accent: #C58B45;
+  --linen-sig: #4B78C2; --linen-modulation: #8B6BB1;
+  --linen-feedback: #C58B45; --linen-probe: #D3AE79;
+  --linen-error: #C6534C;
+  --linen-font-ui: "Onest", sans-serif;
+  --linen-font-code: "JetBrains Mono", monospace;
+}
+[data-theme="dark"] {
+  --linen-canvas: #101816; --linen-surface: #17231F;
+  --linen-text: #FFFEFA; --linen-muted: #8FAF9E;
+  --linen-brand: #83C5A7; --linen-accent: #D3AE79;
+}

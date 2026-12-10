@@ -1,0 +1,1 @@
+export let tone = (freq: Sig): Sig => sine(freq);

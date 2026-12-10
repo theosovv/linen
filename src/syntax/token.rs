@@ -18,6 +18,7 @@ impl Token {
 pub enum TokenKind {
     Number(f64),
     Duration { value: f64, unit: DurationUnit },
+    ModulePath(String),
     Identifier(String),
     Let,
     Render,
@@ -50,6 +51,7 @@ pub enum TokenKind {
     Equal,
     FatArrow,
     PipeGreater,
+    Dot,
     Semicolon,
     Eof,
 }
@@ -63,6 +65,7 @@ impl Display for TokenKind {
 
                 f.write_str(duration.as_str())
             }
+            TokenKind::ModulePath(value) => write!(f, "\"{value}\""),
             TokenKind::Identifier(value) => f.write_str(value),
             TokenKind::Let => f.write_str("let"),
             TokenKind::Render => f.write_str("render"),
@@ -95,6 +98,7 @@ impl Display for TokenKind {
             TokenKind::Equal => f.write_str("="),
             TokenKind::FatArrow => f.write_str("=>"),
             TokenKind::PipeGreater => f.write_str("|>"),
+            TokenKind::Dot => f.write_str("."),
             TokenKind::Semicolon => f.write_str(";"),
             TokenKind::Eof => f.write_str("\n"),
         }

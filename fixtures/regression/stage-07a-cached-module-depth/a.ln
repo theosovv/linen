@@ -1,0 +1,2 @@
+use "shared.ln" as shared;
+export let value = shared.value;

@@ -649,3 +649,41 @@ fn spec_6h_4_parser_passes_token_budget_to_the_lexer() {
         SourceSpan::empty(test_source_id(), 0)
     );
 }
+
+#[test]
+fn regression_stage_07a_direct_call_counts_toward_the_ast_node_budget() {
+    let source = include_str!("../fixtures/regression/stage-07a-direct-call-node-budget.ln");
+    let config = ParserConfig {
+        max_nodes: 3,
+        ..ParserConfig::default()
+    };
+    let diagnostic = parse_with_config(source, test_source_id(), config)
+        .expect_err("let, literal, direct call, and render exceed three AST nodes");
+    assert_eq!(diagnostic.code(), ErrorCode::AstNodeLimit);
+    let render = source
+        .find("render")
+        .expect("the fixture has a render declaration");
+    assert_eq!(diagnostic.primary().span(), span(render, render + 6));
+
+    parse_with_config(
+        source,
+        test_source_id(),
+        ParserConfig {
+            max_nodes: 4,
+            ..config
+        },
+    )
+    .expect("all four AST nodes exactly fit");
+
+    let diagnostic = parse_with_config(
+        source,
+        test_source_id(),
+        ParserConfig {
+            max_nodes: 2,
+            ..config
+        },
+    )
+    .expect_err("the direct call is the third node and must be charged after its argument");
+    let callee = source.find("sine").expect("the fixture has a call");
+    assert_eq!(diagnostic.primary().span(), span(callee, callee + 4));
+}
