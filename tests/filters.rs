@@ -24,7 +24,7 @@ fn typed_filter(
 }
 
 #[test]
-fn adr_0017_filter_descriptors_and_function_name_compatibility_are_explicit() {
+fn spec_5_13_filter_descriptors_and_builtin_shadowing_are_explicit() {
     let one_pole = builtin_by_name("one_pole_lowpass").unwrap();
     assert_eq!(one_pole.id, BuiltinId::ONE_POLE_LOWPASS);
     assert_eq!(one_pole.signature.parameters, [Type::Sig, Type::Sig]);
@@ -58,10 +58,13 @@ fn adr_0017_filter_descriptors_and_function_name_compatibility_are_explicit() {
     );
 
     for name in ["one_pole_lowpass", "biquad_lowpass"] {
-        let conflict = format!("let {name} = (x: Sig): Sig => x;\nlet out = 0; render 1ms;");
-        let outcome = compile(&conflict, RenderConfig::default()).unwrap();
-        let diagnostic = outcome.result.unwrap_err().as_diagnostic().unwrap().clone();
-        assert_eq!(diagnostic.code(), ErrorCode::DuplicateBinding);
+        let shadowing =
+            format!("let {name} = (x: Sig): Sig => x;\nlet out = {name}(1); render 1ms;");
+        let program = compile(&shadowing, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("a filter builtin name must resolve to the preceding user function");
+        assert_eq!(common::vm_values(&program), vec![1.0; 48]);
 
         let value_binding = format!("let {name} = 1; let out = 0; render 1ms;");
         compile(&value_binding, RenderConfig::default())

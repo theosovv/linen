@@ -369,7 +369,11 @@ impl<P: ModuleSourceProvider> Loader<'_, P> {
             .expect("loaded modules must remain within the entry root");
         let relative = ModulePath::new(relative)
             .expect("a root-relative importer must retain a valid module path");
-        let resolved = relative.resolve(imported)?;
+        let resolved = if imported.starts_with("stdlib/") {
+            ModulePath::new(imported)?
+        } else {
+            relative.resolve(imported)?
+        };
         ModulePath::new(format!("{}{resolved}", self.entry_root_prefix))
     }
 

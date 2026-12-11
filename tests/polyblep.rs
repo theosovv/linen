@@ -145,7 +145,7 @@ fn alias_energy(samples: &[f32]) -> f64 {
 }
 
 #[test]
-fn spec_4_8_4_polyblep_descriptors_typing_and_name_compatibility() {
+fn spec_4_8_4_polyblep_descriptors_typing_and_builtin_shadowing() {
     for (id, name) in [
         (BuiltinId::SAW_POLYBLEP, "saw_polyblep"),
         (BuiltinId::SQUARE_POLYBLEP, "square_polyblep"),
@@ -182,10 +182,10 @@ fn spec_4_8_4_polyblep_descriptors_typing_and_name_compatibility() {
     let value_binding = "let saw_polyblep = 480; let out = sine(saw_polyblep); render 1ms;";
     assert!(check(value_binding).result.is_ok());
 
-    let conflict = include_str!("../fixtures/invalid/stage-05d-builtin-function-conflict.ln");
-    let diagnostic = check(conflict).result.unwrap_err();
-    assert_eq!(diagnostic.code(), ErrorCode::DuplicateBinding);
-    assert_primary(conflict, &diagnostic, "square_polyblep");
+    let shadowing = include_str!("../fixtures/valid/stage-07c-polyblep-builtin-shadowing.ln");
+    check(shadowing)
+        .result
+        .expect("a PolyBLEP builtin name is shadowable since 7C");
 }
 
 #[test]

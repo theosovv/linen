@@ -44,6 +44,9 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0021 — structural depth, resource budgets и poisoned VM](0021-reliability-budgets-and-vm-poison.md).
 - [0022 — deterministic minimal modules, namespace imports и first-use instantiation](0022-deterministic-minimal-modules.md).
 - [0023 — nominal structured values, erased graph construction и bounded pattern analysis](0023-structured-graph-construction.md).
+- [0024 — `f64` phase в периодах и fused oscillator/PM intrinsics](0024-f64-phase-and-fused-oscillators.md).
+- [0025 — Kernel inventory, initial source stdlib и builtin shadowing](0025-kernel-stdlib-layout-and-shadowing.md); physical stdlib path/provider часть заменена решением 0026.
+- [0026 — canonical embedded stdlib и root-relative imports](0026-canonical-embedded-stdlib.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

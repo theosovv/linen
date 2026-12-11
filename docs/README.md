@@ -10,10 +10,12 @@
 
 ## Решения и планирование
 
-- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020.
+- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020 и numeric/stdlib ADR 0024–0026.
 - [Подготовка к экосистеме](<linen — подготовка к экосистеме.md>) — source libraries, instruments, presets, packages, capabilities/resources и device artifacts; не заменяет спецификацию или FM product document.
 - [Завершённый corrective stage 6H](development/stages/stage-06h-reliability-and-release-foundations.md) — reliability/release foundations с фактической приёмкой и измерениями.
-- [Завершённый этап 7B](development/stages/stage-07b-structured-graph-construction.md) — nominal records/variants и graph-construction `match`; следующий этап — 7C.
+- [Завершённый этап 7B](development/stages/stage-07b-structured-graph-construction.md) — nominal records/variants и graph-construction `match`.
+- [Завершённый этап 7C](development/stages/stage-07c-kernel-numeric-stdlib.md) и [DSP inventory](development/dsp-inventory.md) — numeric/Kernel/stdlib decisions и реальный `mixing` slice.
+- [Завершённый corrective 7C.1](development/stages/stage-07c1-canonical-stdlib-provider.md) — root-relative stdlib и embedded canonical CLI provider; следующий этап — 7D.
 - [Backlog](development/backlog.md) — отложенные улучшения вне уже назначенных этапов.
 
 Завершённые stage documents и принятые ADR являются историческими записями. Они не переписываются под новое видение задним числом; актуальный статус находится в `SPEC.md` и development README.

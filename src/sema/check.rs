@@ -375,21 +375,6 @@ fn check_declarations(
                     return Err(duplicate_declaration(&function.name, first_span));
                 }
 
-                if let Some(builtin) = builtin_by_name(&function.name.name) {
-                    return Err(Diagnostic::error(
-                        ErrorCode::DuplicateBinding,
-                        format!("function `{}` conflicts with a builtin", function.name.name),
-                        DiagnosticLabel::new(
-                            function.name.span,
-                            format!(
-                                "`{}` is already defined as a builtin function",
-                                builtin.name
-                            ),
-                        ),
-                    )
-                    .with_note("user-defined functions cannot replace builtins"));
-                }
-
                 let typed =
                     check_function(function, scopes, symbols, constants, functions, evaluator)?;
 
@@ -1178,24 +1163,18 @@ fn check_expression(
                 return check_function_call(expression, callee, arguments, function, &mut context);
             }
 
+            if let Some(function) = scopes.lookup_function(&callee.name) {
+                let mut context = CheckContext {
+                    scopes,
+                    symbols,
+                    constants,
+                    functions,
+                    evaluator,
+                    values,
+                };
+                return check_function_call(expression, callee, arguments, function, &mut context);
+            }
             let Some(builtin) = builtin_by_name(&callee.name) else {
-                if let Some(function) = scopes.lookup_function(&callee.name) {
-                    let mut context = CheckContext {
-                        scopes,
-                        symbols,
-                        constants,
-                        functions,
-                        evaluator,
-                        values,
-                    };
-                    return check_function_call(
-                        expression,
-                        callee,
-                        arguments,
-                        function,
-                        &mut context,
-                    );
-                }
                 return Err(Diagnostic::error(
                     ErrorCode::UnknownFunction,
                     format!("unknown function `{}`", callee.name),

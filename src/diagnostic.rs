@@ -61,6 +61,7 @@ pub enum ErrorCode {
     MissingModule,
     ModuleCycle,
     PrivateModuleMember,
+    StdlibNamespaceConflict,
     UnknownType,
     NonExhaustiveMatch,
     UnreachablePattern,
@@ -78,7 +79,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::UnknownCharacter,
         Self::InvalidNumberOrDuration,
         Self::SourceLimit,
@@ -108,6 +109,7 @@ impl ErrorCode {
         Self::MissingModule,
         Self::ModuleCycle,
         Self::PrivateModuleMember,
+        Self::StdlibNamespaceConflict,
         Self::UnknownType,
         Self::NonExhaustiveMatch,
         Self::UnreachablePattern,
@@ -155,6 +157,7 @@ impl ErrorCode {
             Self::MissingModule => "E2201",
             Self::ModuleCycle => "E2202",
             Self::PrivateModuleMember => "E2203",
+            Self::StdlibNamespaceConflict => "E2204",
             Self::UnknownType => "E2300",
             Self::NonExhaustiveMatch => "E2301",
             Self::UnreachablePattern => "E2302",

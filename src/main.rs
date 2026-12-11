@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linen::{
-    CompileConfig, Diagnostic, ModuleCompileError, ModuleError, ModulePath, ModuleProviderError,
-    ModuleSourceProvider, RenderConfig, RenderConfigError, SourceMap,
+    CompileConfig, Diagnostic, ErrorCode, ModuleCompileError, ModuleError, ModulePath,
+    ModuleProviderError, ModuleSourceProvider, RenderConfig, RenderConfigError, SourceMap,
 };
 
 const HELP: &str = concat!(
@@ -287,6 +287,10 @@ fn read_input(path: &Path, max_source_bytes: usize) -> Result<(String, String), 
     Ok((file_name.to_string_lossy().into_owned(), source))
 }
 
+const STDLIB_NAMESPACE: &str = "stdlib/";
+const STDLIB_MIXING_PATH: &str = "stdlib/mixing.ln";
+const STDLIB_MIXING_SOURCE: &str = include_str!("../stdlib/mixing.ln");
+
 struct FsModuleProvider {
     root: PathBuf,
     entry: ModulePath,
@@ -310,6 +314,65 @@ impl FsModuleProvider {
 
     const fn entry(&self) -> &ModulePath {
         &self.entry
+    }
+
+    fn stdlib_conflict(path: &Path, logical: &ModulePath) -> ModuleProviderError {
+        ModuleProviderError::new(format!(
+            "error[{}]: local source '{}' conflicts with embedded stdlib namespace `{logical}`; use a path outside `stdlib/`",
+            ErrorCode::StdlibNamespaceConflict,
+            path.display()
+        ))
+    }
+
+    fn read_stdlib(
+        root: &Path,
+        logical: &ModulePath,
+    ) -> Result<Option<String>, ModuleProviderError> {
+        let path = root.join(logical.as_str());
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((logical.as_str() == STDLIB_MIXING_PATH)
+                    .then(|| STDLIB_MIXING_SOURCE.to_owned()));
+            }
+            Err(error) => {
+                return Err(ModuleProviderError::new(format!(
+                    "error[E5000]: could not inspect '{}': {error}",
+                    path.display()
+                )));
+            }
+        };
+        let embedded = match logical.as_str() {
+            STDLIB_MIXING_PATH => STDLIB_MIXING_SOURCE,
+            _ => return Err(Self::stdlib_conflict(&path, logical)),
+        };
+        if !metadata.file_type().is_file() {
+            return Err(Self::stdlib_conflict(&path, logical));
+        }
+
+        let file = File::open(&path).map_err(|error| {
+            ModuleProviderError::new(format!(
+                "error[E5000]: could not read '{}': {error}",
+                path.display()
+            ))
+        })?;
+        let read_limit = u64::try_from(embedded.len())
+            .ok()
+            .and_then(|limit| limit.checked_add(1))
+            .unwrap_or(u64::MAX);
+        let mut bytes = Vec::new();
+        file.take(read_limit)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                ModuleProviderError::new(format!(
+                    "error[E5000]: could not read '{}': {error}",
+                    path.display()
+                ))
+            })?;
+        if bytes.as_slice() != embedded.as_bytes() {
+            return Err(Self::stdlib_conflict(&path, logical));
+        }
+        Ok(Some(embedded.to_owned()))
     }
 
     fn read_dependency(
@@ -374,6 +437,9 @@ impl ModuleSourceProvider for FsModuleProvider {
             && let Some(source) = self.pending_entry.take()
         {
             return Ok(Some(source));
+        }
+        if path.as_str().starts_with(STDLIB_NAMESPACE) {
+            return Self::read_stdlib(&self.root, path);
         }
         Self::read_dependency(&self.root, path, max_bytes)
     }

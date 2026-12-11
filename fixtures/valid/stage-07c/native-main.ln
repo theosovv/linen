@@ -1,0 +1,4 @@
+let left = gain(sine(480), 0.25);
+let right = sine(240);
+let out = mix(left, right, 0.5);
+render 10s;

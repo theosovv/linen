@@ -27,21 +27,25 @@
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Приёмка 6H — 316 integration + 5 allocation tests (321 total) в debug и release, 0 failed/ignored, 35/35 повторов allocation modes. Это подтверждает конкретные measured scenarios и не является универсальной гарантией для будущих hosts.
 
-**6H, 7A и 7B завершены; следующий и только текущий production-этап — 7C.** Для него требуются отдельная задача и allowlist. Minimal modules реализованы по `SPEC.md` 0.11.0 и ADR 0022: parser/loader/sema/lowering, explicit CLI filesystem provider, aggregate budgets и cross-file origins проходят полный DoD. Debug и release приёмка — 348 integration + 5 allocation tests, 0 failed/ignored. Основной отчёт: [`stages/stage-07a-minimal-modules.md`](stages/stage-07a-minimal-modules.md). Отчёт 6H находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
+**6H, 7A, 7B, 7C и corrective 7C.1 завершены; следующий и только текущий production-этап — 7D.** Для него требуются отдельная задача и allowlist. Minimal modules реализованы по `SPEC.md` 0.11.0 и ADR 0022: parser/loader/sema/lowering, explicit CLI filesystem provider, aggregate budgets и cross-file origins проходят полный DoD. Debug и release приёмка 7A — 348 integration + 5 allocation tests, 0 failed/ignored. Основной отчёт: [`stages/stage-07a-minimal-modules.md`](stages/stage-07a-minimal-modules.md). Отчёт 6H находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
 
 7B завершён по `SPEC.md` 0.12.0 и ADR 0023: nominal records/variants, nested exhaustive graph-construction `match`, selected-only erased lowering и bounded pattern analysis реализованы. Structured CLI/WAV, Stack/Parallel analytic audio и debug/release acceptance на **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored, задокументированы в [`stages/stage-07b-structured-graph-construction.md`](stages/stage-07b-structured-graph-construction.md).
 
+7C завершён по `SPEC.md` 0.13.0 и ADR 0024/0025: приняты `f64` phase/fused PM, `core-portable`, полный [`DSP inventory`](dsp-inventory.md) и stdlib/alternatives/profile policies. Работает explicit `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native paths сохранены. Debug/release acceptance — **410 integration + 7 allocation tests (417 total)**, 0 failed/ignored. Отчёт: [`stages/stage-07c-kernel-numeric-stdlib.md`](stages/stage-07c-kernel-numeric-stdlib.md).
+
+Corrective 7C.1 завершён по `SPEC.md` 0.14.0 и ADR 0026: root-relative `stdlib/**` и embedded canonical CLI provider работают из entry и nested modules в arbitrary physical roots. Identical canonical files допустимы, differing/local unknown conflicts получают `E2204`. Debug/release acceptance — **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Отчёт: [`stages/stage-07c1-canonical-stdlib-provider.md`](stages/stage-07c1-canonical-stdlib-provider.md).
+
 Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
 
-`inspect`, source stdlib, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Multi-file programs, imports/exports и deterministic module loading работают с 7A. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
+`inspect`, Engine, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Multi-file programs, imports/exports и deterministic module loading работают с 7A, initial source stdlib — с 7C, root-relative embedded CLI stdlib — с corrective 7C.1; дальнейшая migration/canonical switch относятся к 7G. Не создавайте stage documents-пустышки 7–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
 
 Завершённые reports:
 
 - [Этап 0](stages/stage-00-foundation.md), [этап 1](stages/stage-01-syntax.md), [этап 1A](stages/stage-01a-ecosystem-foundation.md);
 - [этап 2](stages/stage-02-types-interpreter-wav.md), [этап 3](stages/stage-03-ir-bytecode-vm.md), [этап 4](stages/stage-04-functions-blocks-pipeline.md);
 - [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md);
-- [корректирующий этап 6H](stages/stage-06h-reliability-and-release-foundations.md).
-- [этап 7A](stages/stage-07a-minimal-modules.md).
+- [корректирующий этап 6H](stages/stage-06h-reliability-and-release-foundations.md);
+- [этап 7A](stages/stage-07a-minimal-modules.md), [этап 7B](stages/stage-07b-structured-graph-construction.md), [этап 7C](stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1](stages/stage-07c1-canonical-stdlib-provider.md).
 
 ## Цикл работы
 

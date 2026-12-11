@@ -6,6 +6,14 @@
 
 ### Added
 
+- Production-реализация corrective 7C.1 по ADR 0026: root-relative `stdlib/**` работает из entry и nested modules, embedded canonical CLI provider устраняет обязательные local stdlib copies. Byte-identical canonical regular files допустимы; differing/local unknown conflicts получают `E2204`, unknown paths без conflict — `E2201`. Добавлены три module и три CLI regressions. Debug и release проходят по **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Corrective 7C.1 завершён 2026-12-11; следующий — 7D.
+
+- Спецификация 0.14.0 и ADR 0026 для corrective 7C.1: root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` при local reserved-namespace conflict. Explicit imports и in-memory supplied sources сохраняются; local stdlib override устранён. Production-приёмка записана отдельной записью выше.
+
+- Production-реализация 7C по ADR 0024/0025: приняты `f64` phase/fused oscillator-PM и `core-portable`, добавлены полный DSP inventory и `stdlib/mixing.ln` с явно импортируемыми dual `gain`/`mix`. Source-order builtin shadowing реализован в `src/sema/check.rs`; native builtins сохранены. Добавлены 12 stdlib tests с exact/nonfinite `gain` и stateful sharing/fresh-state coverage, один real CLI с точным analytic PCM и один allocation test. Debug и release проходят по **410 integration + 7 allocation tests (417 total)**, 0 failed/ignored. Этап 7C завершён 2026-12-11; следующий — 7D.
+
+- Спецификация 0.13.0 и ADR 0024/0025 для 7C: `f64` phase/fused oscillator-PM и `core-portable` numeric profile, полный DSP inventory, Kernel/source/native/host boundaries, `stdlib/mixing.ln` с dual `gain`/`mix`, explicit import/Core versioning и source-order builtin shadowing. Native builtins сохраняются до measured 7G acceptance; фактическая production/source приёмка записана отдельной записью выше.
+
 - Production-реализация 7B по ADR 0023: nominal records/variants, `export type`, exact-field constructors/patterns, exhaustive selected-only `match`, bounded pattern-matrix analysis, structured evaluator и erased `GraphValue` lowering с ordered eager roots. Structured CLI/WAV и ordinary Operator/Algorithm Stack/Parallel fixture работают. Все семь sema/lowering заглушек удалены, parser stubs отсутствуют. Debug и release проходят по **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored. Этап 7B завершён 2026-12-11; следующий — 7C.
 
 - Подготовительный test-facing каркас 7B: syntax/Typed AST representations, nominal TypeId/VariantId/FieldId и storage, `TokenKind::Pipe`, `E2300`–`E2306`, PatternLimits/config plumbing, 29 structured tests, один real CLI test, шесть fixtures и independent Stack/Parallel reference. Оставлены ровно десять документированных заглушек. Aggregate — **378 integration + 5 allocation = 383: 357 passed, 26 expected failed, 0 ignored**. Все 353 прежних tests проходят. Это не production-завершение 7B.
@@ -110,6 +118,10 @@
 
 ### Completed
 
+- Corrective 7C.1 завершён 2026-12-11 по спецификации 0.14.0 и ADR 0026. Root-relative stdlib и embedded canonical CLI provider работают из arbitrary entry roots; identical/differing/conflicting source cases и `E2204` проверены. Debug/release по **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Следующий этап — 7D.
+
+- Этап 7C завершён 2026-12-11 по спецификации 0.13.0 и ADR 0024/0025. Приняты numeric/phase и Kernel/stdlib decisions, полный inventory и initial stdlib policy; `stdlib/mixing.ln` и source-order shadowing работают. Debug/release по **410 integration + 7 allocation tests (417 total)**, 0 failed/ignored. Следующий этап — 7D.
+
 - Этап 7B завершён 2026-12-11 по спецификации 0.12.0 и ADR 0023. Nominal records/variants, exhaustive selected-only `match`, bounded pattern analysis, structured evaluator/lowering, module visibility и real CLI/WAV реализованы; все десять временных заглушек удалены. Debug/release по **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored. Следующий этап — 7C.
 
 - Этап 7A завершён 2026-12-10 по спецификации 0.11.0 и ADR 0022. Minimal modules, deterministic loading, cross-file diagnostics/origins, aggregate budgets и real CLI check/run реализованы; все четыре заглушки удалены. Debug/release по 348 integration + 5 allocation tests (353 total), 0 failed/ignored. Этап 7B не начинался.
@@ -128,6 +140,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.13.0/ADR 0025 разрешает пользовательские functions с именами builtins и применяет source-order user-before-builtin resolution после declaration. Все прежние valid programs, diagnostics, samples, WAV и CLI сохраняются; меняются только ранее invalid same-name declarations/calls. Native builtins не удалены, duplicate пользовательских names по-прежнему дают `E2000`. ADR 0024 не меняет текущий numeric output и запрещает неявное phase narrowing в будущих implementations.
 
 - Спецификация 0.12.0/ADR 0023 добавляет grammar ранее reserved `type`/`match`. Одиночный `|` теперь лексируется как `TokenKind::Pipe` и вне structured grammar отклоняется parser `E1100`, а не lexer `E1000`; это единственный намеренно изменённый прежний lexical vector. Прежние валидные programs, diagnostics, samples, WAV, CLI flags и `a.b.c` restriction сохраняются. Новые `E2300`–`E2306` не переиспользуют старые codes. Production 7B ещё не заявлен.
 

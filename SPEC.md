@@ -3,8 +3,8 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.12.0
-- Дата: 2026-12-10
+- Версия спецификации: 0.14.0
+- Дата: 2026-12-11
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
 - Расширение файлов: `.ln`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, nominal records/variants, exhaustive graph-construction `match`, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Следующий этап 7C специфицирован, но не реализован; этапы 7C–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, nominal records/variants, exhaustive graph-construction `match`, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025: приняты numeric/Kernel/stdlib decisions, работает `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing. Corrective 7C.1 завершён по спецификации 0.14.0 и ADR 0026: CLI предоставляет embedded canonical stdlib, `stdlib/**` разрешается от logical root, local conflicts получают `E2204`. Следующий и только текущий production-этап — 7D; этапы 7D–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -154,7 +154,7 @@ linen run beep.ln --output beep.wav
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests. Последующий аудит выявил пробелы stack/resource safety, нестабильность process-wide allocation suite, небуферизованную PCM16-запись и неявный VM post-error contract. Они не отменяют завершение этапа 6, но обязательны для corrective stage 6H до этапа 7A.
 
-Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. `inspect`, source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
+Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. Этап 7B добавил nominal records/variants и exhaustive erased `match`. Этап 7C принял numeric/Kernel inventory, добавил явно импортируемый `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native builtins сохранены. Corrective 7C.1 добавил root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` для differing/local unknown conflicts. `inspect`, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
 
 ### 2.2. Цель 0.1: завершённый Linen Core
 
@@ -167,7 +167,7 @@ linen run beep.ln --output beep.wav
 5. 7D — `ExecutableProgram`, `Engine` и offline host;
 6. 7E — один minimal realtime output backend;
 7. 7F — baseline optimizer;
-8. 7G — dual source DSP migration и начальная source stdlib;
+8. 7G — measured dual source DSP migration, canonical-switch decisions и расширение начальной source stdlib;
 9. 8A–8D — gate/ADSR, PM, offline events и deterministic polyphony;
 10. 9A–9C — probes, analysis/export и inspection manifest;
 11. 0.1 RC — FM-01/FM-02, RT-01, compatibility, docs и release benchmarks.
@@ -462,7 +462,7 @@ x |> f(a, b)    ≡ f(x, a, b)
 - `BindingId` однозначно идентифицирует top-level binding, parameter или local `let` в одной компиляции; `FunctionId` отдельно идентифицирует пользовательскую функцию. Повторное использование definition сохраняет ID, одинаковые имена в разных scopes получают разные IDs.
 - Функция видит свои параметры/locals и ранее объявленные top-level values/functions. Захваченный top-level binding сохраняет sharing. Поздние declarations и текущая функция в собственном теле невидимы, поэтому forward calls и прямая/косвенная рекурсия отклоняются resolution.
 - Параметры и `let` непосредственно тела функции образуют один scope; явно вложенный block создаёт дочерний scope и разрешает shadowing внешнего value binding.
-- Пользовательские top-level values/functions используют единый namespace для duplicate-проверки. На этапе 4 функция с именем единственного тогда builtin `sine` отклонялась как `E2000`; начиная с этапа 5 то же правило применяется к любому текущему builtin descriptor, включая `mix`. Это сознательный contract break для пользовательских функций с именами новых builtins. Value binding с именем builtin остаётся допустимым и не мешает вызову builtin.
+- Пользовательские top-level values/functions используют единый namespace для duplicate-проверки. Начиная с 7C builtin descriptors образуют prelude и не запрещают одноимённую пользовательскую function. Как и прежде, function становится видимой только после успешной проверки declaration: ранние calls и её собственное тело разрешают имя ко builtin, а последующие unqualified calls сначала ищут пользовательскую function и лишь затем builtin. Qualified `alias.member` всегда разрешается к exported source definition и не ищет builtin. Это сознательное расширение ранее invalid programs, а не изменение resolution прежних valid programs; duplicate пользовательских declarations остаются `E2000`, self/recursion не разрешаются. Value binding с именем builtin остаётся допустимым по прежним правилам.
 - Function name в value position не является first-class value; value binding в callee position не становится функцией. Anonymous functions отсутствуют.
 - Тело каждой функции проходит semantic checks даже без вызовов. Невызванная функция не создаёт IR nodes/roots.
 - Каждый аргумент вычисляется слева направо ровно один раз на вызов, даже если параметр не используется. Parameter reference обозначает sharing результата аргумента. Подстановка и повторное инстанцирование аргумента при каждом reference запрещены.
@@ -1120,12 +1120,13 @@ Qualified identifier допускается как value reference, named callee
 - Imports, values и functions не являются первоклассными namespace values. Bare alias в value/callee position получает обычный `E2001`/`E2102`.
 - Alias и top-level value/function declarations образуют один local declaration namespace. Duplicate alias либо collision с declaration — `E2000` с primary второго alias/identifier и secondary первого definition. Одинаковые имена в разных modules не конфликтируют.
 - Повторный import одного canonical module с разными aliases разрешён и не дублирует module. Duplicate alias запрещён даже для того же path.
-- Внутри каждого module сохраняются source-order visibility, запрет self/forward references и recursion, eager args/locals, builtin function collision и все type rules прежних этапов. Imports precede declarations и видны после своего объявления.
-- Prelude каждого module содержит только существующий builtin descriptor registry. Ни один `.ln` stdlib source не импортируется неявно; будущий stdlib использует обычный `use` и тот же resolver.
+- Внутри каждого module сохраняются source-order visibility, запрет self/forward references и recursion, eager args/locals и все type rules прежних этапов. Imports precede declarations и видны после своего объявления.
+- Prelude каждого module содержит только существующий builtin descriptor registry. Ни один `.ln` stdlib source не импортируется неявно; stdlib использует обычный `use` и тот же resolver. Одноимённые пользовательские functions и builtins следуют source-order shadowing §4.5; import order не меняет resolution других modules.
 
 Paths и identity:
 
-- Import разрешается относительно parent importer. Logical root source set совпадает с parent entry file. `.` удаляется, `..` поднимается на уровень; выход за root запрещён.
+- Обычный import разрешается относительно parent importer. Начиная с corrective 7C.1 quoted path, начинающийся с `stdlib/`, разрешается от logical source-set root из entry и любого nested module; все такие consumers получают один canonical `ModuleId`. Специальный статус определяется исходным prefix до normalization: `./stdlib/...` остаётся importer-relative.
+- Logical root source set совпадает с parent entry file. `.` удаляется, `..` поднимается на уровень; выход за root запрещён. Root-relative stdlib resolution не разрешает escaping `..` и не меняет остальные importer-relative paths.
 - Canonical module path — nonempty case-sensitive UTF-8 relative path с `/` и обязательным расширением `.ln`; имя файла перед расширением непустое. Absolute paths, backslash, drive/colon forms, control characters, empty segments и escaping `..` — `E2200` с primary полного quoted path literal.
 - `./a.ln` и `sub/../a.ln` обозначают один canonical ModuleId. Одинаковые filenames в разных directories различны. Физический absolute path, filesystem canonicalization и directory enumeration не входят в ModuleId.
 - `ModuleId` — типизированный compilation-local index, отдельный от map-local `SourceId`. `SourceMap` содержит canonical logical path каждого loaded module и все SourceSpans сохраняют исходный SourceId.
@@ -1643,7 +1644,7 @@ MUST:
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0021+ и пустые заготовки в документационной миграции не создаются.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1. Пустые ADR-заготовки без решения текущего этапа не создаются.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1718,6 +1719,18 @@ API compatibility и render compatibility проверяются отдельн�
 - FFT и spectrum UI SHOULD реализовываться в analysis/host layer;
 - WAV/MIDI/audio/VST не становятся `.ln` stdlib ради dogfooding.
 
+Решение 7C фиксируется ADR 0025 и полным `docs/development/dsp-inventory.md`. Inventory сопоставляет каждый builtin и базовый semantic primitive с фактической реализацией, observable contract, state, numeric representation, existing usage, candidate layer, independent oracle и performance risk. Для source candidates дополнительно обязательны native baseline, exactness/tolerance, reset/error и performance acceptance method из inventory.
+
+Начальный public layout — `stdlib/mixing.ln` с реальными `gain(input, amount) = input * amount` и `mix(a, b, balance) = a * (1 - balance) + b * balance`. Source set импортирует его явно как `use "stdlib/mixing.ln" as mixing;`; путь является root-relative по §4.14. In-memory host явно предоставляет stdlib source в logical source-set root. Компилятор не добавляет sources сам и не выполняет filesystem/environment/current-directory lookup. Prelude остаётся builtin-only.
+
+Начиная с corrective 7C.1 CLI содержит canonical stdlib registry через compile-time embedding; начальный registry состоит только из `stdlib/mixing.ln`. CLI возвращает embedded content независимо от physical entry location и не ищет stdlib в parent directories, current working directory, environment или install paths. Весь CLI `stdlib/**` namespace зарезервирован: byte-identical regular file canonical module допустим и используется как embedded source, а differing file, directory, symlink либо local path без embedded counterpart получает source-free `E2204` с exit `2`. Unknown path без local conflict получает обычный `E2201`. Regular canonical file сравнивается не более чем на один byte сверх embedded length; host I/O failures остаются `E5000`. Local override и silent precedence отсутствуют; alternatives используют другие explicit paths вне reserved namespace. Stdlib живёт в том же repository и версионируется вместе с Core; отдельный package/binary ABI и registry не создаются.
+
+Native `gain`/`mix` descriptors остаются baseline. Их source implementations являются dual path уже в 7C, но canonical switch и возможное native deletion выполняются только по 7G acceptance. Same-name functions разрешены по §4.5, поэтому explicit `mixing.gain`/`mixing.mix` не требуют временного vocabulary или hidden replacement.
+
+Alternatives выбираются explicit module paths/aliases. Текущий единственный numeric/backend profile `core-portable` определён §5.15/ADR 0024 и не имеет публичного selector. Будущая optimized implementation выбирается явной compile-time configuration и включается в executable/verification metadata при фактической реализации corresponding API; placeholder profile fields не добавляются.
+
+Для последующих этапов Kernel обязан предоставить либо явно обосновать source-level primitives: 8A — sample-accurate gate/event input, envelope segment/time state, checked parameters, retrigger/interruption и per-voice reset; 8C — typed offline events, checked sample positions, explicit tie-order и bounded input; 8D — initialization-time voice capacity, fresh state, deterministic allocation/release/stealing и voice identity; 9A — pass-through probe identity, names/metadata и preallocated diagnostic capture. Source ADSR не может скрывать недостающие runtime semantics через host callbacks, graph rebuild или посемпловый function call. Точные names/signatures принимаются соответствующими этапами.
+
 ### 5.14. Dual-implementation migration и alternatives — цель 7G
 
 Удаление существующего DSP builtin и перенос algorithm в stdlib — отдельные решения. Для каждого migration slice порядок MUST быть следующим:
@@ -1732,7 +1745,7 @@ API compatibility и render compatibility проверяются отдельн�
 
 Big-bang DSP cleanup запрещён. Субъективно похожий звук не доказывает numeric parity. Target-specific optimized implementation проверяется против canonical source/native reference на каждом заявленном target; platform numeric differences входят в явный profile.
 
-Первый обязательный source slice — простые чистые routing/gain/mix algorithms. Oscillators/filters/noise переносятся независимо и только при готовности language/numeric primitives. Native и `.ln` paths сосуществуют до acceptance; массовое удаление native DSP не является обязательным условием 0.1.
+Первый обязательный source slice — простые чистые routing/gain/mix algorithms. Их dual source implementations и native baseline появляются в 7C; 7G выполняет measured migration acceptance и отдельно решает canonical switch. Oscillators/filters/noise переносятся независимо и только при готовности language/numeric primitives. Native и `.ln` paths сосуществуют до acceptance; массовое удаление native DSP не является обязательным условием 0.1.
 
 Альтернативы выражаются явными modules/imports/aliases, например на уровне концепции `osc.naive`, `osc.polyblep`, `filter.one_pole` или target profile. Глобальный monkey-patching, порядок imports, меняющий semantics чужих modules, и скрытая подмена одноимённого builtin запрещены. Выбор backend implementation MAY быть явной compile-time конфигурацией, но обязан попадать в artifact metadata и verification report.
 
@@ -1748,7 +1761,15 @@ ADR обязан сравнить минимум:
 - parameterized/generic numeric representations;
 - разные target numeric profiles при сохранении явно заявленного contract.
 
-Выбор обязан определить representation и диапазон phase, conversions, accumulation/wrap, `2π`, sample rate arithmetic, audio output conversion, NaN/Inf policy, reset/retrigger, deterministic profile, analytic tolerances и допустимость platform-specific optimized paths. До этого решения `f32` compatibility и «всё написано на Linen» не имеют приоритета над звуковой корректностью. Точное representation в этой миграции не выбирается.
+Выбор обязан определить representation и диапазон phase, conversions, accumulation/wrap, `2π`, sample rate arithmetic, audio output conversion, NaN/Inf policy, reset/retrigger, deterministic profile, analytic tolerances и допустимость platform-specific optimized paths. До этого решения `f32` compatibility и «всё написано на Linen» не имеют приоритета над звуковой корректностью.
+
+Решение 7C — ADR 0024: сохраняются runtime `Sig = f32` и независимая oscillator `f64` phase в периодах `[0, 1)`; ownership phase и oscillator/PM intermediate arithmetic остаются в fused/native Kernel. `Phase`, parameterized numeric types и полный `f64` Sig в 7C не добавляются. Source wrappers допустимы, но source ownership phase recurrence требует нового ADR.
+
+На каждом frame output предшествует update. Runtime frequency сначала проверяется и преобразуется `f32 → f64`, validated `u32` sample rate — точно в `f64`; `phase_step = frequency / sample_rate`, `next_phase = (phase + phase_step).rem_euclid(1.0)`. Sine использует `sin((2.0 * f64::consts::PI) * phase)` и один final `f32` conversion. Fused PM 8B использует `phase_deviation = f64(index) * f64(modulation)` в radians peak phase deviation, `angle = (2.0 * f64::consts::PI) * phase + phase_deviation` и `sin(angle) as f32`; точное имя/signature остаются за PM ADR.
+
+Все numeric inputs fused PM проверяются на конечность в порядке фактической signature до output/state update; ошибка `E4001` содержит absolute frame и не меняет state. Создание instance/voice, reset и базовый retrigger начинают phase с `0.0`; free-running/phase-preserving retrigger требует отдельного контракта. VM poison/reset остаётся неизменным.
+
+Канонический profile называется `core-portable`. Одинаковый artifact/config/event sequence сохраняет operation order и state transitions на одном target/profile; bitwise equality transcendental output на всех CPU/OS не обещается. Portable analytic audio использует существующий `abs_tol = rel_tol = 2e-5`; pure arithmetic/conversions, diagnostics и state/frame indices сравниваются точно по независимому contract. Same-target implementations с одинаковым operation order обязаны совпадать bitwise. Fast-math, implicit reassociation/narrowing и block-sized phase updates запрещены. Platform optimized path допускается только через явный profile/config, analytic/differential/partition/reset/nonfinite/resource acceptance и benchmark с записью в artifact/verification metadata.
 
 ### 5.16. Минимальная module system — этап 7A
 
@@ -1757,7 +1778,7 @@ Modules входят в Core 0.1.0, потому что source stdlib и нез�
 - multi-file `ModuleSourceSet` с одним явным entry module и typed compilation-local `ModuleId`;
 - explicit exports и namespace imports с обязательными aliases; private declarations недоступны importer;
 - builtin-only prelude и обычный resolver для будущих explicit stdlib imports, без скрытого stdlib resolver;
-- deterministic canonical module identity, resolution order и diagnostics независимо от filesystem/supplied-source enumeration;
+- deterministic canonical module identity, root-relative `stdlib/**` и resolution order/diagnostics независимо от filesystem/supplied-source enumeration и importer directory;
 - `SourceMap` покрывает каждый loaded module; `SourceId`/spans и inner-to-outer origins работают через module boundaries;
 - missing modules, cycles, duplicate exports/names и invalid paths получают bounded source-aware diagnostics по §6.2;
 - source/token/AST/module-count/module-depth budgets действуют на весь loaded graph суммарно по §10.1;
@@ -1767,7 +1788,7 @@ Modules входят в Core 0.1.0, потому что source stdlib и нез�
 
 Loading начинается с entry и выполняет DFS по imports в source order. Entry получает ModuleId и SourceId 0; новые loaded modules получают индексы в entry-first pre-order. Повторный canonical target использует существующие IDs. Parse/load fail-fast order совпадает с этим DFS. Semantic checks выполняются dependency post-order DFS с imports в source order, entry последний. Поэтому порядок supplied files не влияет на IDs, resolved symbols, diagnostics или artifacts.
 
-Core MAY предоставлять explicit source-provider boundary для host loading, но parser/resolver/type checker/lowering не вызывают filesystem напрямую. Missing canonical dependency является source diagnostic; другие host I/O failures не маскируются под missing module. CLI logical root — parent entry file, canonical logical paths используют `/`, а absolute physical paths не попадают в semantic artifacts.
+Core MAY предоставлять explicit source-provider boundary для host loading, но parser/resolver/type checker/lowering не вызывают filesystem напрямую. Missing canonical dependency является source diagnostic; другие host I/O failures не маскируются под missing module. CLI logical root — parent entry file, canonical logical paths используют `/`, а absolute physical paths не попадают в semantic artifacts. CLI stdlib registry является embedded и описан §5.13; local conflict является source-free host error `E2204`, а не missing module.
 
 Diamond imports не создают неявное глобальное состояние. First-use instantiation, eager roots и sharing определяются §4.14. Модули не имеют скрытых top-level host side effects. DoD включает минимум две независимые `.ln` libraries и entry program, source-order differential, cross-file origins и real CLI scenarios.
 
@@ -1933,6 +1954,7 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E2201` | Imported module отсутствует в supplied sources |
 | `E2202` | Цикл module imports |
 | `E2203` | Обращение к private module member, включая type/constructor, либо private named type в exported structured API |
+| `E2204` | Локальный source конфликтует с reserved embedded stdlib namespace CLI |
 | `E2300` | Неизвестный named type |
 | `E2301` | Неполный `match` / non-exhaustive pattern coverage |
 | `E2302` | Unreachable pattern |
@@ -1969,7 +1991,7 @@ Lexer и parser этапов 1 и 1A завершаются на первой о
 
 Primary `SourceSpan` семантических diagnostics детерминирован:
 
-- `E2000` — identifier повторного top-level binding/function, feedback binder, parameter или local; identifier первого пользовательского definition — secondary, если он существует. Для функции, повторяющей любой builtin descriptor, primary — function identifier, source secondary отсутствует, note называет builtin;
+- `E2000` — identifier повторного top-level binding/function/type/constructor/alias, feedback binder, parameter или local; identifier первого пользовательского definition — secondary, если он существует. Совпадение function name только с builtin descriptor начиная с 7C не является `E2000`: действует source-order shadowing §4.5;
 - `E2001` — unresolved value identifier, включая self/forward reference, feedback self-name в initial/вне body и function name в value position;
 - `E2102` — unknown/self/forward callee identifier или value binding в callee position; `E2101` — callee identifier известной функции с неверной arity;
 - `E2100` в аргументе — expression аргумента; для user function соответствующая parameter annotation является secondary. При несовместимой обычной аннотации — value expression, annotation — secondary; для запрещённой явной `out: Float` — сама annotation. Если `out` аннотирован `Sig` или `Stereo`, а значение имеет другой audio type, primary — value expression, annotation — secondary. При несовпадении function result primary — итоговое body expression, return annotation — secondary. Sig initial у feedback отклоняется по primary initial expression;
@@ -1987,6 +2009,7 @@ Module diagnostics 7A детерминированы и source-aware:
 - `E1105`/`E1106` — quoted import literal, который требует превысить aggregate module count/depth. Если `max_modules = 0` отклоняет entry, primary — пустой span в offset 0 entry source. Entry имеет depth 0 и входит в count;
 - aggregate `E1002` использует UTF-8-safe prefix текущего over-limit module и существующее empty-prefix-end правило; aggregate `E1104` — первый token сверх оставшегося budget, aggregate `E1103` — начало declaration/expression сверх оставшегося budget. Import declaration считается одним AST node, export modifier отдельным node не является;
 - `E2200`/`E2201` — полный quoted import path literal, включая quotes. Некорректный entry logical path является typed source-set/host configuration error до source compilation; source diagnostic с фиктивным span не создаётся;
+- `E2204` — source-free host/configuration diagnostic конфликта differing local file/directory/symlink с reserved embedded stdlib namespace CLI; primary span не создаётся, CLI возвращает exit `2`. Unknown stdlib path без conflict сохраняет source-aware `E2201`;
 - `E2202` — quoted import literal, закрывающий цикл. Secondary содержат import literals активного пути от entry к текущему module в порядке root-to-leaf; self-cycle secondary не имеет. Повторный import уже завершённого module не является cycle;
 - duplicate import alias использует `E2000`: primary второй alias, secondary первый alias либо colliding declaration. Duplicate exports остаются обычными duplicate declarations внутри module;
 - unknown alias — `E2001`/`E2102` с primary alias; unknown qualified member — тот же value/callee code с primary полного `alias.member`. `E2203` — полный qualified name существующего private member и secondary identifier его private definition;
@@ -3067,18 +3090,56 @@ Transitional Rust-сигнатуры могут уточняться челов�
 
 ### Этап 7C — Kernel/numeric/stdlib decision gate
 
-**Статус:** цель 0.1, не реализован. Преимущественно design/verification gate, не разрешение удалить builtins.
+**Статус:** завершён 2026-12-11 по спецификации 0.13.0 и ADR 0024/0025. Numeric/Kernel/stdlib decisions, dual `gain`/`mix`, shadowing и полный debug/release DoD реализованы и приняты. Следующий этап — 7D. Это не разрешение удалить builtins.
+
+**Production/source slice:**
+
+- принять `f64` phase/fused oscillator-PM numeric gate и `core-portable` profile по §5.15;
+- составить полный inventory и принять Kernel/stdlib/native/host classification по §5.13;
+- добавить `stdlib/mixing.ln` с dual source `gain`/`mix`, explicit imports и сохранёнными native baselines;
+- разрешить source-order builtin shadowing по §4.5 без native deletion или изменения прежних valid programs;
+- доказать initial slice independent analytic/native-source/graph/resource/partition/reset/nonfinite/allocation/real-CLI checks.
+
+**Агенту можно по этой задаче:** подготовить SPEC/ADR/inventory/stage/tests/fixtures и механически изменить только `src/sema/check.rs` для согласованного shadowing. Другие core algorithms, dependencies, future-stage APIs и canonical migration не входят в allowlist.
 
 **DoD:**
 
 - каждый существующий DSP primitive занесён в inventory и классифицирован по §5.13;
 - для каждого source candidate заданы native baseline, independent oracle, numeric tolerance/exactness, state/reset/error contract и performance acceptance method;
 - принят numeric ADR §5.15; неявный `f64 → f32` phase narrowing запрещён;
-- определены начальный stdlib module layout, naming/import policy, prelude и versioning вместе с Core;
+- определены `stdlib/mixing.ln`, naming/import policy, builtin-only prelude и versioning вместе с Core;
 - определены explicit alternatives и backend profiles без global monkey-patching;
 - определены primitives, необходимые ADSR/events/voices/probes, без скрытых runtime hacks;
-- утверждённые ADR/inventory/fixtures и минимальный importable stdlib slice с реальными простыми algorithms существуют;
-- отсутствуют непроверенные deletion diffs и empty placeholder modules.
+- утверждённые ADR/inventory/fixtures и минимальный importable stdlib slice с реальными `gain`/`mix` существуют;
+- source-order shadowing и отсутствие implicit stdlib resolution проверены, native builtins сохранены;
+- отсутствуют непроверенные deletion diffs и empty placeholder modules;
+- полный debug/release/general/compatibility/allocation набор прошёл, фактические результаты записаны в stage report.
+
+Подробный контракт и приёмка: `docs/development/stages/stage-07c-kernel-numeric-stdlib.md`; inventory: `docs/development/dsp-inventory.md`.
+
+### Corrective 7C.1 — Canonical embedded stdlib provider
+
+**Статус:** завершён 2026-12-11 по спецификации 0.14.0 и ADR 0026. Root-relative stdlib, embedded CLI provider, `E2204` и полный debug/release DoD реализованы и приняты. Исторические результаты 7C сохраняются. Следующий этап — 7D.
+
+**Production/source slice:**
+
+- разрешить root-relative `stdlib/**` из entry и nested modules по §4.14 без изменения остальных importer-relative paths;
+- предоставить canonical `stdlib/mixing.ln` через embedded CLI registry без physical entry-root copies и filesystem discovery;
+- зарезервировать CLI `stdlib/**` и отклонять local conflict как source-free `E2204` с exit `2`; unknown path без conflict сохраняет `E2201`;
+- сохранить explicit supplied sources для in-memory hosts, builtin-only prelude и все compiler/resource contracts.
+
+**Агенту можно по этой задаче:** изменить только `src/module.rs`, `src/main.rs`, `src/diagnostic.rs`, SPEC/ADR/current documentation и tests/fixtures/test-support. Другие production files, dependencies и future-stage APIs запрещены.
+
+**DoD:**
+
+- исходный `fixtures/valid/stage-07c/main.ln` запускается через CLI без local stdlib и даёт точный analytic PCM;
+- entry и nested modules получают один canonical root-relative module с deterministic ModuleId/SourceIds;
+- arbitrary physical roots и repeated processes сохраняют artifacts/WAV при отсутствии conflict;
+- differing local file/directory/symlink получает `E2204`, unknown stdlib path — `E2201` с exact SourceId/quoted span, failed run не публикует output;
+- non-stdlib imports, in-memory provider, resource budgets, origins и builtin-only prelude сохраняют поведение;
+- полный debug/release/general/compatibility/allocation/static набор прошёл, результаты записаны отдельно от historical 7C.
+
+Подробный контракт и приёмка: `docs/development/stages/stage-07c1-canonical-stdlib-provider.md`; решение: ADR 0026.
 
 ### Этап 7D — `ExecutableProgram`, `Engine` и offline host
 
@@ -3450,18 +3511,38 @@ Post-0.1 gates:
 
 ## 14. Ближайший практический порядок действий
 
-1. Сохранить исторические отчёты этапов 0–6 и ADR 0001–0017. Текущая реализация соответствует завершённому этапу 6 по `SPEC.md` 0.8.0; продуктовая миграция 0.9.0 не утверждает новый implementation break.
-2. **6H, 7A и 7B завершены.** Следующий и только текущий production-этап — **7C**; он требует отдельной задачи и allowlist. Спецификация 0.12.0 и ADR 0023 для variants/records/match реализованы и приняты. Events, PM, voices и probes остаются последующими этапами.
-3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
+1. Сохранить исторические отчёты этапов 0–7C и существующие ADR. Их historical verification results не переписываются как current-HEAD results; фактическая текущая приёмка находится в активных current-state documents.
+2. **6H, 7A, 7B, 7C и corrective 7C.1 завершены.** Следующий и только текущий production-этап — **7D**; он требует отдельной задачи и allowlist. Спецификация 0.14.0 и ADR 0026 реализованы и приняты. Engine, events, PM, voices и probes остаются последующими этапами.
+3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
 6. В 7D отдельно решить exact Rust API и compatibility существующего `run`; в 7E — reference audio backend и support matrix. До этого не выбирать библиотеку или объявлять `render`/`play` работающими.
-7. До 7C не переносить oscillators/PM в `.ln` и не удалять native paths. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
+7. 7C завершил numeric gate и добавил только dual pure `gain`/`mix` без native deletion. Oscillator/PM source ownership по-прежнему требует решения, совместимого с ADR 0024. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
 8. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity.
 9. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
-10. Точные PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022 и реализован.
+10. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.14.0 — 2026-12-11
+
+- Изменение: добавлен corrective 7C.1 и принят ADR 0026. Quoted `stdlib/**` становится root-relative из entry и nested modules; CLI получает embedded canonical `stdlib/mixing.ln` и reserved stdlib namespace. Differing local file/directory/symlink конфликтует с embedded namespace через source-free `E2204` и CLI exit `2`; unknown path сохраняет `E2201`.
+- Причина: устранить обязательное копирование canonical stdlib в каждый entry root и зависимость доступности стандартной библиотеки от importer/physical entry directory без filesystem discovery и implicit imports.
+- Затронутые контракты: §0, §4.14, §5.10/§5.13/§5.16, §6.2, §9 (7C.1) и §14; нестабильные module provider и CLI behavior расширяются. DSP, native/source algorithms, shadowing, IR/bytecode/VM и WAV numeric semantics не меняются.
+- Совместимость: non-stdlib imports, in-memory supplied-source model и прежние valid programs вне CLI `stdlib/**` сохраняют behavior. CLI programs с differing local `stdlib/**` теперь получают `E2204` вместо загрузки local source; byte-identical canonical regular files остаются допустимыми, local override устранён. Entry files без local stdlib, ранее получавшие `E2201`, теперь используют canonical embedded source.
+- Новые/изменённые тесты: nested root-relative resolution, arbitrary physical roots, direct fixture CLI с точным analytic PCM, repeated processes/block sizes, identical/differing local file, directory/symlink conflict и unknown stdlib diagnostics. Добавлены три module и три CLI regressions; diagnostics census содержит 44 кода.
+- Production-приёмка 2026-12-11: реализованы root-relative stdlib, embedded canonical CLI provider и `E2204`. Исходный direct fixture создаёт 480 000 frames с точным independent PCM; identical canonical files допустимы, differing/local unknown conflicts и atomic output preservation проверены. Финальный corpus — **416 integration + 7 allocation tests (423 total)**, debug и release: 0 failed/ignored. Focused/general/compatibility/differential/properties/allocation, fmt/clippy/doctest/rustdoc и diff checks успешны. Corrective 7C.1 завершён, следующий — 7D.
+- Связанные ADR: `0026`; дополняются `0022`, `0025` в сохранённых Kernel/numeric/shadowing решениях.
+
+### 0.13.0 — 2026-12-11
+
+- Изменение: завершён этап 7C; приняты ADR 0024 с `f64` phase/fused oscillator-PM и `core-portable` profile, ADR 0025 с полным DSP inventory, Kernel/stdlib/host boundaries и `stdlib/mixing.ln` с dual `gain`/`mix`. Builtin descriptors становятся shadowable prelude: пользовательская function допустима и имеет приоритет после declaration, тогда как ранние calls и собственное тело видят builtin. Определены explicit import/Core versioning/alternatives/backend-profile policy и primitive responsibilities для 8A–9A.
+- Причина: зафиксировать numeric/state compatibility до oscillator/PM migration, начать реальную source stdlib без временных имён и сохранить native baseline до measured 7G acceptance.
+- Затронутые контракты: §0, §4.5/§4.14, §5.10/§5.13–§5.15, §6.2, §7, §9 (7C/7G) и §14; нестабильная sema resolution расширяется. `Sig`, phase/audio numeric formats, IR/bytecode/VM/DSP formulas, WAV и CLI не меняются.
+- Совместимость: все прежние valid programs сохраняют resolution, diagnostics, samples и PCM. Ранее invalid function declarations с именем любого builtin становятся валидными; последующие unqualified calls разрешаются к пользовательской function, а qualified source calls используют ordinary exports. Duplicate пользовательских declarations сохраняют `E2000`; value/type rules и recursion restrictions не меняются. Native builtins не удаляются, canonical switch отложен в 7G.
+- Новые/изменённые тесты: full descriptor census/shadowing, independent `gain`/`mix` analytic и exact native/source/NodeOp/resource vectors, явные signed/zero `gain` vectors, balance boundaries, stateful argument sharing/fresh state, explicit import/prelude, source permutations, nonfinite first error для `gain` и `mix`, partitions/reset/debug stripping, allocation и real CLI/WAV/repeated processes с точным PCM по независимой phase recurrence. Добавлены 12 stdlib tests, один real CLI и один allocation test; прежние same-name negative fixtures переведены в documented positive compatibility vectors.
+- Production-приёмка 2026-12-11: реализованы source-order shadowing и реальный `stdlib/mixing.ln` с сохранёнными native builtins. Финальный corpus — **410 integration + 7 allocation tests (417 total)**, debug и release: 0 failed/ignored. Focused/general/compatibility/differential/properties/allocation, fmt/clippy/doctest/rustdoc и diff checks успешны. Timing benchmarks не заявляются; graph/resource identity и measured zero-allocation stdlib scenario подтверждены. Этап 7C завершён, следующий — 7D.
+- Связанные ADR: `0024`, `0025`; дополняются `0003`, `0006`–`0009`, `0013`–`0017`, `0019`, `0022`.
 
 ### 0.12.0 — 2026-12-10
 
