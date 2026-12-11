@@ -8,6 +8,8 @@ fn spec_9_stage_3_preserves_semantically_valid_previous_fixtures() {
         include_str!("../fixtures/valid/stage-01-expression-node-limit.ln"),
         include_str!("../fixtures/valid/stage-01a-keyword-prefixes.ln"),
         include_str!("../fixtures/valid/stage-02-mixed-types.ln"),
+        include_str!("../fixtures/valid/stage-07c-builtin-shadowing.ln"),
+        include_str!("../fixtures/valid/stage-07c-polyblep-builtin-shadowing.ln"),
         include_str!("../fixtures/regression/stage-02-repeated-session.ln"),
         include_str!("../fixtures/regression/stage-02-atomic-output.ln"),
     ];

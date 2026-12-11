@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, and **7B** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`. The next stage is **7C**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, and corrective **7C.1** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`, including the explicitly imported embedded source stdlib. The next stage is **7D**, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -49,6 +49,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
+- Initial `stdlib/mixing.ln` with explicitly imported `mixing.gain`/`mixing.mix`, root-relative imports from entry and nested modules, and an embedded canonical CLI provider that works from arbitrary entry directories without local stdlib copies. Native/source primitive operations and resource counts, exact audio/WAV parity, and source-order user-function shadowing of builtin names are preserved.
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
@@ -73,7 +74,11 @@ The 7A debug and release suites each passed **348 integration + 5 allocation tes
 
 The 7B debug and release suites each passed **395 integration + 6 allocation tests (401 total)** with no ignored tests. This includes structured syntax/semantics, nested pattern coverage, deterministic module graphs, selected-only lowering, eager roots, Stack/Parallel analytic audio, and real CLI check/run with block partitions and debug stripping.
 
-Not implemented yet: source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+The 7C debug and release suites each passed **410 integration + 7 allocation tests (417 total)** with no ignored tests. This includes the accepted numeric/phase and Kernel/stdlib decisions, complete DSP inventory, explicit stdlib imports, matching native/source primitive graphs/resources and exact WAV parity, shadowing, analytic PCM, partitions/reset, and the measured stdlib zero-allocation scenario.
+
+The corrective 7C.1 debug and release suites each passed **416 integration + 7 allocation tests (423 total)** with no ignored tests. This adds root-relative stdlib imports, the embedded canonical CLI provider, arbitrary-entry-root and exact-PCM checks, identical-file acceptance, and `E2204` conflicts for differing/local unknown stdlib sources.
+
+Not implemented yet: `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -111,6 +116,12 @@ Check and render the Beep fixture:
 ```bash
 cargo run -- check fixtures/valid/stage-01-beep.ln
 cargo run -- run fixtures/valid/stage-01-beep.ln --output beep.wav
+```
+
+The standard-library fixture works directly through the embedded CLI provider:
+
+```bash
+cargo run -- run fixtures/valid/stage-07c/main.ln --output mixing.wav
 ```
 
 After installation, the equivalent commands are:
@@ -152,11 +163,12 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **6H — Reliability and release foundations** | **Complete** | Stack/resource safety, stable allocation harness, buffered WAV, VM poison/reset |
 | **7A — Minimal modules** | **Complete** | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
 | **7B — Structured graph construction** | **Complete** | Variants, records, exhaustive graph-construction `match` |
-| **7C — Kernel/numeric/stdlib gate** | **Next; specified, not implemented** | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
-| **7D — Executable/Engine/offline host** | Specified, not implemented | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
+| **7C — Kernel/numeric/stdlib gate** | **Complete** | DSP inventory, `f64` phase/fused numeric ADR, initial `mixing` stdlib and shadowing |
+| **7C.1 — Canonical stdlib provider** | **Complete** | Root-relative stdlib imports, embedded CLI provider, reserved-namespace diagnostics |
+| **7D — Executable/Engine/offline host** | **Next; specified, not implemented** | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
 | **7E — Minimal realtime output** | Specified, not implemented | Target `play`, one reference backend, fake-device parity, audible RT-01 |
 | **7F — Baseline optimizer** | Specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
-| **7G — Dual source DSP migration** | Specified, not implemented | Initial source stdlib and native/source acceptance |
+| **7G — Dual source DSP migration** | Specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
 | **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
 | **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
 | **8C — Offline events** | Specified, not implemented | Sample-accurate note/gate sequencing |
@@ -183,8 +195,9 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Development process and current state](docs/development/README.md).
 - [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
 - [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
+- [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib ADR 0024–0026.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

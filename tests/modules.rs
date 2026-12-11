@@ -557,6 +557,101 @@ fn spec_5_16_private_unknown_and_duplicate_names_have_exact_diagnostics() {
 }
 
 #[test]
+fn spec_4_14_stdlib_imports_are_root_relative_from_entry_and_nested_modules() {
+    let entry = concat!(
+        "use \"lib/apply.ln\" as apply; use \"stdlib/mixing.ln\" as mixing; ",
+        "let out = mixing.gain(apply.twice(2), 0.5); render 1ms;"
+    );
+    let apply = concat!(
+        "use \"stdlib/mixing.ln\" as mixing; ",
+        "export let twice = (input: Sig): Sig => mixing.gain(input, 2);"
+    );
+    let mut sources =
+        ModuleSourceSet::new("project/main.ln", entry).expect("the nested entry path is valid");
+    sources
+        .add_module("project/lib/apply.ln", apply)
+        .expect("the nested consumer path is valid and unique");
+    sources
+        .add_module(
+            "project/stdlib/mixing.ln",
+            include_str!("../stdlib/mixing.ln"),
+        )
+        .expect("the root stdlib path is valid and unique");
+
+    let mut source_map = SourceMap::new();
+    let graph = load_module_graph(
+        &sources,
+        &mut source_map,
+        100_000,
+        ParserConfig::default(),
+        ModuleLimits::default(),
+    )
+    .expect("entry and nested consumer must share the root stdlib module");
+    let paths: Vec<_> = graph
+        .modules
+        .iter()
+        .map(|module| module.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "project/main.ln",
+            "project/lib/apply.ln",
+            "project/stdlib/mixing.ln"
+        ]
+    );
+    let source_ids: Vec<_> = graph
+        .modules
+        .iter()
+        .map(|module| module.source.index())
+        .collect();
+    assert_eq!(source_ids, [0, 1, 2]);
+    assert_eq!(common::vm_values(&compile_ok(&sources, 128)), vec![2.0; 48]);
+}
+
+#[test]
+fn spec_4_14_dot_stdlib_import_remains_importer_relative() {
+    let entry = "use \"lib/apply.ln\" as apply; let out = apply.twice(2); render 1ms;";
+    let apply = concat!(
+        "use \"./stdlib/mixing.ln\" as mixing; ",
+        "export let twice = (input: Sig): Sig => mixing.gain(input, 2);"
+    );
+    let mut sources =
+        ModuleSourceSet::new("project/main.ln", entry).expect("the nested entry path is valid");
+    sources
+        .add_module("project/lib/apply.ln", apply)
+        .expect("the nested consumer path is valid and unique");
+    sources
+        .add_module(
+            "project/stdlib/mixing.ln",
+            include_str!("../stdlib/mixing.ln"),
+        )
+        .expect("the root stdlib path is valid and unique");
+
+    let outcome = compile_with(&sources, CompileConfig::default(), 128);
+    let diagnostic = source_diagnostic(&outcome);
+    assert_eq!(diagnostic.code(), ErrorCode::MissingModule);
+    assert_primary(apply, 1, "\"./stdlib/mixing.ln\"", diagnostic);
+    assert!(
+        diagnostic
+            .to_string()
+            .contains("project/lib/stdlib/mixing.ln")
+    );
+}
+
+#[test]
+fn spec_6_2_unknown_root_relative_stdlib_path_has_exact_quoted_span() {
+    let entry = "use \"stdlib/missing.ln\" as missing; let out = 1; render 1ms;";
+    let sources =
+        ModuleSourceSet::new("project/main.ln", entry).expect("the nested entry path is valid");
+    let outcome = compile_with(&sources, CompileConfig::default(), 128);
+    let diagnostic = source_diagnostic(&outcome);
+    assert_eq!(diagnostic.code(), ErrorCode::MissingModule);
+    assert_primary(entry, 0, "\"stdlib/missing.ln\"", diagnostic);
+    assert!(diagnostic.to_string().contains("project/stdlib/missing.ln"));
+}
+
+#[test]
 fn spec_5_11_supplied_source_order_does_not_change_artifacts_or_diagnostics() {
     let first = two_library_set();
     let mut second = ModuleSourceSet::new("main.ln", ENTRY).unwrap();

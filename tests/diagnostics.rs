@@ -141,6 +141,7 @@ fn error_codes_match_the_specification_and_are_unique() {
         (ErrorCode::MissingModule, "E2201"),
         (ErrorCode::ModuleCycle, "E2202"),
         (ErrorCode::PrivateModuleMember, "E2203"),
+        (ErrorCode::StdlibNamespaceConflict, "E2204"),
         (ErrorCode::UnknownType, "E2300"),
         (ErrorCode::NonExhaustiveMatch, "E2301"),
         (ErrorCode::UnreachablePattern, "E2302"),

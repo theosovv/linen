@@ -4,11 +4,11 @@
 > Minimal modules и начальная source stdlib входят в Core 0.1.0 после 6H/7A; package manager, registry и device distribution остаются post-0.1. Это **не задание реализовывать их без отдельного этапа и allowlist**.
 > Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
-- Версия: 0.3
-- Дата: 2026-12-04
-- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.11.0, direction ADR 0018–0020 и detailed module ADR 0022
+- Версия: 0.5
+- Дата: 2026-12-11
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.14.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib ADR 0024–0026
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H и 7A завершены; minimal modules реализованы по `SPEC.md` 0.11.0/ADR 0022. Следующий production-этап 7B требует отдельной задачи и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C и corrective 7C.1 завершены; root-relative `stdlib/**` и embedded canonical CLI provider реализованы. Следующий production-этап 7D требует отдельной задачи и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
@@ -703,7 +703,7 @@ Source-first не означает «весь DSP должен быть builtin�
 - supersaw, mixing utilities, musical patterns и instrument abstractions;
 - явных alternatives вроде `osc.naive`/`osc.polyblep` без global monkey-patching.
 
-Minimal modules 7A и начальная source stdlib 7C/7G входят в Core 0.1.0. Stdlib импортируется тем же механизмом, что независимые libraries, и версионируется вместе с Core; package registry для этого не нужен.
+Minimal modules 7A и начальная source stdlib 7C/7G входят в Core 0.1.0. Начальный layout — `stdlib/mixing.ln` с `gain`/`mix`; импорт явный `use "stdlib/mixing.ln" as mixing;` от logical source-set root из entry и nested modules. In-memory hosts предоставляют sources явно; CLI использует embedded canonical provider без filesystem discovery. CLI `stdlib/**` зарезервирован: identical canonical regular files допустимы, differing/local unknown sources получают `E2204`. Implicit prelude import и package registry отсутствуют. Одноимённые пользовательские functions допустимы и shadow builtins после declaration по `SPEC.md` §4.5/ADR 0025; native baseline сохраняется до 7G acceptance.
 
 Этап 7C обязан классифицировать каждый существующий builtin по observable contract, state, numeric representation, usage, candidate layer, migration oracle и performance risk. Oscillators/PM нельзя переносить до numeric ADR; `noise` требует достаточных deterministic unsigned/bitwise/state primitives; ADSR не должен создавать скрытые runtime-костыли.
 
@@ -1143,40 +1143,46 @@ regression test по согласованию и опиши необходимо
     вместе с соответствующей функциональностью и ADR.
 ```
 
-Исторический объём 1A–6 находится в соответствующих `docs/development/stages/` reports. Текущий corrective scope — `stage-06h-reliability-and-release-foundations.md`; после его DoD E1 реализуется как 7A. Minimal modules и начальная source stdlib являются целями 0.1, а package/registry/device distribution — post-0.1 направлениями. Ни одно перечисление не является текущим implementation status или самостоятельным разрешением на работу.
+Исторический объём 1A–7C находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B и numeric/stdlib gate 7C завершены; следующий production-этап — 7D. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
 
 ## 14. ADR, которые понадобятся позднее
 
-Решение о `SourceMap`, `SourceSpan` и `CompileSession` оформлено как ADR 0012; направление Core/product — ADR 0018–0020. Они не заменяют detailed implementation decisions. Для следующих тем нужны отдельные ADR при наступлении соответствующих этапов со следующими свободными номерами:
+Решение о `SourceMap`, `SourceSpan` и `CompileSession` оформлено как ADR 0012; направление Core/product — ADR 0018–0020. Module identity/import/cycle/function instantiation зафиксированы ADR 0022, numeric/phase — ADR 0024, initial stdlib layout/versioning — ADR 0025, random stream identity — ADR 0015 и сохраняется при modules/optimizations. Эти документы не заменяют последующие detailed implementation decisions.
 
-1. Module identity and logical names.
-2. Import/export syntax and visibility.
-3. Module cycle policy.
-4. Function instantiation across modules.
-5. Package manifest format.
-6. Source dependency resolution.
-7. Lockfile and content addressing.
-8. Language/VM/package compatibility versions.
-9. Capability and resource descriptors.
-10. Parameter identity and preset migration.
-11. Standard library versioning.
-12. Registry namespace and immutable releases.
-13. Package archive security limits.
-14. Device package format and verification.
-15. Embedded VM compatibility.
-16. Random stream identity across modules and optimizations.
-17. Numeric/phase representation и PM contract.
-18. ExecutableProgram/Engine exact API и CLI compatibility.
-19. Reference realtime backend и callback/host lifecycle.
-20. Inspection/explanation metadata versioning и machine-readable output.
+Для следующих тем нужны отдельные ADR при наступлении соответствующих этапов со следующими свободными номерами:
+
+1. Package manifest format и source dependency resolution для future packages.
+2. Lockfile and content addressing.
+3. Language/VM/package compatibility versions при появлении corresponding artifacts.
+4. Capability/resource descriptors при новых targets/ops.
+5. Parameter identity and preset migration.
+6. Registry namespace и immutable releases.
+7. Package archive security limits.
+8. Device package format/verification и embedded VM compatibility.
+9. Точный PM contract поверх ADR 0024 в 8B.
+10. `ExecutableProgram`/`Engine` exact API и CLI compatibility в 7D.
+11. Reference realtime backend и callback/host lifecycle в 7E.
+12. Inspection/explanation metadata versioning и machine-readable output в 9C.
 
 ## 15. Итоговое правило
 
-**Сейчас завершается reliability baseline 6H, а не строится package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Следующие product slices используют Explainable FM как проверку Core, а не как причину создать параллельный runtime.**
+**Reliability 6H и gates 7A–7C завершены; следующий этап 7D разделяет executable/Engine и hosts, а не строит package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
 
-После 6H последовательность ведёт к minimal modules и source stdlib в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
+После initial source stdlib последовательность ведёт к Engine, realtime/optimizer/migration и FM reference programs в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
 
 ## Changelog
+
+### 0.5 — 2026-12-11
+
+- Corrective 7C.1 завершён по `SPEC.md` 0.14.0 и ADR 0026: root-relative `stdlib/**` и embedded canonical CLI provider работают из entry и nested modules в arbitrary physical roots.
+- Byte-identical canonical regular files допустимы; differing/local unknown sources в reserved CLI namespace получают `E2204`. Explicit imports, in-memory supplied sources и builtin-only prelude сохранены.
+- Debug/release acceptance — **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Следующий production-этап — 7D.
+
+### 0.4 — 2026-12-11
+
+- Этапы 7B/7C отмечены завершёнными; добавлены numeric/phase ADR 0024 и Kernel/stdlib/shadowing ADR 0025.
+- Начальный stdlib layout зафиксирован как `stdlib/mixing.ln` с явным import и dual `gain`/`mix`; prelude остаётся builtin-only, версия stdlib совпадает с Core release.
+- Следующий production-этап — 7D; canonical migration/deletion остаются за 7G, package/registry/device distribution — post-0.1.
 
 ### 0.3 — 2026-12-04
 

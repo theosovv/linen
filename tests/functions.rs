@@ -326,13 +326,9 @@ fn spec_6_2_duplicate_parameters_locals_and_function_names_have_exact_spans() {
     let start = local.find("x = 1").unwrap();
     assert_primary_from(local, &error, start, 1);
 
-    for source in [
-        "let sine = (x: Sig): Sig => x; let out = 1; render 1s;",
-        "let f = 1; let f = (x: Float): Float => x; let out = 1; render 1s;",
-    ] {
-        let error = diagnostic(source, ErrorCode::DuplicateBinding);
-        assert_eq!(error.primary().span().source().index(), 0);
-    }
+    let source = "let f = 1; let f = (x: Float): Float => x; let out = 1; render 1s;";
+    let error = diagnostic(source, ErrorCode::DuplicateBinding);
+    assert_eq!(error.primary().span().source().index(), 0);
 }
 
 #[test]

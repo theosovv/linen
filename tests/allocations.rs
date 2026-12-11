@@ -6,10 +6,12 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, MutexGuard};
 
+use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileError, ErrorCode, RenderConfig, compile, compile_with_config, create_vm,
+    CompileConfig, CompileError, ErrorCode, RenderConfig, compile, compile_modules,
+    compile_with_config, create_vm,
 };
 
 struct CountingAllocator;
@@ -313,4 +315,28 @@ fn spec_10_1_regression_pattern_limit_precedes_specialized_matrix_allocation() {
         before_parent.after - before_parent.before,
         "the next permitted parent cell must not allocate the over-budget child matrix"
     );
+}
+
+#[test]
+fn spec_10_1_stdlib_mixing_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../fixtures/valid/stage-07c/main.ln"),
+    )
+    .expect("the stdlib entry path is valid");
+    sources
+        .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
+        .expect("the stdlib module path is valid and unique");
+    let program = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .expect("the default config is valid")
+        .result
+        .expect("the stdlib allocation fixture must compile");
+    let mut vm = create_vm(&program).expect("stdlib bytecode must create a VM");
+    let mut block = vec![0.0; program.config.block_size];
+    let lengths = [1, 7, 2, 128, 3, 0];
+
+    exercise_vm(&mut vm, &mut block, &lengths).expect("stdlib warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stdlib mixing", measurement);
 }

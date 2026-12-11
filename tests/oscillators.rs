@@ -94,25 +94,24 @@ fn spec_5_5_stage_5_builtins_have_unique_complete_descriptors() {
 }
 
 #[test]
-fn spec_0_6_builtin_function_names_are_an_explicit_compatibility_break() {
+fn spec_4_5_builtin_function_names_are_shadowable_after_declaration() {
     for descriptor in &BUILTINS {
         let source = format!(
             "let {} = (x: Sig): Sig => x; let out = 1; render 1ms;",
             descriptor.name
         );
-        let diagnostic = check(&source)
-            .result
-            .expect_err("builtin replacement must fail");
-        assert_eq!(diagnostic.code(), ErrorCode::DuplicateBinding);
-        assert_primary(&source, &diagnostic, descriptor.name);
+        check(&source).result.unwrap_or_else(|diagnostic| {
+            panic!(
+                "builtin name `{}` must be shadowable, got {diagnostic}",
+                descriptor.name
+            )
+        });
     }
 
-    let source = include_str!("../fixtures/invalid/stage-05-builtin-function-conflict.ln");
-    let diagnostic = check(source)
+    let source = include_str!("../fixtures/valid/stage-07c-builtin-shadowing.ln");
+    check(source)
         .result
-        .expect_err("legacy mix declaration must fail");
-    assert_eq!(diagnostic.code(), ErrorCode::DuplicateBinding);
-    assert_primary(source, &diagnostic, "mix");
+        .expect("the formerly invalid mix declaration is accepted by the 7C expansion");
 }
 
 #[test]

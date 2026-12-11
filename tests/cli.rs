@@ -814,3 +814,195 @@ fn spec_6_1_stage7a_module_runtime_error_preserves_existing_output() {
         .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
     assert!(!temporary_left);
 }
+
+#[test]
+fn spec_9_stage7c1_cli_embedded_stdlib_matches_analytic_pcm_across_roots_and_blocks() {
+    let project = TempSource::new(
+        "stdlib-mixing",
+        include_str!("../fixtures/valid/stage-07c/main.ln"),
+    );
+
+    let check = run(&["check", project.path().to_str().unwrap()]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    assert!(stdout(&check).is_empty());
+    assert!(stderr(&check).is_empty());
+
+    let first = project.directory.join("first.wav");
+    let second = project.directory.join("second.wav");
+    for (path, block_size) in [(&first, "128"), (&second, "1")] {
+        let output = run(&[
+            "run",
+            project.path().to_str().unwrap(),
+            "--output",
+            path.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains("samples: 480000"));
+        assert!(stderr(&output).is_empty());
+    }
+
+    let first_bytes = fs::read(first).expect("the first stdlib WAV should exist");
+    let second_bytes = fs::read(second).expect("the second stdlib WAV should exist");
+    assert_eq!(first_bytes.len(), 44 + 480_000 * 2);
+    assert_eq!(&first_bytes[..4], b"RIFF");
+    assert_eq!(first_bytes, second_bytes);
+
+    let other = TempSource::new(
+        "stdlib-mixing-other-root",
+        include_str!("../fixtures/valid/stage-07c/main.ln"),
+    );
+    let third = other.directory.join("third.wav");
+    let output = run(&[
+        "run",
+        other.path().to_str().unwrap(),
+        "--output",
+        third.to_str().unwrap(),
+        "--block-size",
+        "3",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let third_bytes = fs::read(third).expect("the other-root stdlib WAV should exist");
+    assert_eq!(first_bytes, third_bytes);
+
+    let mut left_phase = 0.0_f64;
+    let mut right_phase = 0.0_f64;
+    let left_step = 480.0 / 48_000.0;
+    let right_step = 240.0 / 48_000.0;
+    for frame in 0..480_000 {
+        let left = ((2.0 * std::f64::consts::PI) * left_phase).sin() as f32 * 0.25;
+        let right = ((2.0 * std::f64::consts::PI) * right_phase).sin() as f32;
+        let expected = left * (1.0 - 0.5) + right * 0.5;
+        let expected_pcm = (expected.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let offset = 44 + frame * 2;
+        let actual_pcm = i16::from_le_bytes([first_bytes[offset], first_bytes[offset + 1]]);
+        assert_eq!(
+            actual_pcm, expected_pcm,
+            "frame {frame}: actual {actual_pcm}, expected {expected_pcm}"
+        );
+        left_phase = (left_phase + left_step).rem_euclid(1.0);
+        right_phase = (right_phase + right_step).rem_euclid(1.0);
+    }
+}
+
+#[test]
+fn spec_9_stage7c1_repository_fixture_runs_directly_with_embedded_stdlib() {
+    let project = TempSource::new("direct-stdlib-output", "");
+    let output_path = project.directory.join("output.wav");
+    let check = run(&["check", "fixtures/valid/stage-07c/main.ln"]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    assert!(stdout(&check).is_empty());
+    assert!(stderr(&check).is_empty());
+
+    let output = run(&[
+        "run",
+        "fixtures/valid/stage-07c/main.ln",
+        "--output",
+        output_path.to_str().unwrap(),
+        "--force",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("samples: 480000"));
+    assert!(stderr(&output).is_empty());
+    let bytes = fs::read(output_path).expect("the direct fixture WAV should exist");
+    assert_eq!(bytes.len(), 44 + 480_000 * 2);
+    assert_eq!(&bytes[..4], b"RIFF");
+}
+
+#[test]
+fn spec_6_2_stage7c1_identical_stdlib_is_allowed_and_conflicts_preserve_output() {
+    let project = TempSource::new(
+        "stdlib-conflict",
+        include_str!("../fixtures/valid/stage-07c/main.ln"),
+    );
+    let first = project.directory.join("first.wav");
+    let second = project.directory.join("second.wav");
+    let first_output = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        first.to_str().unwrap(),
+    ]);
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        stderr(&first_output)
+    );
+    let first_bytes = fs::read(&first).expect("the no-local WAV should exist");
+
+    let stdlib = project.directory.join("stdlib");
+    let local_mixing = stdlib.join("mixing.ln");
+    fs::create_dir_all(&stdlib).expect("the local stdlib directory should be created");
+    fs::write(&local_mixing, include_str!("../stdlib/mixing.ln"))
+        .expect("the identical stdlib source should be written");
+    let identical = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        second.to_str().unwrap(),
+        "--force",
+    ]);
+    assert!(identical.status.success(), "stderr: {}", stderr(&identical));
+    assert_eq!(
+        first_bytes,
+        fs::read(&second).expect("the identical-local WAV should exist")
+    );
+
+    let protected = project.directory.join("protected.wav");
+    fs::write(&protected, b"previous output").expect("the previous output should exist");
+    fs::write(&local_mixing, "// conflicting local source\n")
+        .expect("the differing stdlib source should be written");
+    let conflict = run(&[
+        "run",
+        project.path().to_str().unwrap(),
+        "--output",
+        protected.to_str().unwrap(),
+        "--force",
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stdout(&conflict).is_empty());
+    assert!(stderr(&conflict).contains("error[E2204]"));
+    assert_eq!(
+        fs::read(&protected).expect("the previous output should remain"),
+        b"previous output"
+    );
+
+    fs::remove_file(&local_mixing).expect("the differing file should be removed");
+    fs::create_dir(&local_mixing).expect("the conflicting directory should be created");
+    let directory_conflict = run(&["check", project.path().to_str().unwrap()]);
+    assert_eq!(directory_conflict.status.code(), Some(2));
+    assert!(stderr(&directory_conflict).contains("error[E2204]"));
+
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&local_mixing).expect("the conflicting directory should be removed");
+        std::os::unix::fs::symlink("missing-target.ln", &local_mixing)
+            .expect("the conflicting symlink should be created");
+        let symlink_conflict = run(&["check", project.path().to_str().unwrap()]);
+        assert_eq!(symlink_conflict.status.code(), Some(2));
+        assert!(stderr(&symlink_conflict).contains("error[E2204]"));
+    }
+}
+
+#[test]
+fn spec_6_2_stage7c1_unknown_stdlib_distinguishes_missing_and_local_conflict() {
+    let project = TempSource::new(
+        "stdlib-missing",
+        "use \"stdlib/missing.ln\" as missing; let out = 1; render 1ms;",
+    );
+    let missing = run(&["check", project.path().to_str().unwrap()]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stdout(&missing).is_empty());
+    assert!(stderr(&missing).contains("error[E2201]"));
+    assert!(stderr(&missing).contains("stdlib-missing.ln:1:5"));
+
+    let stdlib = project.directory.join("stdlib");
+    fs::create_dir_all(&stdlib).expect("the local stdlib directory should be created");
+    fs::write(stdlib.join("missing.ln"), "export let value = 1;")
+        .expect("the unknown local stdlib source should be written");
+    let conflict = run(&["check", project.path().to_str().unwrap()]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stdout(&conflict).is_empty());
+    assert!(stderr(&conflict).contains("error[E2204]"));
+}

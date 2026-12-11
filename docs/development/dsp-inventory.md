@@ -1,0 +1,172 @@
+# DSP inventory и acceptance matrix
+
+- Статус: принят как inventory 7C на базе 7B; migration status отслеживается отдельно в stage report.
+- Дата: 2026-12-11.
+- Источники: `SPEC.md` 0.13.0 §4.8, §5.5–§5.7, §5.13–§5.15, ADR 0024/0025.
+- Фактический census: 15 `BuiltinDescriptor` в `src/sema/builtins.rs`, соответствующие `NodeOp`/bytecode paths, `feedback`, scalar/audio arithmetic, lifts и output layout.
+
+## 1. Общие oracle и performance rules
+
+**T-audio:** посемплово `abs(actual - expected) <= 2e-5 + 2e-5 * abs(expected)` для transcendental audio. Pure arithmetic/conversions, state/frame indices, diagnostics, partition/reset sequences и PCM сравниваются точно, где независимый contract это требует. Ни один tolerance не увеличивается ради migration.
+
+**M-perf:** до canonical switch фиксируются commit, toolchain/profile, OS/CPU, graph/node counts, sample rate, block sizes, duration, event/seed inputs, repetitions/median и allocations. Compile, creation, VM-only steady-state и end-to-end render измеряются отдельно; native/source и optimizer on/off не смешиваются. Функциональный acceptance предшествует timing gate; отсутствие измеренной пользы оставляет native path без replacement. Числовой regression budget для конкретного future slice задаётся до switch от его baseline, а не задним числом по результату.
+
+**Dual:** каждый source candidate сохраняет native baseline до отдельного 7G canonical-switch решения. Analytic/fixed vectors обязательны даже при наличии native/source differential. Partitions `1/3/64/128/256`, variable blocks, reset, repeated processes, nonfinite behavior, resource counts и zero-allocation steady-state проверяются для каждого фактического migration slice.
+
+## 2. Builtin inventory
+
+### `sine(freq: Sig): Sig`
+
+- **Текущая реализация/contract:** `dsp::Sine` и отдельные IR/bytecode/VM ops; `sin((2π) * phase) as f32` до update, negative/zero/high frequency и frequency-origin `E4001` по ADR 0006.
+- **State/numeric:** независимая `f64` phase в периодах `[0,1)`, runtime frequency `f32 → f64`, audio `f32`; fresh calls, shared bindings, phase `0` при reset.
+- **Использование:** `fixtures/valid/stage-01-beep.ln`, module/structured fixtures и audio/differential/property suites.
+- **Слой/oracle/numeric:** Kernel fused oscillator; analytic quarter-period vectors и independent recurrence, T-audio cross-platform, bitwise same-target при одинаковом operation sequence. Source wrapper возможен, source phase ownership требует замены ADR 0024.
+- **Performance:** высокий per-sample transcendental/fusion risk. M-perf обязателен для любого optimized/fused/source candidate; нет разрешения на native deletion.
+
+### `phasor(freq: Sig): Sig`
+
+- **Текущая реализация/contract:** `dsp::Phasor`; output текущей phase до Euclidean update, frequency error оставляет state неизменным.
+- **State/numeric:** `f64` phase `[0,1)` → `f32` output, один audio register/state slot; reset `0`.
+- **Использование:** `fixtures/valid/stage-05-oscillators.ln`, oscillator/reference/differential/property tests.
+- **Слой/oracle/numeric:** Kernel phase-owning primitive; explicit phase vectors, exact fixed arithmetic/conversion cases и independent recurrence. Не является source candidate без публичного numeric representation, сохраняющего `f64` state.
+- **Performance:** средний state/update risk; любой новый path проходит M-perf и long-render phase-bound comparison. Перенос через `Sig` не доказывает parity.
+
+### `saw(freq: Sig): Sig`
+
+- **Текущая реализация/contract:** native naive rising `2 * phase - 1`; intentional aliasing, output-before-update и frequency diagnostics.
+- **State/numeric:** `f64` phase, `f64` waveform arithmetic, один final `f32` conversion; reset `0`, fresh/sharing rules.
+- **Использование:** stage-05 oscillator fixture, naive/PolyBLEP comparison, generated differential/properties.
+- **Слой/oracle/numeric:** сейчас Kernel; deferred source waveform candidate только с phase/select primitives, сохраняющими ADR 0024. Baseline — native phase recurrence; oracle — explicit edge/discontinuity vectors и independent formula; exact same-target, T-audio для analytic comparisons.
+- **Performance:** средний per-sample state/graph risk. M-perf сравнивает native/source VM-only и allocation/resource counts; migration сейчас не назначена.
+
+### `square(freq: Sig): Sig`
+
+- **Текущая реализация/contract:** native 50% square `+1` при `phase < 0.5`, иначе `-1`; naive aliasing и общий phase/error protocol.
+- **State/numeric:** `f64` phase, exact `f32` ±1 output; fresh state/reset `0`.
+- **Использование:** stage-05 oscillators, waveform boundaries, differential/properties.
+- **Слой/oracle/numeric:** сейчас Kernel; deferred source candidate требует runtime comparison/select в дополнение к `f64` phase. Oracle — strict-half/wrap/negative/high-frequency vectors; exact output/state/error contract.
+- **Performance:** средний branch/select risk; source candidate обязан доказать equal first diagnostic и M-perf до switch.
+
+### `triangle(freq: Sig): Sig`
+
+- **Текущая реализация/contract:** native naive `4p-1`/`3-4p` с branch на `0.5`, общий output/update/error protocol.
+- **State/numeric:** `f64` phase/intermediates, final `f32`; fresh/reset `0`.
+- **Использование:** stage-05 oscillators, analytic waveform и generated tests.
+- **Слой/oracle/numeric:** сейчас Kernel; deferred source candidate с теми же phase/select gates. Oracle — independent piecewise formula и discontinuity-adjacent vectors; exact same-target, T-audio для independent transcendental compositions, если появятся.
+- **Performance:** средний branch/arithmetic risk; M-perf и resource parity обязательны до любого canonical switch.
+
+### `gain(input: Sig, amount: Sig): Sig`
+
+- **Текущая реализация/native baseline:** descriptor-driven graph-construction sugar, одна `Mul` после left-to-right однократного lowering аргументов; отдельных runtime instruction/state нет.
+- **State/numeric:** stateless `f32` audio IEEE arithmetic; reset не имеет собственного state, nonfinite результат обнаруживается общим output contract.
+- **Использование:** stage-05 oscillators, function/pipeline/module/differential/allocation suites.
+- **Слой/oracle/numeric:** initial source stdlib `stdlib/mixing.ln::gain` плюс сохранённый builtin baseline. Independent expected `input * amount`, exact source/native NodeOp/resources/samples/PCM и explicit positive/negative/zero vectors.
+- **Performance:** низкий algorithmic risk, но graph expansion/root overhead проверяется. Initial acceptance требует identical primitive NodeOp/register/state footprint и zero-allocation render/reset; при любом изменении graph применяется M-perf до 7G switch.
+
+### `mix(a: Sig, b: Sig, balance: Sig): Sig`
+
+- **Текущая реализация/native baseline:** descriptor-driven `a * (1 - balance) + b * balance`; one-time args, shared balance, fixed operation order и synthetic full-call origins.
+- **State/numeric:** stateless `f32` dynamic arithmetic; balance не clamp’ится; reset не имеет state, dynamic nonfinite сохраняет общий первый error.
+- **Использование:** `fixtures/valid/stage-04-mix.ln` через `mix_signals`, stage-05 oscillator fixture, functions/differential/properties.
+- **Слой/oracle/numeric:** initial source stdlib `stdlib/mixing.ln::mix` плюс native baseline. Independent formula и balance `-1/0/0.5/1/2`, exact NodeOp/resources/audio/PCM и first-error comparisons.
+- **Performance:** низкий numeric, средний graph-expansion risk из-за пяти synthetic arithmetic/lift nodes. Initial acceptance требует graph/resource identity и zero allocations; иной graph требует M-perf до canonical switch.
+
+### `stereo(left: Sig, right: Sig): Stereo`
+
+- **Текущая реализация/contract:** dedicated IR/bytecode `Stereo`/`MakeStereo`; left-before-right evaluation, две независимые channels и явный output layout.
+- **State/numeric:** stateless, два audio registers, `f32` channels, `Multichannel`; no state/reset transition.
+- **Использование:** `fixtures/valid/stage-05-stereo.ln`, stereo VM/WAV/verifier/allocation tests.
+- **Слой/oracle/numeric:** Kernel representation/output primitive; source wrapper может делегировать, но не заменяет channel layout. Exact channel/interleaving/register corruption vectors и PCM bytes.
+- **Performance:** низкий risk; M-perf нужен только при изменении register/output implementation, с exact sample/layout acceptance.
+
+### `pan(input: Sig, position: Sig): Stereo`
+
+- **Текущая реализация/native baseline:** `dsp::pan` и dedicated stereo ops; clamp position, equal-power `sin`/`cos`, position-origin nonfinite error, left/right output.
+- **State/numeric:** stateless `f32` position/intermediates/output, два audio registers, `Multichannel`; reset не меняет state.
+- **Использование:** `fixtures/valid/stage-05-pan.ln`, stereo/audio/WAV/differential/allocation tests.
+- **Слой/oracle/numeric:** Kernel сейчас, deferred source candidate после public clamp/trig/select numeric primitives. Oracle — independent equal-power formula и positions `-2/-1/0/1/2`, T-audio, exact channel/error/frame contract.
+- **Performance:** высокий risk двух transcendental evaluations на frame и stereo graph expansion. M-perf сравнивает native/source VM-only/render-only; native/fused path сохраняется до measured acceptance.
+
+### `noise(seed: Float): Sig`
+
+- **Текущая реализация/contract:** explicit-seed SplitMix64, checked `2^53−1` seed domain, `RandomStreamId = seed`, wrapping unsigned transition и один output на frame.
+- **State/numeric:** initial/current `u64`, точные upper-24-bit → `f32` conversion, output `[-1,1)`; independent fresh state/reset к seed.
+- **Использование:** `fixtures/valid/stage-05-noise.ln`, fixed vectors, seed diagnostics, repeated-process/differential/allocation suites.
+- **Слой/oracle/numeric:** Kernel; source migration только после sufficient unsigned/bitwise/wrapping/state primitives и нового explicit решения. Oracle — independently рассчитанные `u64` и audio vectors, exact streams/seeds/reset/errors.
+- **Performance:** средний integer state risk и высокий deterministic-compatibility risk. M-perf недостаточен без exact stream parity; native deletion не назначено.
+
+### `saw_polyblep(freq: Sig): Sig`
+
+- **Текущая реализация/native baseline:** dedicated native 2-point PolyBLEP с explicit `dt == 0 || dt > 0.5` naive branch и точным signed update.
+- **State/numeric:** `f64` phase/correction/intermediates, final `f32`, один state slot; reset `0`.
+- **Использование:** `fixtures/valid/stage-05d-polyblep.ln`, fixed/spectral/reference/differential/allocation tests.
+- **Слой/oracle/numeric:** Kernel сейчас; deferred source alternative требует `f64` phase, abs, comparison/select и sample-rate arithmetic. Oracle — independent correction formula, strict boundaries/wrap и fixed 20 dB spectral acceptance; T-audio, exact state/errors.
+- **Performance:** высокий branch/correction risk. M-perf и spectral/numeric/resource acceptance обязательны; naive algorithm не подменяется неявно.
+
+### `square_polyblep(freq: Sig): Sig`
+
+- **Текущая реализация/native baseline:** dedicated native PolyBLEP с двумя correction points и explicit shifted-phase branch при округлении около `1.0`.
+- **State/numeric:** `f64` phase/intermediates, final `f32`, fresh/reset `0`; общий nonfinite frequency contract.
+- **Использование:** stage-05d fixture, shifted-phase regression, fixed/spectral/generated tests.
+- **Слой/oracle/numeric:** Kernel сейчас, deferred source alternative с теми же primitive gates. Oracle — independent two-correction recurrence, half-cycle/shifted-rounding vectors и 20 dB spectral acceptance; T-audio и exact error/reset contract.
+- **Performance:** высокий двойной correction/branch risk; M-perf и explicit alternative import/profile до любого switch.
+
+### `one_pole_lowpass(input: Sig, cutoff: Sig): Sig`
+
+- **Текущая реализация/native baseline:** native exponential one-pole, endpoint zero/pass-through с history clear, checked atomic state commit и full-call `E4001`.
+- **State/numeric:** `f64` coefficient/history/intermediates, `f32` input/output conversion; fresh state/reset `0`.
+- **Использование:** `fixtures/valid/stage-06-filters.ln`, impulse/step/nonfinite/resource/differential/allocation suites.
+- **Слой/oracle/numeric:** Kernel сейчас; deferred source candidate только с `f64` history, exp, comparison/select и atomic state semantics. Baseline oracle — `a = 1-exp(-2πcutoff/rate)`, `y[n] = a(1-a)^n`, T-audio и exact endpoint/error/reset behavior.
+- **Performance:** высокий per-sample exp/state-protection risk. M-perf, long render, first-error и allocation/resource comparisons предшествуют switch; tolerance не ослабляется.
+
+### `biquad_lowpass(input: Sig, cutoff: Sig, q: Sig): Sig`
+
+- **Текущая реализация/native baseline:** native normalized direct RBJ lowpass, Q lower clamp, endpoint history clear и atomic commit пяти новых numeric values.
+- **State/numeric:** четыре `f64` history values и `f64` coefficients/intermediates, final finite-checked `f32`; fresh/reset zeros.
+- **Использование:** stage-06 filters, analytic recurrence, Q/cutoff/nonfinite/verifier/allocation tests.
+- **Слой/oracle/numeric:** Kernel сейчас; deferred source candidate требует тех же numeric/state/select primitives. Independent RBJ recurrence и fixed impulse/step vectors, T-audio; exact coefficient order, state/frame/errors и reset.
+- **Performance:** высокий `sin`/`cos`/four-state/graph risk. M-perf и high-Q/long/nonfinite acceptance обязательны; fused/vectorized target path проверяется против canonical baseline.
+
+### `delay(input: Sig, seconds: Float): Sig`
+
+- **Текущая реализация/contract:** checked static seconds → positive frames, preallocated zeroed `f32` ring buffer, read/write/cursor protocol и separate memory budget.
+- **State/numeric:** `f32` contents, `usize` cursor/frames, call-specific allocation, fresh zero state/reset; exact `E2108/E4002/E4004` и nonfinite input protection.
+- **Использование:** `fixtures/valid/stage-06-delay.ln`, ring/budget/overflow/regression/differential/allocation tests.
+- **Слой/oracle/numeric:** Kernel bounded state/resource primitive; не source candidate без доказуемого public bounded storage. Exact impulse/ring wrap/frames/budgets/errors/reset vectors.
+- **Performance:** высокий memory/resource risk, низкий arithmetic risk. M-perf включает creation/reset/VM-only и checked memory counts; steady-state allocation остаётся нулевым.
+
+## 3. Семантические Kernel primitives вне builtin table
+
+| Primitive | Observable/state/numeric contract | Использование и oracle | Решение/performance risk |
+|---|---|---|---|
+| `ConstFloat`, scalar `Neg/Add/Sub/Mul/Div` | Finite-checked `f64`, compile-time zero division/nonfinite diagnostics и explicit spans | Sema/audio/noise/delay vectors; independent `f64` formulas | Kernel numeric base; exact vectors, low isolated risk, optimizer reassociation запрещён без profile |
+| `LiftFloatToSig` | Checked finite `f64 → f32` conversion и явный Typed/IR/bytecode node | Mixed arithmetic/out/function/module tests | Kernel conversion; exact boundary/underflow/overflow vectors, buffer cost измеряется с graph |
+| Runtime `Sig` arithmetic | `f32` IEEE operations, canonical order и output/nonfinite behavior | VM/differential/property/nonfinite tests | Kernel execution base; exact pure arithmetic, no hidden clamp/reassociation |
+| Static topology/function/module instantiation | Eager args/locals/roots, sharing, fresh state, cross-source origins и deterministic IDs | Functions/modules/structured suites, explicit graph counts | Compiler/Kernel semantics, не stdlib runtime; expansion/resource budgets и M-perf при optimizer changes |
+| Erased records/variants/`match` | Compile-time tags/containers, selected-only lowering и eager primitive leaves | 7B structured fixtures и hand-built matrices | Не runtime DSP candidate; no ADT op, bounded analysis и exact roots/origins |
+| `FeedbackRead`/`FeedbackWrite` | Явная однофреймовая задержка, checked `f32` initial/current, atomic nonfinite write и shared StateId | `stage-06-feedback.ln`, recurrence/scope/verifier/reset/allocation tests | Kernel explicit-cycle primitive; exact recurrence/errors/resources, source library не эмулирует без graph semantics |
+| `OutputLayout`/SetOutput | Mono/stereo channel order, finite output check и absolute frame index | VM/WAV/CLI/stereo tests | Kernel/host boundary; exact channels/PCM/errors, no source replacement |
+| PCM16/WAV | Clamping/quantization/interleaving/streaming/atomic host output | Independent header/bytes/CLI/atomic tests | Host/external, не `.ln` stdlib; I/O измеряется отдельно от VM |
+
+## 4. Source-candidate gate summary
+
+| Candidate | Текущий статус 7C | Обязательное следующее действие |
+|---|---|---|
+| `gain`, `mix` | Реальные dual source implementations; builtins сохранены | Доказать initial exact/graph/resource/runtime/CLI acceptance; switch/deletion только в 7G |
+| `pan` | Kernel/native baseline | Сначала public numeric primitives и отдельный source slice |
+| naive `saw`/`square`/`triangle` | Kernel/native baseline | Сохранить `f64` phase и runtime select/compare; новый ADR при необходимости |
+| PolyBLEP pair | Kernel/native baseline | Те же gates плюс correction/spectral acceptance |
+| one-pole/RBJ filters | Kernel/native baseline | `f64` history, transcendentals, atomic state/error acceptance |
+| `noise` | Kernel | Достаточные unsigned/bitwise/wrapping/state primitives и exact stream proof |
+| `sine`, `phasor`, PM | Fused/phase-owning Kernel по ADR 0024 | Только wrappers; иная phase ownership требует замены numeric ADR |
+| `stereo`, `delay`, `feedback`, arithmetic/lift/output | Semantic Kernel | Не переносятся как обычные source functions без отдельного semantic contract |
+
+## 5. Review checklist
+
+- [x] Census синхронизирован с фактическим `BUILTINS` и `NodeOp` списком.
+- [x] Каждый primitive имеет current implementation, observable contract, state, numeric representation, usage, layer, oracle и performance risk.
+- [x] Каждый source candidate имеет native baseline, independent expected, tolerance/exactness, reset/error и M-perf метод.
+- [x] Ни один статус не означает migrated/deleted без фактического source path и acceptance record.
+- [x] FFT/WAV/MIDI/audio/VST/GUI остаются host/analysis concerns.
+
+Initial `gain`/`mix` acceptance и фактические debug/release counts зафиксированы в `stages/stage-07c-kernel-numeric-stdlib.md`.

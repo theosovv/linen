@@ -1,0 +1,6 @@
+use "stdlib/mixing.ln" as mixing;
+
+let left = mixing.gain(sine(480), 0.25);
+let right = sine(240);
+let out = mixing.mix(left, right, 0.5);
+render 10s;

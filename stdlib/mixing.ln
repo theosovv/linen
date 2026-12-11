@@ -1,0 +1,4 @@
+export let gain = (input: Sig, amount: Sig): Sig => input * amount;
+
+export let mix = (a: Sig, b: Sig, balance: Sig): Sig =>
+  a * (1 - balance) + b * balance;
