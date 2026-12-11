@@ -43,6 +43,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0017 — one-pole и RBJ lowpass с защищённым состоянием](0017-one-pole-and-rbj-lowpass.md).
 - [0021 — structural depth, resource budgets и poisoned VM](0021-reliability-budgets-and-vm-poison.md).
 - [0022 — deterministic minimal modules, namespace imports и first-use instantiation](0022-deterministic-minimal-modules.md).
+- [0023 — nominal structured values, erased graph construction и bounded pattern analysis](0023-structured-graph-construction.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

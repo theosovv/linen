@@ -39,6 +39,33 @@ pub struct ModulePathLiteral {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TypeDecl {
+    pub name: Identifier,
+    pub kind: TypeDeclKind,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeDeclKind {
+    Record(Vec<FieldDecl>),
+    Variant(Vec<VariantDecl>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariantDecl {
+    pub name: Identifier,
+    pub fields: Option<Vec<FieldDecl>>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldDecl {
+    pub name: Identifier,
+    pub annotation: TypeAnnotation,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub declarations: Vec<TopDecl>,
     pub render: RenderDecl,
@@ -63,6 +90,7 @@ impl Program {
 pub enum TopDecl {
     Let(LetDecl),
     Function(FunctionDecl),
+    Type(TypeDecl),
 }
 
 impl TopDecl {
@@ -70,6 +98,7 @@ impl TopDecl {
         match self {
             Self::Let(binding) => binding.span,
             Self::Function(function) => function.span,
+            Self::Type(declaration) => declaration.span,
         }
     }
 }
@@ -105,7 +134,7 @@ pub struct RenderDecl {
     pub span: SourceSpan,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Identifier {
     pub name: String,
     pub span: SourceSpan,
@@ -140,11 +169,12 @@ pub struct TypeAnnotation {
     pub span: SourceSpan,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeName {
     Float,
     Sig,
     Stereo,
+    Named(Identifier),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +182,69 @@ pub struct DurationLiteral {
     pub value: f64,
     pub unit: DurationUnit,
     pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldValue {
+    pub name: Identifier,
+    pub value: Expr,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldPattern {
+    pub name: Identifier,
+    pub pattern: Pattern,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: SourceSpan,
+    depth: usize,
+}
+
+impl Pattern {
+    pub fn new(kind: PatternKind, span: SourceSpan) -> Self {
+        let depth = Self::kind_depth(&kind).unwrap_or(usize::MAX);
+        Self { kind, span, depth }
+    }
+
+    pub const fn depth(&self) -> usize {
+        self.depth
+    }
+
+    fn kind_depth(kind: &PatternKind) -> Option<usize> {
+        match kind {
+            PatternKind::Wildcard | PatternKind::Binding(_) => Some(0),
+            PatternKind::Constructor { fields, .. } => fields
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|field| field.pattern.depth())
+                .max()
+                .unwrap_or(0)
+                .checked_add(1),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatternKind {
+    Wildcard,
+    Binding(Identifier),
+    Constructor {
+        path: Identifier,
+        fields: Option<Vec<FieldPattern>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +279,17 @@ impl Expr {
                 .unwrap_or(0)
                 .max(result.depth()),
             ExprKind::Feedback { initial, body, .. } => initial.depth().max(body.depth()),
+            ExprKind::Constructor { fields, .. } => fields
+                .iter()
+                .map(|field| field.value.depth())
+                .max()
+                .unwrap_or(0),
+            ExprKind::Match { scrutinee, arms } => arms
+                .iter()
+                .map(|arm| arm.pattern.depth().max(arm.body.depth()))
+                .max()
+                .unwrap_or(0)
+                .max(scrutinee.depth()),
         };
 
         maximum_child.checked_add(1)
@@ -218,6 +322,14 @@ pub enum ExprKind {
         name: Identifier,
         initial: Box<Expr>,
         body: Box<Expr>,
+    },
+    Constructor {
+        path: Identifier,
+        fields: Vec<FieldValue>,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
     },
 }
 

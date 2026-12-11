@@ -1,0 +1,11 @@
+type Inner = | A | B;
+type Outer = | Wrap { inner: Inner };
+let choose = (inner: Inner): Float => {
+  let outer = Wrap { inner: inner };
+  1 / match outer {
+    | Wrap { inner: A } => 0,
+    | Wrap { inner: B } => 1,
+  }
+};
+let out = choose(B);
+render 1ms;

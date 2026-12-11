@@ -4,9 +4,10 @@ mod parser;
 mod token;
 
 pub use ast::{
-    BinaryOp, DurationLiteral, Expr, ExprKind, FunctionDecl, Identifier, ImportDecl, LetDecl,
-    Module, ModuleKind, ModulePathLiteral, ModuleTopDecl, Parameter, Program, RenderDecl, TopDecl,
-    TypeAnnotation, TypeName, UnaryOp,
+    BinaryOp, DurationLiteral, Expr, ExprKind, FieldDecl, FieldPattern, FieldValue, FunctionDecl,
+    Identifier, ImportDecl, LetDecl, MatchArm, Module, ModuleKind, ModulePathLiteral,
+    ModuleTopDecl, Parameter, Pattern, PatternKind, Program, RenderDecl, TopDecl, TypeAnnotation,
+    TypeDecl, TypeDeclKind, TypeName, UnaryOp, VariantDecl,
 };
 pub use lexer::{Lexer, lex};
 pub use parser::{

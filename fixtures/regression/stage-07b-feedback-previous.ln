@@ -1,0 +1,5 @@
+let counter = feedback(previous, 0) {
+  previous + 1
+};
+let out = counter;
+render 1ms;

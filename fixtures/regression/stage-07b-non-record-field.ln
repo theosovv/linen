@@ -1,0 +1,3 @@
+let value = 1;
+let out = value.field;
+render 1ms;

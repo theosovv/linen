@@ -1,0 +1,4 @@
+use "lib.ln" as lib;
+let validate = (value: lib.Missing): Sig => 1;
+let out = 1;
+render 1ms;

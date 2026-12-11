@@ -1,0 +1,11 @@
+type Inner = | A | B;
+type Outer = | Wrap { inner: Inner };
+let validate = (inner: Inner): Sig => {
+  let outer = Wrap { inner: inner };
+  match outer {
+    | Wrap { inner: A } => 0,
+    | Wrap { inner: B } => noise(-1),
+  }
+};
+let out = 1;
+render 1ms;

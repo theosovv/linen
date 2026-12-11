@@ -1,21 +1,27 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     module::{ModuleGraph, ModuleId},
     source::SourceSpan,
     syntax::{
-        BinaryOp, Expr, ExprKind, FunctionDecl, Identifier, LetDecl, Program, RenderDecl, TopDecl,
-        TypeName,
+        BinaryOp, Expr, ExprKind, FieldDecl, FieldValue, FunctionDecl, Identifier, LetDecl,
+        MatchArm, ModuleTopDecl, Pattern, PatternKind, Program, RenderDecl, TopDecl,
+        TypeAnnotation, TypeDecl, TypeDeclKind, TypeName,
     },
 };
 
 use super::{
-    BindingId, ExportedSymbol, FunctionId, FunctionLimits, Scopes, SymbolStorage, Type,
-    TypedBinding, TypedExpr, TypedExprKind, TypedFunction, TypedModule, TypedModuleGraph,
-    TypedModuleTopDecl, TypedParameter, TypedProgram, TypedRender, TypedTopDecl, builtin_by_name,
-    resolve::Namespace,
+    BindingId, EvalScalar, EvalValue, ExportedSymbol, FieldId, FunctionId, FunctionLimits,
+    PatternLimits, Scopes, SymbolStorage, Type, TypeId, TypedBinding, TypedExpr, TypedExprKind,
+    TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction, TypedMatchArm, TypedModule,
+    TypedModuleGraph, TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind,
+    TypedProgram, TypedRender, TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl,
+    VariantId, builtin_by_name, resolve::Namespace,
 };
+
+type Constants = HashMap<BindingId, EvalValue>;
+type Values = HashMap<BindingId, Option<EvalValue>>;
 
 fn duplicate_declaration(name: &Identifier, first_span: SourceSpan) -> Diagnostic {
     Diagnostic::error(
@@ -51,26 +57,112 @@ fn semantic_order(graph: &ModuleGraph) -> Vec<ModuleId> {
     order
 }
 
-fn typed_name(declaration: &TypedTopDecl) -> &Identifier {
+fn typed_symbols(declaration: &TypedTopDecl) -> Vec<(&Identifier, ExportedSymbol)> {
     match declaration {
-        TypedTopDecl::Binding(binding) => &binding.name,
-        TypedTopDecl::Function(function) => &function.name,
+        TypedTopDecl::Binding(binding) => vec![(&binding.name, ExportedSymbol::Value(binding.id))],
+        TypedTopDecl::Function(function) => {
+            vec![(&function.name, ExportedSymbol::Function(function.id))]
+        }
+        TypedTopDecl::Type(declaration) => {
+            let mut symbols = vec![(&declaration.name, ExportedSymbol::Type(declaration.id))];
+            if let TypedTypeDeclKind::Variant(variants) = &declaration.kind {
+                symbols.extend(
+                    variants
+                        .iter()
+                        .map(|variant| (&variant.name, ExportedSymbol::Variant(variant.id))),
+                );
+            }
+            symbols
+        }
     }
 }
 
-fn typed_export(declaration: &TypedTopDecl) -> ExportedSymbol {
-    match declaration {
-        TypedTopDecl::Binding(binding) => ExportedSymbol::Value(binding.id),
-        TypedTopDecl::Function(function) => ExportedSymbol::Function(function.id),
+fn validate_exported_declarations(
+    declarations: &[TypedTopDecl],
+    sources: &[ModuleTopDecl],
+    symbols: &SymbolStorage,
+    public_types: &BTreeSet<TypeId>,
+) -> Result<(), Diagnostic> {
+    for (declaration, source) in declarations.iter().zip(sources) {
+        if !source.exported {
+            continue;
+        }
+        match declaration {
+            TypedTopDecl::Binding(binding) => {
+                let primary = binding
+                    .annotation
+                    .as_ref()
+                    .map_or(binding.value.span, |annotation| annotation.span);
+                check_public_type(binding.value.ty, primary, symbols, public_types)?;
+            }
+            TypedTopDecl::Function(function) => {
+                for parameter in &function.parameters {
+                    let ty = symbols
+                        .get(parameter.id)
+                        .expect("a function parameter must have a stored type")
+                        .ty;
+                    check_public_type(ty, parameter.annotation.span, symbols, public_types)?;
+                }
+                check_public_type(
+                    function.body.ty,
+                    function.result.span,
+                    symbols,
+                    public_types,
+                )?;
+            }
+            TypedTopDecl::Type(declaration) => {
+                let fields: Vec<&TypedFieldDecl> = match &declaration.kind {
+                    TypedTypeDeclKind::Record(fields) => fields.iter().collect(),
+                    TypedTypeDeclKind::Variant(variants) => variants
+                        .iter()
+                        .flat_map(|variant| variant.fields.as_deref().unwrap_or(&[]))
+                        .collect(),
+                };
+                for field in fields {
+                    check_public_type(field.ty, field.annotation.span, symbols, public_types)?;
+                }
+            }
+        }
     }
+    Ok(())
+}
+
+fn check_public_type(
+    ty: Type,
+    primary: SourceSpan,
+    symbols: &SymbolStorage,
+    public_types: &BTreeSet<TypeId>,
+) -> Result<(), Diagnostic> {
+    let (Type::Record(id) | Type::Variant(id)) = ty else {
+        return Ok(());
+    };
+    if public_types.contains(&id) {
+        return Ok(());
+    }
+    let declaration = symbols
+        .get_type(id)
+        .expect("a referenced named type must have a stored declaration");
+    Err(Diagnostic::error(
+        ErrorCode::PrivateModuleMember,
+        format!(
+            "exported API mentions private type `{}`",
+            declaration.name.name
+        ),
+        DiagnosticLabel::new(primary, "this named type is not exported"),
+    )
+    .with_secondary(DiagnosticLabel::new(
+        declaration.name.span,
+        "the private type is declared here",
+    )))
 }
 
 fn namespace_for(module: &TypedModule) -> Namespace {
     let mut private = BTreeMap::new();
     for declaration in &module.declarations {
         if !declaration.exported {
-            let name = typed_name(&declaration.declaration);
-            private.insert(name.name.clone(), name.span);
+            for (name, _) in typed_symbols(&declaration.declaration) {
+                private.insert(name.name.clone(), name.span);
+            }
         }
     }
     Namespace {
@@ -84,12 +176,13 @@ pub fn check_modules(
     symbols: &mut SymbolStorage,
     sample_rate: u32,
     limits: FunctionLimits,
+    patterns: PatternLimits,
 ) -> Result<TypedModuleGraph, Diagnostic> {
     symbols.clear();
     let order = semantic_order(graph);
     let mut constants = HashMap::new();
     let mut functions = Vec::new();
-    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate);
+    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate, patterns);
     let mut typed_by_id = BTreeMap::new();
     let mut output = None;
     let mut render = None;
@@ -153,6 +246,9 @@ pub fn check_modules(
                 Type::Sig => 1,
                 Type::Stereo => 2,
                 Type::Float => unreachable!("output Float receives an explicit mono lift"),
+                Type::Record(_) | Type::Variant(_) => {
+                    unreachable!("structured output is rejected before IR lowering")
+                }
             };
             output = Some(output_id);
             render = Some(check_render(
@@ -166,16 +262,37 @@ pub fn check_modules(
             )?);
         }
 
+        let mut public_types = BTreeSet::new();
+        for module in typed_by_id.values() {
+            for symbol in module.exports.values() {
+                if let ExportedSymbol::Type(id) = symbol {
+                    public_types.insert(*id);
+                }
+            }
+        }
+        for (declaration, source) in declarations.iter().zip(&parsed.ast.declarations) {
+            if source.exported
+                && let TypedTopDecl::Type(declaration) = declaration
+            {
+                public_types.insert(declaration.id);
+            }
+        }
+        validate_exported_declarations(
+            &declarations,
+            &parsed.ast.declarations,
+            symbols,
+            &public_types,
+        )?;
+
         let mut exports = BTreeMap::new();
         let declarations = declarations
             .into_iter()
             .zip(&parsed.ast.declarations)
             .map(|(declaration, source)| {
                 if source.exported {
-                    exports.insert(
-                        typed_name(&declaration).name.clone(),
-                        typed_export(&declaration),
-                    );
+                    for (name, symbol) in typed_symbols(&declaration) {
+                        exports.insert(name.name.clone(), symbol);
+                    }
                 }
                 TypedModuleTopDecl {
                     exported: source.exported,
@@ -216,7 +333,7 @@ pub fn check_modules(
 struct DeclarationContext<'a> {
     symbols: &'a mut SymbolStorage,
     scopes: &'a mut Scopes,
-    constants: &'a mut HashMap<BindingId, f64>,
+    constants: &'a mut Constants,
     functions: &'a mut Vec<TypedFunction>,
     evaluator: &'a mut ExpansionEvaluator,
     declared_names: &'a mut BTreeMap<String, SourceSpan>,
@@ -240,6 +357,19 @@ fn check_declarations(
 
     for top_declaration in declarations {
         match *top_declaration {
+            TopDecl::Type(declaration) => {
+                let mut type_context = DeclarationContext {
+                    symbols,
+                    scopes,
+                    constants,
+                    functions,
+                    evaluator,
+                    declared_names,
+                    entry: *entry,
+                };
+                let typed = check_type_declaration(declaration, &mut type_context)?;
+                typed_declarations.push(typed);
+            }
             TopDecl::Function(function) => {
                 if let Some(first_span) = declared_names.get(&function.name.name).copied() {
                     return Err(duplicate_declaration(&function.name, first_span));
@@ -283,7 +413,8 @@ fn check_declarations(
                     evaluator,
                     &mut values,
                 )?;
-                let value = apply_declaration_type(declaration, value, constants, *entry)?;
+                let value =
+                    apply_declaration_type(declaration, value, constants, scopes, symbols, *entry)?;
                 let constant =
                     evaluator.evaluate(&value, constants, functions, &mut HashMap::new())?;
                 if value.ty == Type::Float && constant.is_none() {
@@ -316,18 +447,153 @@ fn check_declarations(
     Ok(typed_declarations)
 }
 
+fn check_type_declaration(
+    declaration: &TypeDecl,
+    context: &mut DeclarationContext,
+) -> Result<TypedTopDecl, Diagnostic> {
+    if declaration.name.name == "Stereo" {
+        return Err(Diagnostic::error(
+            ErrorCode::DuplicateBinding,
+            "type `Stereo` conflicts with a builtin type",
+            DiagnosticLabel::new(
+                declaration.name.span,
+                "this builtin type cannot be replaced",
+            ),
+        )
+        .with_note("user-defined types cannot replace `Stereo`"));
+    }
+
+    let mut new_names = BTreeMap::new();
+    claim_declaration_name(&declaration.name, context.declared_names, &mut new_names)?;
+
+    let id = TypeId::new(context.symbols.type_len());
+    let mut next_variant = context.symbols.variant_len();
+    let mut next_field = context.symbols.field_len();
+    let kind = match &declaration.kind {
+        TypeDeclKind::Record(fields) => {
+            let fields = check_type_fields(fields, &mut next_field, context)?;
+            TypedTypeDeclKind::Record(fields)
+        }
+        TypeDeclKind::Variant(variants) => {
+            let mut typed_variants = Vec::with_capacity(variants.len());
+            for variant in variants {
+                claim_declaration_name(&variant.name, context.declared_names, &mut new_names)?;
+                let fields = variant
+                    .fields
+                    .as_deref()
+                    .map(|fields| check_type_fields(fields, &mut next_field, context))
+                    .transpose()?;
+                let variant_id = VariantId::new(next_variant);
+                next_variant += 1;
+                typed_variants.push(TypedVariantDecl {
+                    id: variant_id,
+                    parent: id,
+                    name: variant.name.clone(),
+                    fields,
+                    span: variant.span,
+                });
+            }
+            TypedTypeDeclKind::Variant(typed_variants)
+        }
+    };
+
+    let declaration = TypedTypeDecl {
+        id,
+        name: declaration.name.clone(),
+        kind,
+        span: declaration.span,
+    };
+    context.symbols.define_type(declaration.clone());
+    context
+        .scopes
+        .define_type(declaration.name.name.clone(), id);
+    context
+        .declared_names
+        .insert(declaration.name.name.clone(), declaration.name.span);
+
+    match &declaration.kind {
+        TypedTypeDeclKind::Record(fields) => {
+            for field in fields {
+                context.symbols.define_field(field.clone());
+            }
+        }
+        TypedTypeDeclKind::Variant(variants) => {
+            for variant in variants {
+                context
+                    .scopes
+                    .define_variant(variant.name.name.clone(), variant.id);
+                context
+                    .declared_names
+                    .insert(variant.name.name.clone(), variant.name.span);
+                context.symbols.define_variant(variant.clone());
+                for field in variant.fields.as_deref().unwrap_or(&[]) {
+                    context.symbols.define_field(field.clone());
+                }
+            }
+        }
+    }
+
+    Ok(TypedTopDecl::Type(declaration))
+}
+
+fn claim_declaration_name(
+    name: &Identifier,
+    existing: &BTreeMap<String, SourceSpan>,
+    new_names: &mut BTreeMap<String, SourceSpan>,
+) -> Result<(), Diagnostic> {
+    if let Some(first_span) = existing
+        .get(&name.name)
+        .or_else(|| new_names.get(&name.name))
+    {
+        return Err(duplicate_declaration(name, *first_span));
+    }
+    new_names.insert(name.name.clone(), name.span);
+    Ok(())
+}
+
+fn check_type_fields(
+    fields: &[FieldDecl],
+    next_field: &mut usize,
+    context: &mut DeclarationContext,
+) -> Result<Vec<TypedFieldDecl>, Diagnostic> {
+    let mut seen = BTreeMap::new();
+    let mut typed_fields = Vec::with_capacity(fields.len());
+    for field in fields {
+        if let Some(first_span) = seen.insert(field.name.name.clone(), field.name.span) {
+            return Err(Diagnostic::error(
+                ErrorCode::DuplicateField,
+                format!("duplicate field `{}`", field.name.name),
+                DiagnosticLabel::new(field.name.span, "this field is declared twice"),
+            )
+            .with_secondary(DiagnosticLabel::new(first_span, "the first field is here")));
+        }
+        let ty = resolve_type(&field.annotation, context.scopes, context.symbols)?;
+        let id = FieldId::new(*next_field);
+        *next_field += 1;
+        typed_fields.push(TypedFieldDecl {
+            id,
+            name: field.name.clone(),
+            annotation: field.annotation.clone(),
+            ty,
+            span: field.span,
+        });
+    }
+    Ok(typed_fields)
+}
+
 pub fn check_program(
     program: &Program,
     symbols: &mut SymbolStorage,
     sample_rate: u32,
     limits: FunctionLimits,
+    patterns: PatternLimits,
 ) -> Result<TypedProgram, Diagnostic> {
     symbols.clear();
     let mut scopes = Scopes::new();
     let mut constants = HashMap::new();
     let mut declared_names = BTreeMap::new();
     let mut functions = Vec::new();
-    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate);
+    let mut evaluator = ExpansionEvaluator::new_with_sample_rate(limits, sample_rate, patterns);
     let source_declarations: Vec<_> = program.declarations.iter().collect();
     let declarations = check_declarations(
         &source_declarations,
@@ -360,6 +626,9 @@ pub fn check_program(
         Type::Sig => 1,
         Type::Stereo => 2,
         Type::Float => unreachable!("output Float receives an explicit mono lift"),
+        Type::Record(_) | Type::Variant(_) => {
+            unreachable!("structured output is rejected before IR lowering")
+        }
     };
     let render = check_render(&program.render, sample_rate, channels)?;
 
@@ -371,11 +640,59 @@ pub fn check_program(
     })
 }
 
+fn resolve_named_type(
+    identifier: &Identifier,
+    scopes: &Scopes,
+    symbols: &SymbolStorage,
+) -> Result<Type, Diagnostic> {
+    let id = if identifier.namespace.is_none() {
+        scopes
+            .lookup_type(&identifier.name)
+            .ok_or_else(|| unknown_type(identifier))?
+    } else {
+        match resolve_qualified(scopes, identifier, false)? {
+            ExportedSymbol::Type(id) => id,
+            ExportedSymbol::Value(_) | ExportedSymbol::Function(_) | ExportedSymbol::Variant(_) => {
+                return Err(unknown_type(identifier));
+            }
+        }
+    };
+
+    let declaration = symbols
+        .get_type(id)
+        .expect("a resolved type must have a stored declaration");
+    Ok(match &declaration.kind {
+        TypedTypeDeclKind::Record(_) => Type::Record(id),
+        TypedTypeDeclKind::Variant(_) => Type::Variant(id),
+    })
+}
+
+fn unknown_type(identifier: &Identifier) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::UnknownType,
+        format!("unknown type `{}`", identifier.name),
+        DiagnosticLabel::new(identifier.span, "no previous declaration defines this type"),
+    )
+}
+
+fn resolve_type(
+    annotation: &TypeAnnotation,
+    scopes: &Scopes,
+    symbols: &SymbolStorage,
+) -> Result<Type, Diagnostic> {
+    match &annotation.kind {
+        TypeName::Float => Ok(Type::Float),
+        TypeName::Sig => Ok(Type::Sig),
+        TypeName::Stereo => Ok(Type::Stereo),
+        TypeName::Named(identifier) => resolve_named_type(identifier, scopes, symbols),
+    }
+}
+
 fn check_function(
     function: &FunctionDecl,
     scopes: &mut Scopes,
     symbols: &mut SymbolStorage,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
     functions: &[TypedFunction],
     evaluator: &mut ExpansionEvaluator,
 ) -> Result<TypedFunction, Diagnostic> {
@@ -394,11 +711,7 @@ fn check_function(
                 return Err(duplicate_declaration(&parameter.name, first.span));
             }
 
-            let ty = match parameter.annotation.kind {
-                TypeName::Float => Type::Float,
-                TypeName::Sig => Type::Sig,
-                TypeName::Stereo => Type::Stereo,
-            };
+            let ty = resolve_type(&parameter.annotation, scopes, symbols)?;
             let id = symbols.define(parameter.name.name.clone(), ty, parameter.name.span);
 
             scopes.define_value(parameter.name.name.clone(), id);
@@ -413,9 +726,16 @@ fn check_function(
 
         let mut generic_values = HashMap::new();
         for parameter in &parameters {
-            if parameter.annotation.kind == TypeName::Float {
-                generic_values.insert(parameter.id, None);
-            }
+            let ty = symbols
+                .get(parameter.id)
+                .expect("a parameter must have a stored type")
+                .ty;
+            let value = match ty {
+                Type::Float => Some(EvalValue::unknown_float()),
+                Type::Sig | Type::Stereo => Some(EvalValue::runtime()),
+                Type::Record(_) | Type::Variant(_) => None,
+            };
+            generic_values.insert(parameter.id, value);
         }
 
         let body = {
@@ -442,11 +762,7 @@ fn check_function(
                 )?,
             }
         };
-        let result_type = match function.result.kind {
-            TypeName::Float => Type::Float,
-            TypeName::Sig => Type::Sig,
-            TypeName::Stereo => Type::Stereo,
-        };
+        let result_type = resolve_type(&function.result, scopes, symbols)?;
         let body = coerce_to_type(body, result_type, Some(function.result.span), constants)?;
 
         evaluator.evaluate(&body, constants, functions, &mut generic_values)?;
@@ -480,10 +796,10 @@ fn check_function(
 struct CheckContext<'a> {
     scopes: &'a mut Scopes,
     symbols: &'a mut SymbolStorage,
-    constants: &'a HashMap<BindingId, f64>,
+    constants: &'a Constants,
     functions: &'a [TypedFunction],
     evaluator: &'a mut ExpansionEvaluator,
-    values: &'a mut HashMap<BindingId, Option<f64>>,
+    values: &'a mut Values,
 }
 
 fn check_block(
@@ -525,25 +841,28 @@ fn check_block_contents(
             context.evaluator,
             context.values,
         )?;
-        let value = apply_local_annotation(binding, value, context.constants)?;
-        let constant = if value.ty == Type::Float {
-            evaluate_during_check(
+        let value = apply_local_annotation(
+            binding,
+            value,
+            context.constants,
+            context.scopes,
+            context.symbols,
+        )?;
+        let constant = match value.ty {
+            Type::Float | Type::Record(_) | Type::Variant(_) => evaluate_during_check(
                 &value,
                 context.constants,
                 context.functions,
                 context.evaluator,
                 context.values,
-            )?
-        } else {
-            None
+            )?,
+            Type::Sig | Type::Stereo => Some(EvalValue::runtime()),
         };
         let id = context
             .symbols
             .define(binding.name.name.clone(), value.ty, binding.name.span);
 
-        if value.ty == Type::Float {
-            context.values.insert(id, constant);
-        }
+        context.values.insert(id, constant);
         context.scopes.define_value(binding.name.name.clone(), id);
         typed_bindings.push(TypedBinding {
             id,
@@ -578,16 +897,14 @@ fn check_block_contents(
 fn apply_local_annotation(
     binding: &LetDecl,
     value: TypedExpr,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
+    scopes: &Scopes,
+    symbols: &SymbolStorage,
 ) -> Result<TypedExpr, Diagnostic> {
     let Some(annotation) = &binding.annotation else {
         return Ok(value);
     };
-    let expected = match annotation.kind {
-        TypeName::Float => Type::Float,
-        TypeName::Sig => Type::Sig,
-        TypeName::Stereo => Type::Stereo,
-    };
+    let expected = resolve_type(annotation, scopes, symbols)?;
 
     coerce_to_type(value, expected, Some(annotation.span), constants)
 }
@@ -714,10 +1031,10 @@ fn check_expression(
     expression: &Expr,
     scopes: &mut Scopes,
     symbols: &mut SymbolStorage,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
     functions: &[TypedFunction],
     evaluator: &mut ExpansionEvaluator,
-    values: &mut HashMap<BindingId, Option<f64>>,
+    values: &mut Values,
 ) -> Result<TypedExpr, Diagnostic> {
     match &expression.kind {
         ExprKind::Number(value) => {
@@ -733,8 +1050,36 @@ fn check_expression(
         }
         ExprKind::Identifier(identifier) => {
             let id = if identifier.namespace.is_some() {
+                let alias = identifier
+                    .namespace
+                    .as_deref()
+                    .expect("a qualified identifier has a namespace");
+                if scopes.lookup_namespace(&alias.name).is_none()
+                    && scopes.lookup_value(&alias.name).is_some()
+                {
+                    let mut context = CheckContext {
+                        scopes,
+                        symbols,
+                        constants,
+                        functions,
+                        evaluator,
+                        values,
+                    };
+                    return check_field_access(expression, identifier, &mut context);
+                }
                 match resolve_qualified(scopes, identifier, false)? {
                     ExportedSymbol::Value(id) => id,
+                    ExportedSymbol::Variant(_) => {
+                        let mut context = CheckContext {
+                            scopes,
+                            symbols,
+                            constants,
+                            functions,
+                            evaluator,
+                            values,
+                        };
+                        return check_constructor(expression, identifier, None, &mut context);
+                    }
                     ExportedSymbol::Function(_) => {
                         return Err(Diagnostic::error(
                             ErrorCode::UnknownName,
@@ -745,10 +1090,33 @@ fn check_expression(
                             ),
                         ));
                     }
+                    ExportedSymbol::Type(_) => {
+                        return Err(Diagnostic::error(
+                            ErrorCode::UnknownName,
+                            format!("`{}` is a type, not a value", identifier.name),
+                            DiagnosticLabel::new(
+                                identifier.span,
+                                "a type cannot be used as a value",
+                            ),
+                        ));
+                    }
                 }
             } else {
-                scopes.lookup_value(&identifier.name).ok_or_else(|| {
-                    Diagnostic::error(
+                if let Some(id) = scopes.lookup_value(&identifier.name) {
+                    id
+                } else {
+                    if scopes.lookup_variant(&identifier.name).is_some() {
+                        let mut context = CheckContext {
+                            scopes,
+                            symbols,
+                            constants,
+                            functions,
+                            evaluator,
+                            values,
+                        };
+                        return check_constructor(expression, identifier, None, &mut context);
+                    }
+                    return Err(Diagnostic::error(
                         ErrorCode::UnknownName,
                         format!("unknown name `{}`", identifier.name),
                         DiagnosticLabel::new(
@@ -758,8 +1126,8 @@ fn check_expression(
                     )
                     .with_note(
                         "declare bindings before use; self and forward references are not allowed",
-                    )
-                })?
+                    ));
+                }
             };
             let symbol = symbols
                 .get(id)
@@ -785,6 +1153,16 @@ fn check_expression(
                             DiagnosticLabel::new(
                                 callee.span,
                                 "a module value cannot be used as a callee",
+                            ),
+                        ));
+                    }
+                    ExportedSymbol::Type(_) | ExportedSymbol::Variant(_) => {
+                        return Err(Diagnostic::error(
+                            ErrorCode::UnknownFunction,
+                            format!("`{}` is not a function", callee.name),
+                            DiagnosticLabel::new(
+                                callee.span,
+                                "a type or variant constructor cannot be called as a function",
                             ),
                         ));
                     }
@@ -870,6 +1248,9 @@ fn check_expression(
             if ty == Type::Stereo {
                 return Err(type_mismatch(operand.span, Type::Sig, Type::Stereo, None));
             }
+            if matches!(ty, Type::Record(_) | Type::Variant(_)) {
+                return Err(type_mismatch(operand.span, Type::Sig, ty, None));
+            }
             let result = TypedExpr {
                 kind: TypedExprKind::Unary {
                     operator: *operator,
@@ -899,6 +1280,11 @@ fn check_expression(
             }
             if right.ty == Type::Stereo {
                 return Err(type_mismatch(right.span, Type::Sig, Type::Stereo, None));
+            }
+            for operand in [&left, &right] {
+                if matches!(operand.ty, Type::Record(_) | Type::Variant(_)) {
+                    return Err(type_mismatch(operand.span, Type::Sig, operand.ty, None));
+                }
             }
             let ty = if left.ty == Type::Sig || right.ty == Type::Sig {
                 Type::Sig
@@ -966,6 +1352,514 @@ fn check_expression(
             };
             check_feedback(expression, name, initial, body, context)
         }
+        ExprKind::Constructor { path, fields } => {
+            let mut context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
+            };
+            check_constructor(expression, path, Some(fields), &mut context)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            let mut context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
+            };
+            check_match(expression, scrutinee, arms, &mut context)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ConstructorKind {
+    Record(TypeId),
+    Variant(VariantId),
+}
+
+fn resolve_constructor(
+    identifier: &Identifier,
+    scopes: &Scopes,
+    symbols: &SymbolStorage,
+) -> Result<ConstructorKind, Diagnostic> {
+    let unknown = || {
+        Diagnostic::error(
+            ErrorCode::UnknownName,
+            format!("unknown constructor `{}`", identifier.name),
+            DiagnosticLabel::new(
+                identifier.span,
+                "no previous type or variant defines this constructor",
+            ),
+        )
+    };
+
+    if identifier.namespace.is_none() {
+        if let Some(variant) = scopes.lookup_variant(&identifier.name) {
+            return Ok(ConstructorKind::Variant(variant));
+        }
+        if let Some(record) = scopes.lookup_type(&identifier.name) {
+            let declaration = symbols
+                .get_type(record)
+                .expect("a resolved type must have a stored declaration");
+            if matches!(&declaration.kind, TypedTypeDeclKind::Record(_)) {
+                return Ok(ConstructorKind::Record(record));
+            }
+        }
+        return Err(unknown());
+    }
+
+    match resolve_qualified(scopes, identifier, false)? {
+        ExportedSymbol::Variant(variant) => Ok(ConstructorKind::Variant(variant)),
+        ExportedSymbol::Type(record) => {
+            let declaration = symbols
+                .get_type(record)
+                .expect("a resolved type must have a stored declaration");
+            if matches!(&declaration.kind, TypedTypeDeclKind::Record(_)) {
+                Ok(ConstructorKind::Record(record))
+            } else {
+                Err(unknown())
+            }
+        }
+        ExportedSymbol::Value(_) | ExportedSymbol::Function(_) => Err(unknown()),
+    }
+}
+
+fn constructor_type_and_fields(
+    constructor: ConstructorKind,
+    symbols: &SymbolStorage,
+) -> (Type, Option<Vec<TypedFieldDecl>>) {
+    match constructor {
+        ConstructorKind::Record(record) => {
+            let declaration = symbols
+                .get_type(record)
+                .expect("a record constructor must have a stored declaration");
+            let TypedTypeDeclKind::Record(fields) = &declaration.kind else {
+                unreachable!("record constructor resolution guarantees a record")
+            };
+            (Type::Record(record), Some(fields.clone()))
+        }
+        ConstructorKind::Variant(variant) => {
+            let declaration = symbols
+                .get_variant(variant)
+                .expect("a variant constructor must have a stored declaration");
+            (
+                Type::Variant(declaration.parent),
+                declaration.fields.clone(),
+            )
+        }
+    }
+}
+
+fn check_constructor(
+    expression: &Expr,
+    path: &Identifier,
+    fields: Option<&[FieldValue]>,
+    context: &mut CheckContext,
+) -> Result<TypedExpr, Diagnostic> {
+    let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+    let (ty, expected_fields) = constructor_type_and_fields(constructor, context.symbols);
+    let has_fields = fields.is_some();
+    if expected_fields.is_some() != has_fields {
+        let message = if has_fields {
+            "unit constructor cannot have a record payload"
+        } else {
+            "this constructor requires a record payload"
+        };
+        return Err(Diagnostic::error(
+            ErrorCode::TypeMismatch,
+            message,
+            DiagnosticLabel::new(path.span, "constructor form does not match its declaration"),
+        ));
+    }
+
+    let expected_fields = expected_fields.unwrap_or_default();
+    let source_fields = fields.unwrap_or(&[]);
+    let names: Vec<_> = source_fields.iter().map(|field| &field.name).collect();
+    let shape = check_field_shape(path, &expected_fields, &names)?;
+    let mut typed_fields = Vec::with_capacity(source_fields.len());
+
+    for (field, (field_id, declaration)) in source_fields.iter().zip(shape) {
+        let value = check_expression(
+            &field.value,
+            context.scopes,
+            context.symbols,
+            context.constants,
+            context.functions,
+            context.evaluator,
+            context.values,
+        )?;
+        let value = coerce_to_type(
+            value,
+            declaration.ty,
+            Some(declaration.annotation.span),
+            context.constants,
+        )?;
+        typed_fields.push(TypedFieldValue {
+            field: field_id,
+            name: field.name.clone(),
+            value,
+            span: field.span,
+        });
+    }
+
+    let kind = match constructor {
+        ConstructorKind::Record(record) => TypedExprKind::Record {
+            record,
+            fields: typed_fields,
+        },
+        ConstructorKind::Variant(variant) => TypedExprKind::Variant {
+            variant,
+            fields: typed_fields,
+        },
+    };
+    Ok(TypedExpr {
+        kind,
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_field_shape<'a>(
+    path: &Identifier,
+    expected: &'a [TypedFieldDecl],
+    actual: &[&Identifier],
+) -> Result<Vec<(FieldId, &'a TypedFieldDecl)>, Diagnostic> {
+    let mut seen = BTreeMap::new();
+    let mut shape = Vec::with_capacity(actual.len());
+
+    for name in actual {
+        let Some(declaration) = expected
+            .iter()
+            .find(|declaration| declaration.name.name == name.name)
+        else {
+            return Err(Diagnostic::error(
+                ErrorCode::UnknownField,
+                format!("unknown field `{}`", name.name),
+                DiagnosticLabel::new(name.span, "the constructor does not declare this field"),
+            ));
+        };
+        if let Some(first_span) = seen.insert(name.name.clone(), name.span) {
+            return Err(Diagnostic::error(
+                ErrorCode::DuplicateField,
+                format!("duplicate field `{}`", name.name),
+                DiagnosticLabel::new(name.span, "this field occurs more than once"),
+            )
+            .with_secondary(DiagnosticLabel::new(
+                first_span,
+                "the first occurrence is here",
+            )));
+        }
+        shape.push((declaration.id, declaration));
+    }
+
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|declaration| !actual.iter().any(|name| name.name == declaration.name.name))
+        .collect();
+    if let Some(first_missing) = missing.first() {
+        let names = missing
+            .iter()
+            .map(|field| field.name.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(Diagnostic::error(
+            ErrorCode::MissingField,
+            format!(
+                "missing field{} {names}",
+                if missing.len() == 1 { "" } else { "s" }
+            ),
+            DiagnosticLabel::new(
+                path.span,
+                "this constructor does not cover every declared field",
+            ),
+        )
+        .with_secondary(DiagnosticLabel::new(
+            first_missing.name.span,
+            "the first missing field is declared here",
+        ))
+        .with_note(format!("missing fields in declaration order: {names}")));
+    }
+
+    Ok(shape)
+}
+
+fn check_field_access(
+    expression: &Expr,
+    identifier: &Identifier,
+    context: &mut CheckContext,
+) -> Result<TypedExpr, Diagnostic> {
+    let namespace = identifier
+        .namespace
+        .as_deref()
+        .expect("record projection requires a receiver name");
+    let receiver = context
+        .scopes
+        .lookup_value(&namespace.name)
+        .expect("field access routing requires a local receiver binding");
+    let receiver_symbol = context
+        .symbols
+        .get(receiver)
+        .expect("the receiver binding must have a stored symbol");
+    let Type::Record(record) = receiver_symbol.ty else {
+        return Err(Diagnostic::error(
+            ErrorCode::TypeMismatch,
+            format!(
+                "field access requires a named record, found `{:?}`",
+                receiver_symbol.ty
+            ),
+            DiagnosticLabel::new(namespace.span, "this receiver is not a record"),
+        ));
+    };
+    let declaration = context
+        .symbols
+        .get_type(record)
+        .expect("a resolved record type must have a stored declaration");
+    let TypedTypeDeclKind::Record(fields) = &declaration.kind else {
+        unreachable!("record type must contain record fields")
+    };
+    let field = fields
+        .iter()
+        .find(|field| field.name.name == identifier.name)
+        .cloned()
+        .ok_or_else(|| {
+            Diagnostic::error(
+                ErrorCode::UnknownField,
+                format!("unknown field `{}`", identifier.name),
+                DiagnosticLabel::new(
+                    identifier.member_span,
+                    "the record does not declare this field",
+                ),
+            )
+        })?;
+    let target = TypedExpr {
+        kind: TypedExprKind::Identifier {
+            id: receiver,
+            identifier: namespace.clone(),
+        },
+        ty: receiver_symbol.ty,
+        span: namespace.span,
+    };
+    let field_identifier = Identifier::new(identifier.name.clone(), identifier.member_span);
+
+    Ok(TypedExpr {
+        kind: TypedExprKind::FieldAccess {
+            target: Box::new(target),
+            field: field.id,
+            identifier: field_identifier,
+        },
+        ty: field.ty,
+        span: expression.span,
+    })
+}
+
+fn check_match(
+    expression: &Expr,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    context: &mut CheckContext,
+) -> Result<TypedExpr, Diagnostic> {
+    let scrutinee = check_expression(
+        scrutinee,
+        context.scopes,
+        context.symbols,
+        context.constants,
+        context.functions,
+        context.evaluator,
+        context.values,
+    )?;
+    let scrutinee_type = scrutinee.ty;
+    if !matches!(scrutinee_type, Type::Record(_) | Type::Variant(_)) {
+        return Err(Diagnostic::error(
+            ErrorCode::TypeMismatch,
+            format!("match requires a named record or variant, found `{scrutinee_type:?}`"),
+            DiagnosticLabel::new(scrutinee.span, "this value cannot be matched structurally"),
+        ));
+    }
+
+    let mut typed_arms = Vec::with_capacity(arms.len());
+    for arm in arms {
+        context.scopes.push_scope();
+        let checked = (|| {
+            let pattern = check_pattern(&arm.pattern, scrutinee_type, context)?;
+            let body = check_expression(
+                &arm.body,
+                context.scopes,
+                context.symbols,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?;
+            Ok(TypedMatchArm {
+                pattern,
+                body,
+                span: arm.span,
+            })
+        })();
+        context.scopes.pop_scope();
+        typed_arms.push(checked?);
+    }
+
+    if typed_arms.is_empty() {
+        super::pattern::analyze_match(
+            expression.span,
+            scrutinee_type,
+            &typed_arms,
+            context.symbols,
+            context.evaluator.patterns,
+        )?;
+        unreachable!("an empty match is always non-exhaustive for inhabited named types")
+    }
+
+    let first_span = typed_arms[0].body.span;
+    let mut result_type = typed_arms[0].body.ty;
+    for arm in &typed_arms[1..] {
+        result_type = match (result_type, arm.body.ty) {
+            (left, right) if left == right => left,
+            (Type::Float, Type::Sig) | (Type::Sig, Type::Float) => Type::Sig,
+            (expected, actual) => {
+                return Err(type_mismatch(
+                    arm.body.span,
+                    expected,
+                    actual,
+                    Some(first_span),
+                ));
+            }
+        };
+    }
+    if result_type == Type::Sig {
+        for arm in &mut typed_arms {
+            if arm.body.ty == Type::Float {
+                arm.body = lift_to_sig(arm.body.clone(), context.constants)?;
+            }
+        }
+    }
+
+    super::pattern::analyze_match(
+        expression.span,
+        scrutinee_type,
+        &typed_arms,
+        context.symbols,
+        context.evaluator.patterns,
+    )?;
+    validate_match_arms(&typed_arms, context)?;
+
+    Ok(TypedExpr {
+        kind: TypedExprKind::Match {
+            scrutinee: Box::new(scrutinee),
+            arms: typed_arms,
+        },
+        ty: result_type,
+        span: expression.span,
+    })
+}
+
+fn validate_match_arms(
+    arms: &[TypedMatchArm],
+    context: &mut CheckContext<'_>,
+) -> Result<(), Diagnostic> {
+    for arm in arms {
+        let mut saved = Vec::new();
+        let matched = bind_eval_pattern(&arm.pattern, None, context.values, &mut saved);
+        debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+        let result = evaluate_during_check(
+            &arm.body,
+            context.constants,
+            context.functions,
+            context.evaluator,
+            context.values,
+        );
+        restore_eval_values(context.values, saved);
+        result?;
+    }
+    Ok(())
+}
+
+fn check_pattern(
+    pattern: &Pattern,
+    expected: Type,
+    context: &mut CheckContext,
+) -> Result<TypedPattern, Diagnostic> {
+    match &pattern.kind {
+        PatternKind::Wildcard => Ok(TypedPattern {
+            kind: TypedPatternKind::Wildcard,
+            ty: expected,
+            span: pattern.span,
+        }),
+        PatternKind::Binding(identifier) => {
+            if let Some(first_id) = context.scopes.current_value(&identifier.name) {
+                let first = context
+                    .symbols
+                    .get(first_id)
+                    .expect("a pattern binding must have a stored symbol");
+                return Err(duplicate_declaration(identifier, first.span));
+            }
+            let id = context
+                .symbols
+                .define(identifier.name.clone(), expected, identifier.span);
+            context.scopes.define_value(identifier.name.clone(), id);
+            Ok(TypedPattern {
+                kind: TypedPatternKind::Binding {
+                    id,
+                    identifier: identifier.clone(),
+                },
+                ty: expected,
+                span: pattern.span,
+            })
+        }
+        PatternKind::Constructor { path, fields } => {
+            let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+            let (actual, expected_fields) =
+                constructor_type_and_fields(constructor, context.symbols);
+            if actual != expected {
+                return Err(type_mismatch(pattern.span, expected, actual, None));
+            }
+            let has_fields = fields.is_some();
+            if expected_fields.is_some() != has_fields {
+                return Err(Diagnostic::error(
+                    ErrorCode::TypeMismatch,
+                    "constructor pattern form does not match its declaration",
+                    DiagnosticLabel::new(path.span, "payload braces do not match the constructor"),
+                ));
+            }
+
+            let expected_fields = expected_fields.unwrap_or_default();
+            let source_fields = fields.as_deref().unwrap_or(&[]);
+            let names: Vec<_> = source_fields.iter().map(|field| &field.name).collect();
+            let shape = check_field_shape(path, &expected_fields, &names)?;
+            let mut typed_fields = Vec::with_capacity(source_fields.len());
+            for (field, (field_id, declaration)) in source_fields.iter().zip(shape) {
+                let nested = check_pattern(&field.pattern, declaration.ty, context)?;
+                typed_fields.push(TypedFieldPattern {
+                    field: field_id,
+                    name: field.name.clone(),
+                    pattern: nested,
+                    span: field.span,
+                });
+            }
+
+            let kind = match constructor {
+                ConstructorKind::Record(record) => TypedPatternKind::Record {
+                    record,
+                    fields: typed_fields,
+                },
+                ConstructorKind::Variant(variant) => TypedPatternKind::Variant {
+                    variant,
+                    fields: typed_fields,
+                },
+            };
+            Ok(TypedPattern {
+                kind,
+                ty: expected,
+                span: pattern.span,
+            })
+        }
     }
 }
 
@@ -992,7 +1886,9 @@ fn check_feedback(
         context.functions,
         context.evaluator,
         context.values,
-    )? && !(value as f32).is_finite()
+    )?
+    .and_then(|value| value.as_float())
+        && !(value as f32).is_finite()
     {
         return Err(invalid_lifted_float(typed_initial.span));
     }
@@ -1045,16 +1941,28 @@ fn check_feedback(
 fn apply_declaration_type(
     declaration: &LetDecl,
     value: TypedExpr,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
+    scopes: &Scopes,
+    symbols: &SymbolStorage,
     entry: bool,
 ) -> Result<TypedExpr, Diagnostic> {
     if entry && declaration.name.name == "out" {
         if let Some(annotation) = &declaration.annotation {
-            let expected = match annotation.kind {
+            let expected = match &annotation.kind {
                 TypeName::Float => {
                     return Err(Diagnostic::error(
                         ErrorCode::TypeMismatch,
                         "`out` must have type `Sig` or `Stereo`, not `Float`",
+                        DiagnosticLabel::new(
+                            annotation.span,
+                            "remove this annotation or change it to `Sig` or `Stereo`",
+                        ),
+                    ));
+                }
+                TypeName::Named(_) => {
+                    return Err(Diagnostic::error(
+                        ErrorCode::TypeMismatch,
+                        "`out` must have type `Sig` or `Stereo`, not a named structured type",
                         DiagnosticLabel::new(
                             annotation.span,
                             "remove this annotation or change it to `Sig` or `Stereo`",
@@ -1070,17 +1978,20 @@ fn apply_declaration_type(
         return match value.ty {
             Type::Float => coerce_to_type(value, Type::Sig, None, constants),
             Type::Sig | Type::Stereo => Ok(value),
+            structured @ (Type::Record(_) | Type::Variant(_)) => {
+                Err(type_mismatch(value.span, Type::Sig, structured, None))
+            }
         };
     }
 
-    apply_local_annotation(declaration, value, constants)
+    apply_local_annotation(declaration, value, constants, scopes, symbols)
 }
 
 fn coerce_to_type(
     expression: TypedExpr,
     expected: Type,
     secondary: Option<SourceSpan>,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
 ) -> Result<TypedExpr, Diagnostic> {
     match (expression.ty, expected) {
         (actual, expected) if actual == expected => Ok(expression),
@@ -1116,10 +2027,7 @@ fn type_mismatch(
     }
 }
 
-fn lift_to_sig(
-    expression: TypedExpr,
-    constants: &HashMap<BindingId, f64>,
-) -> Result<TypedExpr, Diagnostic> {
+fn lift_to_sig(expression: TypedExpr, constants: &Constants) -> Result<TypedExpr, Diagnostic> {
     if let Some(value) = evaluate_known(&expression, constants)? {
         let converted = value as f32;
         if !converted.is_finite() {
@@ -1137,28 +2045,33 @@ fn lift_to_sig(
 
 fn evaluate_known(
     expression: &TypedExpr,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
 ) -> Result<Option<f64>, Diagnostic> {
     let mut evaluator = ExpansionEvaluator::new(FunctionLimits::default());
     evaluator.known_only = true;
-    evaluator.evaluate(expression, constants, &[], &mut HashMap::new())
+    let value = evaluator.evaluate(expression, constants, &[], &mut HashMap::new())?;
+    Ok(value.and_then(|value| value.as_float()))
 }
 
 fn evaluate_during_check(
     expression: &TypedExpr,
-    constants: &HashMap<BindingId, f64>,
+    constants: &Constants,
     functions: &[TypedFunction],
     evaluator: &ExpansionEvaluator,
-    values: &mut HashMap<BindingId, Option<f64>>,
-) -> Result<Option<f64>, Diagnostic> {
-    let mut validation =
-        ExpansionEvaluator::new_with_sample_rate(evaluator.limits, evaluator.sample_rate);
+    values: &mut Values,
+) -> Result<Option<EvalValue>, Diagnostic> {
+    let mut validation = ExpansionEvaluator::new_with_sample_rate(
+        evaluator.limits,
+        evaluator.sample_rate,
+        evaluator.patterns,
+    );
     validation.expanded_nodes = evaluator.expanded_nodes;
     validation.evaluate(expression, constants, functions, values)
 }
 
 struct ExpansionEvaluator {
     limits: FunctionLimits,
+    patterns: PatternLimits,
     sample_rate: u32,
     call_depth: usize,
     expanded_nodes: usize,
@@ -1169,12 +2082,17 @@ struct ExpansionEvaluator {
 
 impl ExpansionEvaluator {
     fn new(limits: FunctionLimits) -> Self {
-        Self::new_with_sample_rate(limits, 48_000)
+        Self::new_with_sample_rate(limits, 48_000, PatternLimits::default())
     }
 
-    fn new_with_sample_rate(limits: FunctionLimits, sample_rate: u32) -> Self {
+    fn new_with_sample_rate(
+        limits: FunctionLimits,
+        sample_rate: u32,
+        patterns: PatternLimits,
+    ) -> Self {
         Self {
             limits,
+            patterns,
             sample_rate,
             call_depth: 0,
             expanded_nodes: 0,
@@ -1187,20 +2105,20 @@ impl ExpansionEvaluator {
     fn evaluate(
         &mut self,
         expression: &TypedExpr,
-        constants: &HashMap<BindingId, f64>,
+        constants: &Constants,
         functions: &[TypedFunction],
-        values: &mut HashMap<BindingId, Option<f64>>,
-    ) -> Result<Option<f64>, Diagnostic> {
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
         self.evaluate_expression(expression, constants, functions, values)
     }
 
     fn evaluate_expression(
         &mut self,
         expression: &TypedExpr,
-        constants: &HashMap<BindingId, f64>,
+        constants: &Constants,
         functions: &[TypedFunction],
-        values: &mut HashMap<BindingId, Option<f64>>,
-    ) -> Result<Option<f64>, Diagnostic> {
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
         match &expression.kind {
             TypedExprKind::Number(value) => {
                 self.charge_node()?;
@@ -1209,18 +2127,15 @@ impl ExpansionEvaluator {
                         self.with_call_chain(invalid_float(expression.span), expression.span)
                     );
                 }
-                Ok(Some(*value))
+                Ok(Some(EvalValue::float(*value)))
             }
             TypedExprKind::Identifier { id, identifier } => {
                 self.charge_node()?;
-                if expression.ty != Type::Float {
-                    return Ok(None);
-                }
                 if let Some(value) = values.get(id) {
-                    return Ok(*value);
+                    return Ok(value.clone());
                 }
                 if let Some(value) = constants.get(id) {
-                    return Ok(Some(*value));
+                    return Ok(Some(value.clone()));
                 }
                 if self.known_only {
                     return Ok(None);
@@ -1241,6 +2156,7 @@ impl ExpansionEvaluator {
                 let mut delay_seconds = None;
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.evaluate_expression(argument, constants, functions, values)?;
+                    let value = value.and_then(|value| value.as_float());
                     if *builtin == super::BuiltinId::NOISE && index == 0 {
                         noise_seed = value;
                     }
@@ -1260,7 +2176,7 @@ impl ExpansionEvaluator {
                     checked_delay_frames(seconds_span, seconds, self.sample_rate)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seconds_span))?;
                 }
-                Ok(None)
+                Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::FunctionCall {
                 function,
@@ -1278,18 +2194,21 @@ impl ExpansionEvaluator {
                 self.charge_node()?;
                 let operand = self.evaluate_expression(operand, constants, functions, values)?;
                 if expression.ty != Type::Float {
-                    return Ok(None);
+                    return Ok(Some(EvalValue::runtime()));
                 }
                 let Some(operand) = operand else {
                     return Ok(None);
                 };
-                let value = -operand;
-                if !value.is_finite() {
+                let value = match operand {
+                    EvalValue::Scalar(EvalScalar::Float(value)) => value.map(|value| -value),
+                    _ => panic!("type checking guarantees Float unary operands"),
+                };
+                if value.is_some_and(|value| !value.is_finite()) {
                     return Err(
                         self.with_call_chain(invalid_float(expression.span), expression.span)
                     );
                 }
-                Ok(Some(value))
+                Ok(Some(EvalValue::Scalar(EvalScalar::Float(value))))
             }
             TypedExprKind::Binary {
                 operator,
@@ -1300,10 +2219,9 @@ impl ExpansionEvaluator {
                 let left = self.evaluate_expression(left, constants, functions, values)?;
                 let right_source_span = right.span;
                 let right = self.evaluate_expression(right, constants, functions, values)?;
-                if expression.ty != Type::Float {
-                    return Ok(None);
-                }
-                if *operator == BinaryOp::Divide && right == Some(0.0) {
+                if right.as_ref().and_then(EvalValue::as_float) == Some(0.0)
+                    && *operator == BinaryOp::Divide
+                {
                     let diagnostic = Diagnostic::error(
                         ErrorCode::ConstantDivisionByZero,
                         "compile-time division by zero",
@@ -1311,21 +2229,36 @@ impl ExpansionEvaluator {
                     );
                     return Err(self.with_call_chain(diagnostic, right_source_span));
                 }
+                if expression.ty != Type::Float {
+                    return Ok(Some(EvalValue::runtime()));
+                }
                 let (Some(left), Some(right)) = (left, right) else {
                     return Ok(None);
                 };
-                let value = match operator {
-                    BinaryOp::Add => left + right,
-                    BinaryOp::Subtract => left - right,
-                    BinaryOp::Multiply => left * right,
-                    BinaryOp::Divide => left / right,
+                let (
+                    EvalValue::Scalar(EvalScalar::Float(left)),
+                    EvalValue::Scalar(EvalScalar::Float(right)),
+                ) = (left, right)
+                else {
+                    panic!("type checking guarantees Float binary operands");
                 };
-                if !value.is_finite() {
-                    return Err(
-                        self.with_call_chain(invalid_float(expression.span), expression.span)
-                    );
-                }
-                Ok(Some(value))
+                let value = match (left, right) {
+                    (Some(left), Some(right)) => {
+                        let value = match operator {
+                            BinaryOp::Add => left + right,
+                            BinaryOp::Subtract => left - right,
+                            BinaryOp::Multiply => left * right,
+                            BinaryOp::Divide => left / right,
+                        };
+                        if !value.is_finite() {
+                            return Err(self
+                                .with_call_chain(invalid_float(expression.span), expression.span));
+                        }
+                        Some(value)
+                    }
+                    _ => None,
+                };
+                Ok(Some(EvalValue::Scalar(EvalScalar::Float(value))))
             }
             TypedExprKind::Group(inner) => {
                 self.charge_node()?;
@@ -1338,47 +2271,156 @@ impl ExpansionEvaluator {
             TypedExprKind::LiftFloatToSig(inner) => {
                 self.charge_node()?;
                 let value = self.evaluate_expression(inner, constants, functions, values)?;
-                if let Some(value) = value {
+                if let Some(value) = value.and_then(|value| value.as_float()) {
                     let converted = value as f32;
                     if !converted.is_finite() {
                         let diagnostic = invalid_lifted_float(expression.span);
                         return Err(self.with_call_chain(diagnostic, expression.span));
                     }
                 }
-                Ok(None)
+                Ok(Some(EvalValue::runtime()))
             }
-            TypedExprKind::Feedback { initial, body, .. } => {
+            TypedExprKind::Feedback {
+                id, initial, body, ..
+            } => {
                 self.charge_node()?;
                 let initial_span = initial.span;
                 let initial_value =
                     self.evaluate_expression(initial, constants, functions, values)?;
-                if let Some(value) = initial_value {
+                if let Some(value) = initial_value.and_then(|value| value.as_float()) {
                     let converted = value as f32;
                     if !converted.is_finite() {
                         let diagnostic = invalid_lifted_float(initial_span);
                         return Err(self.with_call_chain(diagnostic, initial_span));
                     }
                 }
-                self.evaluate_expression(body, constants, functions, values)?;
-                Ok(None)
+                let previous = values.get(id).cloned();
+                values.insert(*id, Some(EvalValue::runtime()));
+                let result = self.evaluate_expression(body, constants, functions, values);
+                if let Some(previous) = previous {
+                    values.insert(*id, previous);
+                } else {
+                    values.remove(id);
+                }
+                result?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Record { .. }
+            | TypedExprKind::Variant { .. }
+            | TypedExprKind::FieldAccess { .. }
+            | TypedExprKind::Match { .. } => {
+                self.evaluate_structured_expression(expression, constants, functions, values)
             }
         }
+    }
+
+    fn evaluate_structured_expression(
+        &mut self,
+        expression: &TypedExpr,
+        constants: &Constants,
+        functions: &[TypedFunction],
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
+        self.charge_node()?;
+        match &expression.kind {
+            TypedExprKind::Record { record, fields } => {
+                let mut evaluated = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let value =
+                        self.evaluate_expression(&field.value, constants, functions, values)?;
+                    evaluated.push((field.field, value));
+                }
+                Ok(Some(EvalValue::Record {
+                    record: *record,
+                    fields: evaluated,
+                }))
+            }
+            TypedExprKind::Variant { variant, fields } => {
+                let mut evaluated = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let value =
+                        self.evaluate_expression(&field.value, constants, functions, values)?;
+                    evaluated.push((field.field, value));
+                }
+                Ok(Some(EvalValue::Variant {
+                    variant: *variant,
+                    fields: evaluated,
+                }))
+            }
+            TypedExprKind::FieldAccess { target, field, .. } => {
+                let target = self.evaluate_expression(target, constants, functions, values)?;
+                let Some(target) = target else {
+                    return Ok(None);
+                };
+                let EvalValue::Record { fields, .. } = target else {
+                    panic!("field projection requires a record value");
+                };
+                Ok(fields
+                    .into_iter()
+                    .find(|(candidate, _)| candidate == field)
+                    .and_then(|(_, value)| value))
+            }
+            TypedExprKind::Match { scrutinee, arms } => {
+                let value = self.evaluate_expression(scrutinee, constants, functions, values)?;
+                let Some(value) = value else {
+                    return self.evaluate_unknown_match_arms(arms, constants, functions, values);
+                };
+
+                for arm in arms {
+                    let mut saved = Vec::new();
+                    match bind_eval_pattern(&arm.pattern, Some(&value), values, &mut saved) {
+                        EvalPatternMatch::Match => {
+                            let result =
+                                self.evaluate_expression(&arm.body, constants, functions, values);
+                            restore_eval_values(values, saved);
+                            return result;
+                        }
+                        EvalPatternMatch::Mismatch => restore_eval_values(values, saved),
+                        EvalPatternMatch::Unknown => {
+                            restore_eval_values(values, saved);
+                            return self
+                                .evaluate_unknown_match_arms(arms, constants, functions, values);
+                        }
+                    }
+                }
+                panic!("an exhaustive match must select an arm")
+            }
+            _ => unreachable!("structured evaluator received a primitive expression"),
+        }
+    }
+
+    fn evaluate_unknown_match_arms(
+        &mut self,
+        arms: &[TypedMatchArm],
+        constants: &Constants,
+        functions: &[TypedFunction],
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
+        for arm in arms {
+            let mut saved = Vec::new();
+            let matched = bind_eval_pattern(&arm.pattern, None, values, &mut saved);
+            debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+            let result = self.evaluate_expression(&arm.body, constants, functions, values);
+            restore_eval_values(values, saved);
+            result?;
+        }
+        Ok(None)
     }
 
     fn evaluate_block(
         &mut self,
         bindings: &[TypedBinding],
         result: &TypedExpr,
-        constants: &HashMap<BindingId, f64>,
+        constants: &Constants,
         functions: &[TypedFunction],
-        values: &mut HashMap<BindingId, Option<f64>>,
-    ) -> Result<Option<f64>, Diagnostic> {
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
         let mut saved = Vec::with_capacity(bindings.len());
         let result = (|| {
             for binding in bindings {
                 let value =
                     self.evaluate_expression(&binding.value, constants, functions, values)?;
-                saved.push((binding.id, values.get(&binding.id).copied()));
+                saved.push((binding.id, values.get(&binding.id).cloned()));
                 values.insert(binding.id, value);
             }
             self.evaluate_expression(result, constants, functions, values)
@@ -1399,10 +2441,10 @@ impl ExpansionEvaluator {
         expression: &TypedExpr,
         function: super::FunctionId,
         arguments: &[TypedExpr],
-        constants: &HashMap<BindingId, f64>,
+        constants: &Constants,
         functions: &[TypedFunction],
-        values: &mut HashMap<BindingId, Option<f64>>,
-    ) -> Result<Option<f64>, Diagnostic> {
+        values: &mut Values,
+    ) -> Result<Option<EvalValue>, Diagnostic> {
         if self.call_depth >= self.limits.max_call_depth {
             let diagnostic = Diagnostic::error(
                 ErrorCode::FunctionExpansionLimit,
@@ -1431,7 +2473,7 @@ impl ExpansionEvaluator {
         let result = (|| {
             for (argument, parameter) in arguments.iter().zip(&definition.parameters) {
                 let value = self.evaluate_expression(argument, constants, functions, values)?;
-                saved.push((parameter.id, values.get(&parameter.id).copied()));
+                saved.push((parameter.id, values.get(&parameter.id).cloned()));
                 values.insert(parameter.id, value);
             }
 
@@ -1492,6 +2534,99 @@ impl ExpansionEvaluator {
             ));
         }
         diagnostic
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EvalPatternMatch {
+    Match,
+    Mismatch,
+    Unknown,
+}
+
+fn bind_eval_pattern(
+    pattern: &TypedPattern,
+    value: Option<&EvalValue>,
+    values: &mut Values,
+    saved: &mut Vec<(BindingId, Option<Option<EvalValue>>)>,
+) -> EvalPatternMatch {
+    match &pattern.kind {
+        TypedPatternKind::Wildcard => EvalPatternMatch::Match,
+        TypedPatternKind::Binding { id, .. } => {
+            saved.push((*id, values.get(id).cloned()));
+            values.insert(*id, value.cloned());
+            EvalPatternMatch::Match
+        }
+        TypedPatternKind::Record {
+            record: expected,
+            fields: patterns,
+        } => {
+            let fields = match value {
+                None => {
+                    bind_unknown_pattern_fields(patterns, values, saved);
+                    return EvalPatternMatch::Unknown;
+                }
+                Some(EvalValue::Record { record, fields }) if record == expected => fields,
+                _ => return EvalPatternMatch::Mismatch,
+            };
+            bind_known_pattern_fields(patterns, fields, values, saved)
+        }
+        TypedPatternKind::Variant {
+            variant: expected,
+            fields: patterns,
+        } => {
+            let fields = match value {
+                None => {
+                    bind_unknown_pattern_fields(patterns, values, saved);
+                    return EvalPatternMatch::Unknown;
+                }
+                Some(EvalValue::Variant { variant, fields }) if variant == expected => fields,
+                _ => return EvalPatternMatch::Mismatch,
+            };
+            bind_known_pattern_fields(patterns, fields, values, saved)
+        }
+    }
+}
+
+fn bind_known_pattern_fields(
+    patterns: &[TypedFieldPattern],
+    fields: &[(FieldId, Option<EvalValue>)],
+    values: &mut Values,
+    saved: &mut Vec<(BindingId, Option<Option<EvalValue>>)>,
+) -> EvalPatternMatch {
+    let mut result = EvalPatternMatch::Match;
+    for pattern in patterns {
+        let field_value = fields
+            .iter()
+            .find(|(id, _)| id == &pattern.field)
+            .and_then(|(_, value)| value.as_ref());
+        match bind_eval_pattern(&pattern.pattern, field_value, values, saved) {
+            EvalPatternMatch::Match => {}
+            EvalPatternMatch::Mismatch => return EvalPatternMatch::Mismatch,
+            EvalPatternMatch::Unknown => result = EvalPatternMatch::Unknown,
+        }
+    }
+    result
+}
+
+fn bind_unknown_pattern_fields(
+    patterns: &[TypedFieldPattern],
+    values: &mut Values,
+    saved: &mut Vec<(BindingId, Option<Option<EvalValue>>)>,
+) {
+    for pattern in patterns {
+        let matched = bind_eval_pattern(&pattern.pattern, None, values, saved);
+        debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+    }
+}
+
+fn restore_eval_values(values: &mut Values, saved: Vec<(BindingId, Option<Option<EvalValue>>)>) {
+    for (id, previous) in saved.into_iter().rev() {
+        if let Some(previous) = previous {
+            values.insert(id, previous);
+        } else {
+            values.remove(&id);
+        }
     }
 }
 

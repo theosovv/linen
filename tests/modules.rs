@@ -5,7 +5,10 @@ use linen::module::{
     ModuleLimits, ModulePath, ModulePathError, ModuleSourceSet, ModuleSourceSetError,
     load_module_graph,
 };
-use linen::syntax::{ExprKind, ModuleKind, ParserConfig, TokenKind, TopDecl, lex, parse_module};
+use linen::syntax::{
+    ExprKind, ModuleKind, ParserConfig, PatternKind, TokenKind, TopDecl, lex, parse_module,
+    parse_module_with_config,
+};
 use linen::{
     CompileConfig, ErrorCode, ModuleCompileError, ModuleCompileOutcome, RenderConfig, RenderError,
     SourceMap, SourceSpan, check_modules, compile_modules, render,
@@ -1029,4 +1032,86 @@ fn spec_4_14_unknown_aliases_and_cross_kind_references_have_stable_codes() {
     let diagnostic = source_diagnostic(&outcome);
     assert_eq!(diagnostic.code(), ErrorCode::UnknownFunction);
     assert_primary(value_as_callee, 0, "lib.value", diagnostic);
+}
+
+#[test]
+fn spec_4_6_module_parser_exports_types_and_qualified_patterns_with_exact_budgets() {
+    let mut sources = SourceMap::new();
+    let library_id = sources.add_source("lib.ln", "export type Empty = {};");
+    let library_source = "export type Empty = {};";
+    let library = parse_module_with_config(
+        library_source,
+        library_id,
+        ModuleKind::Library,
+        ParserConfig {
+            max_nodes: 1,
+            ..ParserConfig::default()
+        },
+    )
+    .expect("an exported type is exactly one AST node");
+    assert_eq!(library.node_count, 1);
+    assert!(library.declarations[0].exported);
+    let TopDecl::Type(declaration) = &library.declarations[0].declaration else {
+        panic!("the library declaration must be a type");
+    };
+    assert_eq!(
+        declaration.span,
+        SourceSpan::new(library_id, 7, library_source.len()).unwrap()
+    );
+    assert_eq!(
+        library.declarations[0].span,
+        SourceSpan::new(library_id, 0, library_source.len()).unwrap()
+    );
+
+    let entry_source = "use \"lib.ln\" as lib; let thing = lib.Thing {}; let out = match thing { | lib.Sine => 1, }; render 1ms;";
+    let entry_id = sources.add_source("main.ln", entry_source);
+    let exact = ParserConfig {
+        max_nodes: 9,
+        ..ParserConfig::default()
+    };
+    let entry = parse_module_with_config(entry_source, entry_id, ModuleKind::Entry, exact)
+        .expect("nine manually counted module nodes fit");
+    assert_eq!(entry.node_count, 9);
+
+    let TopDecl::Let(thing) = &entry.declarations[0].declaration else {
+        panic!("the first entry declaration must be a binding");
+    };
+    let ExprKind::Constructor { path, fields } = &thing.value.kind else {
+        panic!("the first value must be a qualified constructor");
+    };
+    assert_eq!(path.name, "Thing");
+    assert_eq!(
+        path.namespace.as_deref().map(|name| name.name.as_str()),
+        Some("lib")
+    );
+    assert!(fields.is_empty());
+
+    let TopDecl::Let(output) = &entry.declarations[1].declaration else {
+        panic!("the second entry declaration must be the output binding");
+    };
+    let ExprKind::Match { arms, .. } = &output.value.kind else {
+        panic!("the output must be a match");
+    };
+    let PatternKind::Constructor { path, fields } = &arms[0].pattern.kind else {
+        panic!("the arm must be a qualified constructor pattern");
+    };
+    assert_eq!(path.name, "Sine");
+    assert_eq!(
+        path.namespace.as_deref().map(|name| name.name.as_str()),
+        Some("lib")
+    );
+    assert!(fields.is_none());
+
+    let diagnostic = parse_module_with_config(
+        entry_source,
+        entry_id,
+        ModuleKind::Entry,
+        ParserConfig {
+            max_nodes: 8,
+            ..exact
+        },
+    )
+    .expect_err("render exceeds the exact module node budget");
+    assert_eq!(diagnostic.code(), ErrorCode::AstNodeLimit);
+    assert_primary(entry_source, 1, "render", &diagnostic);
 }

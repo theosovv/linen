@@ -1,0 +1,1 @@
+export let carrier_level: Float = 0.25;

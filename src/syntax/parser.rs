@@ -2,9 +2,10 @@ use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     source::{SourceId, SourceSpan},
     syntax::{
-        BinaryOp, DurationLiteral, Expr, ExprKind, FunctionDecl, Identifier, ImportDecl, LetDecl,
-        Module, ModuleKind, ModulePathLiteral, ModuleTopDecl, Parameter, RenderDecl, TokenKind,
-        TopDecl, TypeAnnotation, TypeName, UnaryOp,
+        BinaryOp, DurationLiteral, Expr, ExprKind, FieldDecl, FieldPattern, FieldValue,
+        FunctionDecl, Identifier, ImportDecl, LetDecl, MatchArm, Module, ModuleKind,
+        ModulePathLiteral, ModuleTopDecl, Parameter, Pattern, PatternKind, RenderDecl, TokenKind,
+        TopDecl, TypeAnnotation, TypeDecl, TypeDeclKind, TypeName, UnaryOp, VariantDecl,
     },
 };
 
@@ -77,7 +78,21 @@ pub fn parse_tokens_with_config(
     source_id: SourceId,
     config: ParserConfig,
 ) -> Result<Program, Diagnostic> {
-    Parser::new(tokens, source_id, config).parse_program()
+    let mut parser = Parser::new(tokens, source_id, config);
+    parser.allow_qualified_names = true;
+    parser.parse_program()
+}
+
+fn is_constructor_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+}
+
+fn is_binding_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_')
 }
 
 pub struct Parser<'tokens> {
@@ -87,6 +102,7 @@ pub struct Parser<'tokens> {
     expression_depth: usize,
     nodes: usize,
     allow_qualified_names: bool,
+    allow_constructor: bool,
     config: ParserConfig,
 }
 
@@ -99,6 +115,7 @@ impl<'tokens> Parser<'tokens> {
             expression_depth: 0,
             nodes: 0,
             allow_qualified_names: false,
+            allow_constructor: true,
             config,
         }
     }
@@ -120,7 +137,7 @@ impl<'tokens> Parser<'tokens> {
         let mut declarations = Vec::new();
         while matches!(
             self.peek().map(|token| &token.kind),
-            Some(TokenKind::Let | TokenKind::Export)
+            Some(TokenKind::Let | TokenKind::Export | TokenKind::Type)
         ) {
             declarations.push(self.parse_module_top_decl()?);
         }
@@ -281,11 +298,15 @@ impl<'tokens> Parser<'tokens> {
         } else {
             None
         };
-        if export.is_some() && !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Let))
+        if export.is_some()
+            && !matches!(
+                self.peek().map(|token| &token.kind),
+                Some(TokenKind::Let | TokenKind::Type)
+            )
         {
             return Err(self.unexpected_token(
                 self.tokens.get(self.current - 1),
-                Some("`let` after `export`"),
+                Some("`let` or `type` after `export`"),
             ));
         }
         let declaration = self.parse_top_decl()?;
@@ -311,7 +332,10 @@ impl<'tokens> Parser<'tokens> {
 
         let mut declarations = Vec::new();
 
-        while matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Let)) {
+        while matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::Let | TokenKind::Type)
+        ) {
             declarations.push(self.parse_top_decl()?);
         }
 
@@ -499,6 +523,14 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_nested_expression(&mut self, opening_span: SourceSpan) -> Result<Expr, Diagnostic> {
+        self.parse_nested_expression_with_constructor(opening_span, true)
+    }
+
+    fn parse_nested_expression_with_constructor(
+        &mut self,
+        opening_span: SourceSpan,
+        allow_constructor: bool,
+    ) -> Result<Expr, Diagnostic> {
         if self.expression_depth >= self.config.max_depth {
             return Err(Diagnostic::error(
                 ErrorCode::ExpressionDepthLimit,
@@ -513,9 +545,12 @@ impl<'tokens> Parser<'tokens> {
             ));
         }
 
+        let previous = self.allow_constructor;
+        self.allow_constructor = allow_constructor;
         self.expression_depth += 1;
         let result = self.parse_expr();
         self.expression_depth -= 1;
+        self.allow_constructor = previous;
 
         result
     }
@@ -749,11 +784,52 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_top_decl(&mut self) -> Result<TopDecl, Diagnostic> {
+        if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Type)) {
+            return self.parse_type_declaration().map(TopDecl::Type);
+        }
         if self.function_decl_ahead() {
             return self.parse_function_decl().map(TopDecl::Function);
         }
 
         self.parse_let_decl().map(TopDecl::Let)
+    }
+
+    fn parse_type_declaration(&mut self) -> Result<TypeDecl, Diagnostic> {
+        self.count_declaration()?;
+
+        let keyword = self.expect(TokenKind::Type)?;
+        let name = self.expect_identifier()?;
+
+        if !is_constructor_name(&name.name) {
+            return Err(Diagnostic::error(
+                ErrorCode::UnexpectedToken,
+                "type name are not PascalCase",
+                DiagnosticLabel::new(name.span, "this name must be a PascalCase"),
+            ));
+        }
+
+        self.expect(TokenKind::Equal)?;
+
+        let next_token = self.peek().map(|token| &token.kind);
+        let kind = match next_token {
+            Some(TokenKind::LeftBrace) => {
+                let (fields, _span) = self.parse_field_declarations()?;
+
+                TypeDeclKind::Record(fields)
+            }
+            Some(TokenKind::Pipe) => {
+                let variants = self.parse_variants()?;
+
+                TypeDeclKind::Variant(variants)
+            }
+            _ => {
+                return Err(self.unexpected_token(self.peek(), Some("{ or |")));
+            }
+        };
+        let semicolon = self.expect_semicolon()?;
+        let span = self.span_between(keyword.span, semicolon.span)?;
+
+        Ok(TypeDecl { name, kind, span })
     }
 
     fn function_decl_ahead(&self) -> bool {
@@ -783,18 +859,35 @@ impl<'tokens> Parser<'tokens> {
         }
 
         let result_type = self.tokens.get(cursor + 2).map(|token| &token.kind);
-        let valid_result_type = matches!(result_type, Some(TokenKind::Float | TokenKind::Sig))
-            || matches!(
-                result_type,
-                Some(TokenKind::Identifier(name)) if name == "Stereo"
-            );
+        let (valid_result_type, arrow_offset) = match result_type {
+            Some(TokenKind::Float | TokenKind::Sig) => (true, 3),
+            Some(TokenKind::Identifier(_)) => {
+                if matches!(
+                    self.tokens.get(cursor + 3).map(|token| &token.kind),
+                    Some(TokenKind::Dot)
+                ) {
+                    (
+                        matches!(
+                            self.tokens.get(cursor + 4).map(|token| &token.kind),
+                            Some(TokenKind::Identifier(_))
+                        ),
+                        5,
+                    )
+                } else {
+                    (true, 3)
+                }
+            }
+            _ => (false, 3),
+        };
 
         matches!(
             self.tokens.get(cursor + 1).map(|token| &token.kind),
             Some(TokenKind::Colon | TokenKind::Float | TokenKind::Sig | TokenKind::FatArrow)
         ) && valid_result_type
             && matches!(
-                self.tokens.get(cursor + 3).map(|token| &token.kind),
+                self.tokens
+                    .get(cursor + arrow_offset)
+                    .map(|token| &token.kind),
                 Some(TokenKind::FatArrow)
             )
     }
@@ -903,16 +996,32 @@ impl<'tokens> Parser<'tokens> {
 
         self.advance();
 
-        let token = self
-            .peek()
-            .ok_or_else(|| self.unexpected_token(None, Some("Float, Sig or Stereo")))?;
+        let token = self.peek().ok_or_else(|| {
+            self.unexpected_token(None, Some("Float, Sig, Stereo or a named type"))
+        })?;
+
+        if matches!(&token.kind, TokenKind::Identifier(_)) {
+            let name = self.expect_name()?;
+            let span = name.span;
+            if name.namespace.is_none() && name.name == "Stereo" {
+                return Ok(Some(TypeAnnotation {
+                    kind: TypeName::Stereo,
+                    span,
+                }));
+            }
+            return Ok(Some(TypeAnnotation {
+                kind: TypeName::Named(name),
+                span,
+            }));
+        }
 
         let (kind, span) = match &token.kind {
             TokenKind::Float => (TypeName::Float, token.span),
             TokenKind::Sig => (TypeName::Sig, token.span),
-            TokenKind::Identifier(name) if name == "Stereo" => (TypeName::Stereo, token.span),
             _ => {
-                return Err(self.unexpected_token(Some(token), Some("Float, Sig or Stereo")));
+                return Err(
+                    self.unexpected_token(Some(token), Some("Float, Sig, Stereo or a named type"))
+                );
             }
         };
 
@@ -988,14 +1097,225 @@ impl<'tokens> Parser<'tokens> {
             }
             TokenKind::Identifier(_) => {
                 let identifier = self.expect_name()?;
+                if self.allow_constructor
+                    && matches!(
+                        self.peek().map(|token| &token.kind),
+                        Some(TokenKind::LeftBrace)
+                    )
+                {
+                    return self.parse_constructor(identifier);
+                }
                 let span = identifier.span;
                 self.make_expr(ExprKind::Identifier(identifier), span, span)
             }
             TokenKind::LeftParen => self.parse_group(),
             TokenKind::LeftBrace => self.parse_block_expr(),
             TokenKind::Feedback => self.parse_feedback(),
+            TokenKind::Match => self.parse_match_expression(),
             _ => Err(self.unexpected_token(Some(token), Some("an expression"))),
         }
+    }
+
+    fn parse_constructor(&mut self, path: Identifier) -> Result<Expr, Diagnostic> {
+        let opening = self.expect(TokenKind::LeftBrace)?;
+        let mut fields = Vec::new();
+
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightBrace)
+        ) {
+            loop {
+                let name = self.expect_identifier()?;
+
+                self.expect(TokenKind::Colon)?;
+
+                let value = self.parse_nested_expression(opening.span)?;
+                let span = self.span_between(name.span, value.span)?;
+
+                fields.push(FieldValue { name, value, span });
+
+                if !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    break;
+                }
+
+                self.expect(TokenKind::Comma)?;
+
+                if matches!(
+                    self.peek().map(|token| &token.kind),
+                    Some(TokenKind::RightBrace)
+                ) {
+                    break;
+                }
+            }
+        }
+
+        let closing = self.expect(TokenKind::RightBrace)?;
+        let span = self.span_between(path.span, closing.span)?;
+        let path_span = path.span;
+
+        self.make_expr(ExprKind::Constructor { path, fields }, span, path_span)
+    }
+
+    fn parse_pattern(&mut self, nesting: usize) -> Result<Pattern, Diagnostic> {
+        let token = self
+            .peek()
+            .ok_or_else(|| self.unexpected_token(None, Some("a pattern")))?;
+        if !matches!(&token.kind, TokenKind::Identifier(_)) {
+            return Err(self.unexpected_token(Some(token), Some("a pattern")));
+        }
+
+        let path = self.expect_name()?;
+        let has_fields = matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::LeftBrace)
+        );
+
+        if path.namespace.is_none() && path.name == "_" && !has_fields {
+            return self.make_pattern(PatternKind::Wildcard, path.span, path.span, path.span);
+        }
+        if path.namespace.is_none() && is_binding_name(&path.name) && !has_fields {
+            return self.make_pattern(
+                PatternKind::Binding(path.clone()),
+                path.span,
+                path.span,
+                path.span,
+            );
+        }
+        if !is_constructor_name(&path.name) {
+            return Err(Diagnostic::error(
+                ErrorCode::UnexpectedToken,
+                format!(
+                    "unexpected identifier `{}`, expected a constructor pattern",
+                    path.name
+                ),
+                DiagnosticLabel::new(
+                    path.span,
+                    "this is not a valid constructor or binding pattern",
+                ),
+            ));
+        }
+        if nesting >= self.config.max_depth {
+            return Err(self.structural_depth_error(path.span));
+        }
+
+        let (fields, end) = if has_fields {
+            let (fields, closing) = self.parse_field_patterns(nesting)?;
+            (Some(fields), closing)
+        } else {
+            (None, path.span)
+        };
+        let span = self.span_between(path.span, end)?;
+        let path_span = path.span;
+
+        self.make_pattern(
+            PatternKind::Constructor { path, fields },
+            span,
+            path_span,
+            path_span,
+        )
+    }
+
+    fn parse_field_patterns(
+        &mut self,
+        nesting: usize,
+    ) -> Result<(Vec<FieldPattern>, SourceSpan), Diagnostic> {
+        self.expect(TokenKind::LeftBrace)?;
+        let mut fields = Vec::new();
+
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightBrace)
+        ) {
+            loop {
+                let name = self.expect_identifier()?;
+                let (pattern, span) =
+                    if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Colon)) {
+                        self.expect(TokenKind::Colon)?;
+                        let pattern = self.parse_pattern(nesting + 1)?;
+                        let span = self.span_between(name.span, pattern.span)?;
+                        (pattern, span)
+                    } else {
+                        if name.name == "_" || !is_binding_name(&name.name) {
+                            return Err(Diagnostic::error(
+                                ErrorCode::UnexpectedToken,
+                                format!(
+                                    "unexpected identifier `{}`, expected `field: pattern`",
+                                    name.name
+                                ),
+                                DiagnosticLabel::new(
+                                    name.span,
+                                    "pattern shorthand must use a binding identifier",
+                                ),
+                            ));
+                        }
+                        let pattern = self.make_pattern(
+                            PatternKind::Binding(name.clone()),
+                            name.span,
+                            name.span,
+                            name.span,
+                        )?;
+                        (pattern, name.span)
+                    };
+
+                fields.push(FieldPattern {
+                    name,
+                    pattern,
+                    span,
+                });
+
+                if !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    break;
+                }
+
+                self.expect(TokenKind::Comma)?;
+
+                if matches!(
+                    self.peek().map(|token| &token.kind),
+                    Some(TokenKind::RightBrace)
+                ) {
+                    break;
+                }
+            }
+        }
+
+        let closing = self.expect(TokenKind::RightBrace)?;
+        Ok((fields, closing.span))
+    }
+
+    fn parse_match_expression(&mut self) -> Result<Expr, Diagnostic> {
+        let keyword = self.expect(TokenKind::Match)?;
+        let scrutinee = self.parse_nested_expression_with_constructor(keyword.span, false)?;
+        let opening = self.expect(TokenKind::LeftBrace)?;
+        let mut arms = Vec::new();
+
+        while matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Pipe)) {
+            let pipe = self.expect(TokenKind::Pipe)?;
+            let pattern = self.parse_pattern(0)?;
+            self.expect(TokenKind::FatArrow)?;
+            let body = self.parse_nested_expression(opening.span)?;
+            let span = self.span_between(pipe.span, body.span)?;
+
+            arms.push(MatchArm {
+                pattern,
+                body,
+                span,
+            });
+
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                self.advance();
+            }
+        }
+
+        let closing = self.expect(TokenKind::RightBrace)?;
+        let span = self.span_between(keyword.span, closing.span)?;
+        self.make_expr(
+            ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            span,
+            keyword.span,
+        )
     }
 
     fn parse_feedback(&mut self) -> Result<Expr, Diagnostic> {
@@ -1039,6 +1359,8 @@ impl<'tokens> Parser<'tokens> {
             ));
         }
 
+        let previous = self.allow_constructor;
+        self.allow_constructor = true;
         self.expression_depth += 1;
 
         let parsed = (|| {
@@ -1053,6 +1375,7 @@ impl<'tokens> Parser<'tokens> {
         })();
 
         self.expression_depth -= 1;
+        self.allow_constructor = previous;
 
         let (bindings, result) = parsed?;
 
@@ -1190,6 +1513,125 @@ impl<'tokens> Parser<'tokens> {
 
         self.nodes += 1;
         Ok(Expr::new(kind, span))
+    }
+
+    fn parse_variants(&mut self) -> Result<Vec<VariantDecl>, Diagnostic> {
+        let mut variants = Vec::new();
+        while matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Pipe)) {
+            self.expect(TokenKind::Pipe)?;
+
+            let name = self.expect_identifier()?;
+
+            if !is_constructor_name(&name.name) {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnexpectedToken,
+                    "variant name must be PascalCase",
+                    DiagnosticLabel::new(
+                        name.span,
+                        "this name must start with an uppercase ASCII letter",
+                    ),
+                ));
+            }
+
+            let (fields, variant_end) = if matches!(
+                self.peek().map(|token| &token.kind),
+                Some(TokenKind::LeftBrace)
+            ) {
+                let (fields, closing) = self.parse_field_declarations()?;
+                (Some(fields), closing)
+            } else {
+                (None, name.span)
+            };
+
+            let span = self.span_between(name.span, variant_end)?;
+
+            variants.push(VariantDecl { name, fields, span });
+        }
+
+        Ok(variants)
+    }
+
+    fn parse_field_declarations(&mut self) -> Result<(Vec<FieldDecl>, SourceSpan), Diagnostic> {
+        self.expect(TokenKind::LeftBrace)?;
+        let mut fields = Vec::new();
+
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightBrace)
+        ) {
+            loop {
+                let name = self.expect_identifier()?;
+                let annotation = self.parse_annotation()?.ok_or_else(|| {
+                    self.unexpected_token(
+                        self.peek(),
+                        Some("a type annotation after the field name"),
+                    )
+                })?;
+                let span = self.span_between(name.span, annotation.span)?;
+
+                fields.push(FieldDecl {
+                    name,
+                    annotation,
+                    span,
+                });
+
+                if !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    break;
+                }
+
+                self.expect(TokenKind::Comma)?;
+
+                if matches!(
+                    self.peek().map(|token| &token.kind),
+                    Some(TokenKind::RightBrace)
+                ) {
+                    break;
+                }
+            }
+        }
+
+        let closing = self.expect(TokenKind::RightBrace)?;
+
+        Ok((fields, closing.span))
+    }
+
+    fn make_pattern(
+        &mut self,
+        kind: PatternKind,
+        span: SourceSpan,
+        start_span: SourceSpan,
+        depth_span: SourceSpan,
+    ) -> Result<Pattern, Diagnostic> {
+        let pattern = Pattern::new(kind, span);
+
+        if pattern.depth() > self.config.max_depth {
+            return Err(Diagnostic::error(
+                ErrorCode::ExpressionDepthLimit,
+                "expression nesting limit exceeded",
+                DiagnosticLabel::new(
+                    depth_span,
+                    format!(
+                        "this expression exceeds the configured maximum depth of {}",
+                        self.config.max_depth
+                    ),
+                ),
+            ));
+        }
+
+        if self.nodes >= self.config.max_nodes {
+            return Err(Diagnostic::error(
+                ErrorCode::AstNodeLimit,
+                "too many nodes in the AST",
+                DiagnosticLabel::new(
+                    start_span,
+                    "this expression exceeds the maximum number of nodes",
+                ),
+            ));
+        }
+
+        self.nodes += 1;
+
+        Ok(pattern)
     }
 
     fn count_declaration(&mut self) -> Result<(), Diagnostic> {

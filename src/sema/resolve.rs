@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::source::SourceSpan;
 
-use super::{BindingId, ExportedSymbol, FunctionId, Type};
+use super::{
+    BindingId, ExportedSymbol, FieldId, FunctionId, Type, TypeId, TypedFieldDecl, TypedTypeDecl,
+    TypedVariantDecl, VariantId,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Namespace {
@@ -14,6 +17,8 @@ pub(crate) struct Namespace {
 pub struct Scopes {
     values: Vec<BTreeMap<String, BindingId>>,
     functions: BTreeMap<String, FunctionId>,
+    types: BTreeMap<String, TypeId>,
+    variants: BTreeMap<String, VariantId>,
     namespaces: BTreeMap<String, Namespace>,
 }
 
@@ -22,6 +27,8 @@ impl Scopes {
         Self {
             values: vec![BTreeMap::new()],
             functions: BTreeMap::new(),
+            types: BTreeMap::new(),
+            variants: BTreeMap::new(),
             namespaces: BTreeMap::new(),
         }
     }
@@ -52,6 +59,24 @@ impl Scopes {
 
     pub fn lookup_function(&self, name: &str) -> Option<FunctionId> {
         self.functions.get(name).copied()
+    }
+
+    pub fn lookup_type(&self, name: &str) -> Option<TypeId> {
+        self.types.get(name).copied()
+    }
+
+    pub fn define_type(&mut self, name: impl Into<String>, id: TypeId) {
+        let previous = self.types.insert(name.into(), id);
+        debug_assert!(previous.is_none(), "duplicate types are diagnosed first");
+    }
+
+    pub fn lookup_variant(&self, name: &str) -> Option<VariantId> {
+        self.variants.get(name).copied()
+    }
+
+    pub fn define_variant(&mut self, name: impl Into<String>, id: VariantId) {
+        let previous = self.variants.insert(name.into(), id);
+        debug_assert!(previous.is_none(), "duplicate variants are diagnosed first");
     }
 
     pub(crate) fn define_namespace(&mut self, name: String, namespace: Namespace) {
@@ -110,6 +135,9 @@ pub struct FunctionSymbol {
 pub struct SymbolStorage {
     bindings: Vec<BindingSymbol>,
     functions: Vec<FunctionSymbol>,
+    types: Vec<TypedTypeDecl>,
+    variants: Vec<TypedVariantDecl>,
+    fields: Vec<TypedFieldDecl>,
 }
 
 impl SymbolStorage {
@@ -117,6 +145,9 @@ impl SymbolStorage {
         Self {
             bindings: Vec::new(),
             functions: Vec::new(),
+            types: Vec::new(),
+            variants: Vec::new(),
+            fields: Vec::new(),
         }
     }
 
@@ -128,6 +159,18 @@ impl SymbolStorage {
         self.functions.get(id.index())
     }
 
+    pub fn get_type(&self, id: TypeId) -> Option<&TypedTypeDecl> {
+        self.types.get(id.index())
+    }
+
+    pub fn get_variant(&self, id: VariantId) -> Option<&TypedVariantDecl> {
+        self.variants.get(id.index())
+    }
+
+    pub fn get_field(&self, id: FieldId) -> Option<&TypedFieldDecl> {
+        self.fields.get(id.index())
+    }
+
     pub fn len(&self) -> usize {
         self.bindings.len()
     }
@@ -136,13 +179,32 @@ impl SymbolStorage {
         self.functions.len()
     }
 
+    pub fn type_len(&self) -> usize {
+        self.types.len()
+    }
+
+    pub fn variant_len(&self) -> usize {
+        self.variants.len()
+    }
+
+    pub fn field_len(&self) -> usize {
+        self.fields.len()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.functions.is_empty()
+        self.bindings.is_empty()
+            && self.functions.is_empty()
+            && self.types.is_empty()
+            && self.variants.is_empty()
+            && self.fields.is_empty()
     }
 
     pub(crate) fn clear(&mut self) {
         self.bindings.clear();
         self.functions.clear();
+        self.types.clear();
+        self.variants.clear();
+        self.fields.clear();
     }
 
     pub fn define(&mut self, name: impl Into<String>, ty: Type, span: SourceSpan) -> BindingId {
@@ -179,6 +241,39 @@ impl SymbolStorage {
             result,
             span,
         });
+        id
+    }
+
+    pub fn define_type(&mut self, declaration: TypedTypeDecl) -> TypeId {
+        let id = declaration.id;
+        assert_eq!(
+            id.index(),
+            self.types.len(),
+            "type IDs must be assigned sequentially"
+        );
+        self.types.push(declaration);
+        id
+    }
+
+    pub fn define_variant(&mut self, declaration: TypedVariantDecl) -> VariantId {
+        let id = declaration.id;
+        assert_eq!(
+            id.index(),
+            self.variants.len(),
+            "variant IDs must be assigned sequentially"
+        );
+        self.variants.push(declaration);
+        id
+    }
+
+    pub fn define_field(&mut self, declaration: TypedFieldDecl) -> FieldId {
+        let id = declaration.id;
+        assert_eq!(
+            id.index(),
+            self.fields.len(),
+            "field IDs must be assigned sequentially"
+        );
+        self.fields.push(declaration);
         id
     }
 }

@@ -1,0 +1,19 @@
+export type Operator = {
+  frequency: Float,
+  index: Float,
+  level: Sig,
+};
+
+export type Algorithm =
+  | Stack { carrier: Operator, modulator: Operator }
+  | Parallel { left: Operator, right: Operator };
+
+export let run = (algorithm: Algorithm): Sig =>
+  match algorithm {
+    | Stack { carrier, modulator } => {
+      let modulation = sine(modulator.frequency) * modulator.index;
+      sine(carrier.frequency + modulation) * carrier.level
+    },
+    | Parallel { left, right } =>
+      sine(left.frequency) * left.level + sine(right.frequency) * right.level,
+  };

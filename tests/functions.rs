@@ -113,7 +113,7 @@ fn span_text(source: &str, span: SourceSpan) -> &str {
 }
 
 #[test]
-fn spec_4_5_lexer_recognizes_function_block_and_pipeline_punctuation() {
+fn spec_4_5_and_4_6_lexer_recognizes_function_block_pipeline_and_pattern_punctuation() {
     let tokens = lex("{} => |> =", test_source_id()).expect("the punctuation should lex");
     let kinds: Vec<_> = tokens.into_iter().map(|token| token.kind).collect();
     assert_eq!(
@@ -128,14 +128,25 @@ fn spec_4_5_lexer_recognizes_function_block_and_pipeline_punctuation() {
         ]
     );
 
-    let single_pipe = lex("|", test_source_id()).expect_err("a single pipe is invalid");
-    assert_eq!(single_pipe.code(), ErrorCode::UnknownCharacter);
+    let single_pipe = lex("|", test_source_id()).expect("stage 7B recognizes the pipe token");
     assert_eq!(
-        (
-            single_pipe.primary().span().start(),
-            single_pipe.primary().span().end()
-        ),
-        (0, 1)
+        single_pipe
+            .iter()
+            .map(|token| token.kind.clone())
+            .collect::<Vec<_>>(),
+        [TokenKind::Pipe, TokenKind::Eof]
+    );
+    assert_eq!(
+        single_pipe[0].span,
+        SourceSpan::new(test_source_id(), 0, 1).unwrap()
+    );
+
+    let diagnostic = parse("let out = |; render 1s;", test_source_id())
+        .expect_err("a pipe outside structured grammar is rejected by the parser");
+    assert_eq!(diagnostic.code(), ErrorCode::UnexpectedToken);
+    assert_eq!(
+        diagnostic.primary().span(),
+        SourceSpan::new(test_source_id(), 10, 11).unwrap()
     );
 }
 
