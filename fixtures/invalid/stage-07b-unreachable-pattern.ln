@@ -1,0 +1,7 @@
+type Wave = | Sine | Saw;
+let wave = Sine;
+let out = match wave {
+  | _ => sine(480),
+  | Saw => saw(480),
+};
+render 1ms;

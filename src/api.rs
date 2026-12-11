@@ -9,7 +9,7 @@ use crate::{
         ModuleSourceProvider, ModuleSourceSet,
     },
     render::{CompiledProgram, RenderConfig, RenderConfigError},
-    sema::{self, FunctionLimits, SymbolStorage, TypedModuleGraph, check_program},
+    sema::{self, FunctionLimits, PatternLimits, SymbolStorage, TypedModuleGraph, check_program},
     source::{SourceId, SourceMap, SourceSpan},
     syntax::{ParserConfig, Program, parse_with_config},
     vm::{Vm, VmConfig, VmCreateError},
@@ -21,6 +21,7 @@ pub struct CompileConfig {
     pub parser: ParserConfig,
     pub functions: FunctionLimits,
     pub modules: ModuleLimits,
+    pub patterns: PatternLimits,
 }
 
 impl Default for CompileConfig {
@@ -30,6 +31,7 @@ impl Default for CompileConfig {
             parser: ParserConfig::default(),
             functions: FunctionLimits::default(),
             modules: ModuleLimits::default(),
+            patterns: PatternLimits::default(),
         }
     }
 }
@@ -312,6 +314,7 @@ impl CompileSession {
                     &mut self.symbols,
                     RenderConfig::default().sample_rate,
                     self.config.functions,
+                    self.config.patterns,
                 )?;
                 Ok(program)
             })
@@ -344,6 +347,7 @@ impl CompileSession {
                         &mut self.symbols,
                         render_config.sample_rate,
                         self.config.functions,
+                        self.config.patterns,
                     )?;
                     let output_origin = typed
                         .bindings()
@@ -382,6 +386,7 @@ fn check_loaded_modules(
         &mut session.symbols,
         sample_rate,
         session.config.functions,
+        session.config.patterns,
     )
     .map_err(ModuleError::Diagnostic)
 }

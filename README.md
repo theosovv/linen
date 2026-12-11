@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, and **7A** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`. The next stage is **7B**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, and **7B** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`. The next stage is **7C**, which is specified but not implemented, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -43,6 +43,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Multi-file source sets with one entry, explicit `use "path.ln" as alias` namespace imports, `export let`, canonical importer-relative paths, deterministic loading, and cross-file origins.
 - Unicode-aware source locations, deterministic map-local source IDs, and explicit `CompileSession` ownership.
 - Immutable `let` bindings, checked `Float`/`Sig`/`Stereo` types, explicit `Float → Sig` lifts, user functions, nested blocks, shadowing, and pipeline desugaring.
+- Nominal record and variant declarations, `export type`, exact-field constructors and patterns, exhaustive graph-construction `match`, bounded pattern analysis, and static structured configuration with erased tags and containers.
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
@@ -70,7 +71,9 @@ The local debug and release suites each passed **316 integration + 5 allocation 
 
 The 7A debug and release suites each passed **348 integration + 5 allocation tests** with no ignored tests. This includes synthetic module-graph coverage and real CLI check/run, repeated-process, WAV, missing-module, host-I/O, and atomic-error scenarios.
 
-Not implemented yet: source stdlib, variants/records/`match`, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+The 7B debug and release suites each passed **395 integration + 6 allocation tests (401 total)** with no ignored tests. This includes structured syntax/semantics, nested pattern coverage, deterministic module graphs, selected-only lowering, eager roots, Stack/Parallel analytic audio, and real CLI check/run with block partitions and debug stripping.
+
+Not implemented yet: source stdlib, `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -148,8 +151,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | --- | --- | --- |
 | **6H — Reliability and release foundations** | **Complete** | Stack/resource safety, stable allocation harness, buffered WAV, VM poison/reset |
 | **7A — Minimal modules** | **Complete** | Multi-file source sets, imports/exports, deterministic loading, cross-file diagnostics |
-| **7B — Structured graph construction** | **Next; specified, not implemented** | Variants, records, exhaustive graph-construction `match` |
-| **7C — Kernel/numeric/stdlib gate** | Specified, not implemented | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
+| **7B — Structured graph construction** | **Complete** | Variants, records, exhaustive graph-construction `match` |
+| **7C — Kernel/numeric/stdlib gate** | **Next; specified, not implemented** | DSP inventory, numeric phase ADR, stdlib layout and migration policy |
 | **7D — Executable/Engine/offline host** | Specified, not implemented | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
 | **7E — Minimal realtime output** | Specified, not implemented | Target `play`, one reference backend, fake-device parity, audible RT-01 |
 | **7F — Baseline optimizer** | Specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
@@ -179,6 +182,7 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
 - [Development process and current state](docs/development/README.md).
 - [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
+- [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
 - [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).

@@ -127,11 +127,7 @@ impl<'source> Lexer<'source> {
                     if self.consume_if('>') {
                         self.add_token(TokenKind::PipeGreater)?;
                     } else {
-                        return Err(self.error(
-                            ErrorCode::UnknownCharacter,
-                            "unexpected character '|'",
-                            "a pipeline must use `|>`",
-                        ));
+                        self.add_token(TokenKind::Pipe)?;
                     }
                 }
                 ';' => {

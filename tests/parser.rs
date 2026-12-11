@@ -90,6 +90,40 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
             assert_expression_source(initial, source);
             assert_expression_source(body, source);
         }
+        ExprKind::Constructor { path, fields } => {
+            assert_eq!(path.span.source(), source);
+            for field in fields {
+                assert_eq!(field.name.span.source(), source);
+                assert_eq!(field.span.source(), source);
+                assert_expression_source(&field.value, source);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            assert_expression_source(scrutinee, source);
+            for arm in arms {
+                assert_eq!(arm.span.source(), source);
+                assert_pattern_source(&arm.pattern, source);
+                assert_expression_source(&arm.body, source);
+            }
+        }
+    }
+}
+
+fn assert_pattern_source(pattern: &linen::syntax::Pattern, source: SourceId) {
+    assert_eq!(pattern.span.source(), source);
+    match &pattern.kind {
+        linen::syntax::PatternKind::Wildcard => {}
+        linen::syntax::PatternKind::Binding(identifier) => {
+            assert_eq!(identifier.span.source(), source);
+        }
+        linen::syntax::PatternKind::Constructor { path, fields } => {
+            assert_eq!(path.span.source(), source);
+            for field in fields.as_deref().unwrap_or(&[]) {
+                assert_eq!(field.name.span.source(), source);
+                assert_eq!(field.span.source(), source);
+                assert_pattern_source(&field.pattern, source);
+            }
+        }
     }
 }
 
@@ -356,7 +390,10 @@ fn spec_9_stage_1_does_not_run_name_type_or_duration_checks() {
     assert_eq!(program.bindings()[1].name.name, "later");
     assert_eq!(program.bindings()[2].name.name, "value");
     assert_eq!(
-        program.bindings()[3].annotation.as_ref().map(|a| a.kind),
+        program.bindings()[3]
+            .annotation
+            .as_ref()
+            .map(|a| a.kind.clone()),
         Some(TypeName::Float)
     );
     assert!(program.render.negative);
@@ -686,4 +723,42 @@ fn regression_stage_07a_direct_call_counts_toward_the_ast_node_budget() {
     .expect_err("the direct call is the third node and must be charged after its argument");
     let callee = source.find("sine").expect("the fixture has a call");
     assert_eq!(diagnostic.primary().span(), span(callee, callee + 4));
+}
+
+#[test]
+fn spec_4_6_structured_ast_spans_keep_a_nondefault_source_id() {
+    let source = include_str!("../fixtures/valid/stage-07b-structured-single.ln");
+    let mut sources = SourceMap::new();
+    sources.add_source("first.ln", "");
+    let source_id = sources.add_source("structured.ln", source);
+    let program = parse(source, source_id).expect("structured source should parse");
+
+    assert_eq!(program.span.source(), source_id);
+    assert_eq!(program.render.span.source(), source_id);
+    for declaration in &program.declarations {
+        match declaration {
+            linen::syntax::TopDecl::Type(declaration) => {
+                assert_eq!(declaration.name.span.source(), source_id);
+                assert_eq!(declaration.span.source(), source_id);
+                let linen::syntax::TypeDeclKind::Variant(variants) = &declaration.kind else {
+                    panic!("the fixture type must be a variant");
+                };
+                for variant in variants {
+                    assert_eq!(variant.name.span.source(), source_id);
+                    assert_eq!(variant.span.source(), source_id);
+                    for field in variant.fields.as_deref().unwrap_or(&[]) {
+                        assert_eq!(field.name.span.source(), source_id);
+                        assert_eq!(field.annotation.span.source(), source_id);
+                        assert_eq!(field.span.source(), source_id);
+                    }
+                }
+            }
+            linen::syntax::TopDecl::Let(binding) => {
+                assert_expression_source(&binding.value, source_id);
+            }
+            linen::syntax::TopDecl::Function(function) => {
+                assert_expression_source(&function.body, source_id);
+            }
+        }
+    }
 }

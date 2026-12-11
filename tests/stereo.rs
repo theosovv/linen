@@ -14,7 +14,9 @@ use linen::bytecode::{
 use linen::ir::{
     Graph, IrVerifyError, Node, NodeId, NodeOp, NodeOrigin, ValueType, verify as verify_ir,
 };
-use linen::sema::{FunctionLimits, SymbolStorage, Type, TypedProgram, check_program};
+use linen::sema::{
+    FunctionLimits, PatternLimits, SymbolStorage, Type, TypedProgram, check_program,
+};
 use linen::syntax::{TopDecl, TypeName, parse};
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
 use linen::{CompiledProgram, ErrorCode, RenderConfig, SourceMap, check, render};
@@ -153,7 +155,14 @@ fn spec_4_8_2_stereo_annotations_functions_lifts_and_contextual_identifier() {
         .unwrap();
     assert_eq!(output.annotation.as_ref().unwrap().kind, TypeName::Stereo);
     let mut symbols = SymbolStorage::new();
-    let typed = check_program(&parsed, &mut symbols, 48_000, FunctionLimits::default()).unwrap();
+    let typed = check_program(
+        &parsed,
+        &mut symbols,
+        48_000,
+        FunctionLimits::default(),
+        PatternLimits::default(),
+    )
+    .unwrap();
     assert_eq!(typed.bindings().pop().unwrap().value.ty, Type::Stereo);
 
     let function_source =
@@ -162,7 +171,14 @@ fn spec_4_8_2_stereo_annotations_functions_lifts_and_contextual_identifier() {
     let function_source_id = function_sources.add_source("stage-05-function.ln", function_source);
     let parsed = parse(function_source, function_source_id).unwrap();
     let mut symbols = SymbolStorage::new();
-    let program = check_program(&parsed, &mut symbols, 48_000, FunctionLimits::default()).unwrap();
+    let program = check_program(
+        &parsed,
+        &mut symbols,
+        48_000,
+        FunctionLimits::default(),
+        PatternLimits::default(),
+    )
+    .unwrap();
     assert_eq!(
         program.functions().next().unwrap().parameters[0]
             .annotation

@@ -74,6 +74,46 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
             assert_expression_spans(initial, sources);
             assert_expression_spans(body, sources);
         }
+        TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => {
+            for field in fields {
+                assert_valid_span(field.name.span, sources);
+                assert_valid_span(field.span, sources);
+                assert_expression_spans(&field.value, sources);
+            }
+        }
+        TypedExprKind::FieldAccess {
+            target, identifier, ..
+        } => {
+            assert_expression_spans(target, sources);
+            assert_valid_span(identifier.span, sources);
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            assert_expression_spans(scrutinee, sources);
+            for arm in arms {
+                assert_valid_span(arm.span, sources);
+                assert_pattern_spans(&arm.pattern, sources);
+                assert_expression_spans(&arm.body, sources);
+            }
+        }
+    }
+}
+
+fn assert_pattern_spans(pattern: &linen::sema::TypedPattern, sources: &SourceMap) {
+    use linen::sema::TypedPatternKind;
+
+    assert_valid_span(pattern.span, sources);
+    match &pattern.kind {
+        TypedPatternKind::Wildcard => {}
+        TypedPatternKind::Binding { identifier, .. } => {
+            assert_valid_span(identifier.span, sources);
+        }
+        TypedPatternKind::Record { fields, .. } | TypedPatternKind::Variant { fields, .. } => {
+            for field in fields {
+                assert_valid_span(field.name.span, sources);
+                assert_valid_span(field.span, sources);
+                assert_pattern_spans(&field.pattern, sources);
+            }
+        }
     }
 }
 

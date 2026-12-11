@@ -1,0 +1,6 @@
+type R0 = {};
+type R1 = { a: R0, b: R0 };
+type R2 = { a: R1, b: R1 };
+let validate = (value: R2): Sig => match value {};
+let out = 1;
+render 1ms;

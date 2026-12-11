@@ -6,6 +6,12 @@
 
 ### Added
 
+- Production-реализация 7B по ADR 0023: nominal records/variants, `export type`, exact-field constructors/patterns, exhaustive selected-only `match`, bounded pattern-matrix analysis, structured evaluator и erased `GraphValue` lowering с ordered eager roots. Structured CLI/WAV и ordinary Operator/Algorithm Stack/Parallel fixture работают. Все семь sema/lowering заглушек удалены, parser stubs отсутствуют. Debug и release проходят по **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored. Этап 7B завершён 2026-12-11; следующий — 7C.
+
+- Подготовительный test-facing каркас 7B: syntax/Typed AST representations, nominal TypeId/VariantId/FieldId и storage, `TokenKind::Pipe`, `E2300`–`E2306`, PatternLimits/config plumbing, 29 structured tests, один real CLI test, шесть fixtures и independent Stack/Parallel reference. Оставлены ровно десять документированных заглушек. Aggregate — **378 integration + 5 allocation = 383: 357 passed, 26 expected failed, 0 ignored**. Все 353 прежних tests проходят. Это не production-завершение 7B.
+
+- Спецификация 0.12.0 и ADR 0023 для 7B: nominal records/variants, PascalCase constructors, exact-field nested patterns, module `export type`, exhaustive selected-only graph-construction `match`, erased `GraphValue`, ordered eager leaf roots, `PatternLimits` и diagnostics `E2300`–`E2306`. Подготовительный scaffold/tests не является production-реализацией или завершением этапа; фактические результаты фиксируются отдельно.
+
 - Production-реализация 7A по ADR 0022: namespace imports/exports, canonical importer-relative paths, deterministic source-provider loading, cross-module resolved IDs/origins, first-use module evaluation и aggregate source/token/AST/module budgets. CLI `check`/`run` загружает dependencies через explicit filesystem provider с source/host error separation и atomic WAV. Все четыре заглушки удалены. Debug и release проходят по **348 integration + 5 allocation tests (353 total)**, 0 failed/ignored. Этап 7A завершён 2026-12-10; следующий — 7B.
 
 - Production-реализация 6H по ADR 0021: structural height для binary/pipeline с `E1102`, source/token/non-delay VM budgets с `E1002`/`E1104`/`E4005`, poisoned-until-reset VM, thread-isolated allocation controls, buffered PCM16 с explicit flush и release checks в CI. Debug и release проходят по 316 integration + 5 allocation tests (321 total), allocation modes — 35/35 запусков. WAV hash сохранён; фактические before/after и VM-only measurements записаны в stage report.
@@ -104,6 +110,8 @@
 
 ### Completed
 
+- Этап 7B завершён 2026-12-11 по спецификации 0.12.0 и ADR 0023. Nominal records/variants, exhaustive selected-only `match`, bounded pattern analysis, structured evaluator/lowering, module visibility и real CLI/WAV реализованы; все десять временных заглушек удалены. Debug/release по **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored. Следующий этап — 7C.
+
 - Этап 7A завершён 2026-12-10 по спецификации 0.11.0 и ADR 0022. Minimal modules, deterministic loading, cross-file diagnostics/origins, aggregate budgets и real CLI check/run реализованы; все четыре заглушки удалены. Debug/release по 348 integration + 5 allocation tests (353 total), 0 failed/ignored. Этап 7B не начинался.
 
 - Этап 6H завершён 2026-12-04 по спецификации 0.10.0 и ADR 0021. Все 6H.1–6H.5 реализованы; debug/release suites, 35 allocation repetitions, CLI atomic/repeated-process, docs/rustdoc и WAV compatibility проверены. BUF-001 и VM-only benchmarks выполнены на задокументированном окружении. 7A не включён. Windows/macOS CI и полноценный fuzzing остаются отдельными SHOULD-задачами и не заявляются выполненными.
@@ -120,6 +128,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.12.0/ADR 0023 добавляет grammar ранее reserved `type`/`match`. Одиночный `|` теперь лексируется как `TokenKind::Pipe` и вне structured grammar отклоняется parser `E1100`, а не lexer `E1000`; это единственный намеренно изменённый прежний lexical vector. Прежние валидные programs, diagnostics, samples, WAV, CLI flags и `a.b.c` restriction сохраняются. Новые `E2300`–`E2306` не переиспользуют старые codes. Production 7B ещё не заявлен.
 
 - Спецификация 0.11.0/ADR 0022 задаёт module grammar только на новом multi-source path. Прежние валидные однофайловые programs, diagnostics, samples, WAV и CLI flags сохраняются; новые tokens влияют лишь на ранее невалидные inputs. Добавлены `E1003`, `E1105`, `E1106`, `E2200`–`E2203`; старые коды не переиспользованы. Подготовительный scaffold не менял existing CLI; production 7A затем подключил его через explicit host provider и прошёл compatibility/real CLI checks.
 

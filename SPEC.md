@@ -3,8 +3,8 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.11.0
-- Дата: 2026-12-04
+- Версия спецификации: 0.12.0
+- Дата: 2026-12-10
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
 - Расширение файлов: `.ln`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Следующий этап 7B специфицирован, но не реализован; этапы 7B–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, nominal records/variants, exhaustive graph-construction `match`, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Следующий этап 7C специфицирован, но не реализован; этапы 7C–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -310,7 +310,8 @@ render 4s;
 - Неизвестный символ — ошибка лексера, а не silently ignored token. Его primary span охватывает весь UTF-8 code point.
 - Резервированные слова Beep: `let`, `render`, `Float`, `Sig`, `true`, `false`.
 - `out` — контекстно специальное имя верхнеуровневой привязки, а не отдельный token лексера.
-- Для будущей совместимости резервируются: `type`, `match`, `mod`, `use`, `export`, `package`, `from`, `as`, `feedback`, `event`, `mut`, `where`. В однофайловой Beep grammar это только лексическое резервирование: keyword на месте identifier отклоняется обычным `E1100`. Отдельный module parser 7A добавляет grammar для `use`/`export`/`as` по §4.14; остальные reserved words не получают новые declarations попутно.
+- Для будущей совместимости резервируются: `type`, `match`, `mod`, `use`, `export`, `package`, `from`, `as`, `feedback`, `event`, `mut`, `where`. В исходной однофайловой Beep grammar это было только лексическим резервированием: keyword на месте identifier отклоняется обычным `E1100`. Module parser 7A добавил grammar для `use`/`export`/`as`; этап 7B добавляет `type`/`match` по §4.6 на single-file и module paths. Остальные reserved words не получают новые declarations попутно.
+- Начиная с 7B одиночный `|` лексируется как отдельный token для variant/match grammar, а `|>` остаётся pipeline token. Вне разрешённого grammar `|` получает parser `E1100`; прежний lexer `E1000` для одиночного pipe сознательно изменён.
 - `SourceSpan` хранит `SourceId` и полуинтервал байтовых offsets `[start, end)`. Диагностика дополнительно вычисляет 1-based line и column через соответствующий `SourceFile`; column считает Unicode scalar values, а не байты. LF и CRLF считаются одним переводом строки, lone CR — whitespace в той же строке, tab — один символ колонки.
 
 EBNF Beep:
@@ -472,25 +473,115 @@ x |> f(a, b)    ≡ f(x, a, b)
 
 Подробная архитектура инстанцирования, roots и origins зафиксирована в ADR 0007.
 
-### 4.6. Variants, records и match — цель 7B
+### 4.6. Variants, records и match — этап 7B
 
-Иллюстративный синтаксис, уточняемый перед реализацией 7B:
+Этап 7B добавляет nominal named record/variant types и статический `match`. Подготовительный scaffold и production-реализация завершены: syntax, sema, pattern analysis, graph-construction evaluator и erased lowering проверены независимыми contract tests.
 
 ```linen
+type Operator = {
+  frequency: Float,
+  index: Float,
+  level: Sig,
+};
+
 type Wave =
   | Sine
   | Saw
   | Pulse { duty: Float };
+
+type Algorithm =
+  | Stack { carrier: Operator, modulator: Operator }
+  | Parallel { left: Operator, right: Operator };
+
+let oscillator = (wave: Wave, freq: Sig): Sig =>
+  match wave {
+    | Sine => sine(freq),
+    | Saw => saw(freq),
+    | Pulse { duty } => sine(freq * duty),
+  };
 ```
 
-- Records описывают operator configuration, parameter groups и instrument configuration.
-- Variants описывают finite algorithm/configuration choices.
-- `match` проверяется на exhaustiveness; отсутствующий вариант и unreachable pattern получают source-aware diagnostics.
-- Variants и `match` существуют только на этапе построения графа: нельзя выполнять `match` отдельно для каждого sample или менять runtime signal топологию.
-- Динамические sound changes используют signal values и отдельные runtime primitives. Если появится `select(condition, a, b)`, обе ветки существуют в графе и имеют заранее определённое состояние; его сигнатура требует отдельного контракта.
-- Generics добавляются только в минимально необходимом объёме по отдельному контракту.
+Пример показывает только graph-construction semantics: он не добавляет `pulse` builtin, не задаёт PM numeric model и не является FM-01/FM-02 acceptance.
 
-Core 0.1.0 MUST содержать compile-time reference fixture, где record описывает operator/parameter configuration, variant выбирает минимум две FM topologies и `match` строит static graph. Одинаковый variant/config даёт тот же verified graph semantics, а runtime signals не меняют topology. Специальные типы или keywords `FmOperator`/`FmAlgorithm` не добавляются.
+#### Грамматика и spans
+
+```ebnf
+program          = { let_decl | function_decl | type_decl }, render_decl ;
+module_top_decl  = [ "export" ], (let_decl | function_decl | type_decl) ;
+type_decl        = "type", type_name, "=", type_body, ";" ;
+type_body        = record_body | variant_body ;
+record_body      = "{", [ field_decl, { ",", field_decl }, [ "," ] ], "}" ;
+variant_body     = "|", variant_decl, { "|", variant_decl } ;
+variant_decl     = constructor_name, [ record_body ] ;
+field_decl       = identifier, ":", type_ref ;
+type_ref         = "Float" | "Sig" | "Stereo" | named_path ;
+named_path       = identifier, [ ".", identifier ] ;
+
+primary_expr     = number
+                 | named_path
+                 | constructor_expr
+                 | match_expr
+                 | "(", expr, ")"
+                 | block_expr ;
+constructor_expr = named_path, "{",
+                   [ field_value, { ",", field_value }, [ "," ] ], "}" ;
+field_value      = identifier, ":", expr ;
+match_expr       = "match", expr, "{", { match_arm }, "}" ;
+match_arm        = "|", pattern, "=>", expr, [ "," ] ;
+pattern          = "_"
+                 | binding_identifier
+                 | named_path, [ record_pattern_body ] ;
+record_pattern_body
+                 = "{", [ field_pattern, { ",", field_pattern }, [ "," ] ], "}" ;
+field_pattern    = identifier, [ ":", pattern ] ;
+```
+
+- `type` и `match` получают grammar на обычном single-file и module paths. `export type` разрешён только на top level; local type declarations отсутствуют. Imports по-прежнему предшествуют всем declarations, а `render`/`out` rules не меняются.
+- Одиночный `|` является отдельным token наряду с `|>`. Вне variant declaration и match arm parser отклоняет его как `E1100`; прежний lexer `E1000` для этого символа сознательно заменён новым token contract.
+- `type_name` и `constructor_name` обязаны начинаться с ASCII `A`–`Z` и затем следовать обычному identifier grammar. Нарушение — `E1100` на имени. `Float`/`Sig` остаются keywords; имя `Stereo` нельзя назначить пользовательскому типу, такое declaration получает `E2000` без source secondary и с note о builtin type.
+- `binding_identifier` начинается с ASCII `a`–`z` либо `_`; одиночный `_` — wildcard и ничего не связывает. Это различает unit constructor и binding без heuristic по уже resolved значению. Неизвестный PascalCase constructor в expression/pattern получает `E2001`, а не превращается в binding. Обычные `let`/parameter names не получают нового capitalization restriction.
+- Named path содержит не более одной точки. В type position это локальный type либо `alias.Type`. В value/pattern position — локальный constructor либо `alias.Constructor`; `Type.Variant` qualification не добавляется. Record field access использует тот же `record.field` token form и разрешается sema по resolved namespace/value kind.
+- Field access разрешён только для одного имени `record.field`. Arbitrary postfix access, `a.b.c`, `make().field` и field access через module value без промежуточного binding (`alias.config.field`) не входят в 7B. Вложенные значения можно извлекать nested patterns либо последовательными local bindings. Import alias имеет приоритет над одноимённым local value при разрешении `alias.member`, сохраняя module compatibility.
+- Record type и variant payload используют один field grammar. Unit variants не имеют braces; record-payload variants используют `Constructor { ... }`. Tuple variants, positional fields, anonymous record types, type aliases, record update syntax и construction shorthand не добавляются.
+- Empty record/payload `{}` допустим. Variant type обязан содержать хотя бы один constructor. Empty `match` допустим синтаксически и получает semantic non-exhaustive diagnostic, поскольку все разрешённые named types имеют хотя бы одно значение.
+- Construction обязан содержать каждое поле ровно один раз, в любом порядке; shorthand `{ field }` в construction отсутствует. Constructor patterns также содержат каждое поле ровно один раз. Pattern shorthand `{ duty }` эквивалентен `{ duty: duty }`; имя shorthand обязано быть допустимым binding identifier. Rest pattern `..`, literal/or/guard patterns отсутствуют.
+- Full type declaration span начинается `type` и включает `;`; `export` входит только в enclosing module declaration span. Variant span начинается constructor name и включает payload braces, но не ведущий `|`. Field declaration span включает имя, `:` и type. Constructor expression/pattern span включает path и braces. Match expression span идёт от `match` до `}`; arm span — от `|` до конца body, исключая optional comma. Pattern shorthand сохраняет одинаковый span имени поля и созданного binding.
+- Constructor expression, непосредственно используемый как `match` scrutinee, заключается в parentheses. Это устраняет ambiguity между его braces и braces match. Parser находится в match-scrutinee context и не принимает там bare constructor expression.
+
+#### Types, declarations и modules
+
+- Records и variants nominal: совпадение field names/types не делает два record types равными. `TypeId` идентифицирует named type, `VariantId` — constructor, `FieldId` — resolved field. IDs compilation-wide, zero-based и детерминированы; они не заменяют `SourceId`, `ModuleId`, `BindingId` или `FunctionId`.
+- `Type` расширяется `Record(TypeId)`/`Variant(TypeId)`. Type annotations, local inference, function parameters/results и `let` поддерживают named types. Generics, type parameters, recursive/self/forward type references и local type declarations не добавляются. Named type становится видимым только после успешной проверки полного declaration.
+- Type name и все variant constructors входят в тот же top-level declaration namespace, что imports, values и functions. Duplicate type/constructor/value/function/alias — `E2000` с primary второго имени и secondary первого. Одинаковые имена в разных modules не конфликтуют. Field names имеют namespace конкретного record/payload; одинаковые fields разных types разрешены, duplicate field — `E2305`.
+- `export type` экспортирует type и все его constructors как единое целое; selective constructor export отсутствует. `alias.Type` допустим в annotations, `alias.Constructor` — в values/patterns. Private type/constructor access использует `E2203` с primary qualified path и secondary private declaration.
+- Named types в exported value/function signatures обязаны быть exported независимо от того, попали ли они туда через annotation либо inference. Поля exported record/variant также обязаны ссылаться только на exported named types. Нарушение — `E2203`: primary — type annotation либо inferred value expression, secondary — private type name. Primitive `Float`/`Sig`/`Stereo` не требуют export.
+- Semantic order остаётся dependency post-order DFS; внутри module declarations и variant/field IDs назначаются в source order. Type-only import/reference/constructor не инстанцирует module и не создаёт roots/state. Обращение к exported value, содержащему structured value, сохраняет first-use module instantiation 7A.
+- Structured values могут содержать `Float`, `Sig`, `Stereo` и ранее объявленные named records/variants. Это не создаёт runtime ADT: container и variant tag существуют только во frontend/graph construction, а primitive signal fields остаются обычными typed DAG values.
+
+#### Expressions и typing
+
+- Unit constructor в value position является значением своего variant type. `Record { ... }` создаёт named record; `Variant { ... }` — record-payload variant. Constructor resolution предшествует field validation и вычислению values.
+- После resolution fields проверяются в source order: unknown field — `E2303`, второй экземпляр — `E2305`; затем missing fields сообщаются одной `E2304` в declaration order. Только после shape checks field values типизируются слева направо. Каждый value вычисляется ровно один раз, включая неиспользуемые впоследствии fields.
+- Field values получают declared field types; существующий explicit `Float → Sig` lift применяется. `record.field` допустим только для named record, не для variant без предварительного pattern match. Unknown field — `E2303`; receiver другого типа — `E2100`. Projection сохраняет sharing и не вычисляет receiver повторно.
+- `match` scrutinee обязан иметь named record/variant type. `Float`/`Sig`/`Stereo` scrutinee отклоняется `E2100`; runtime signal никогда не становится условием выбора constructor. Scrutinee вычисляется один раз до выбора arm.
+- Constructor pattern обязан относиться к типу scrutinee; mismatch — `E2100` на pattern. Pattern fields проходят те же unknown/duplicate/missing checks. Каждый arm имеет дочерний scope; pattern bindings получают новые compilation-wide `BindingId`, могут shadow outer values и не создают новых runtime values. Duplicate binding внутри одного pattern — `E2000`.
+- Wildcard и binding покрывают любой значение разрешённого scrutinee type. Record constructor является единственным constructor своего nominal record type и поэтому покрывает все records при покрытых payload fields. Variant coverage учитывает вложенные record/variant patterns рекурсивно.
+- Все arms, включая semantically unreachable и невыбранные при конкретном graph construction, проходят type checking. Их result types обязаны совпадать, кроме существующего numeric promotion: комбинация `Float`/`Sig` даёт `Sig`, и каждый `Float` arm получает явный lift. `Stereo` и named types не смешиваются с другими types. Result mismatch — `E2100` на несовместимом arm body с secondary на первый arm body.
+- После pattern typing проверяется unreachable в arm source order, затем exhaustiveness. `E2302` имеет primary полного unreachable pattern. `E2301` имеет primary полного match expression и note с минимум одним uncovered constructor path; variant names приводятся в declaration order. Empty match на любом разрешённом scrutinee получает `E2301`. Эти diagnostics не содержат `sample_index`.
+
+#### Graph-construction evaluation
+
+- Variant tag обязан быть известен при конкретном инстанцировании graph. `match` над parameter в uncalled function типизируется без выбора arm; при каждом concrete call tag определяется из фактического structured argument. Отсутствие runtime representation tag является обязательным инвариантом, а не optimization option.
+- В IR lower только выбранный arm. Невыбранные arms не создают IR nodes, evaluation roots, state или runtime errors. Все source-independent semantic/type errors всё равно обнаруживаются при checking; argument-dependent checks относятся только к фактически конкретизированным calls/arms.
+- Record/variant construction и field projection сами не создают IR nodes. Lowering представляет structured value как дерево primitive `NodeId` leaves с resolved `FieldId`/`VariantId`; один identifier reference возвращает сохранённое дерево без повторного инстанцирования.
+- На каждой существующей eager-границе top-level/local binding и user-call argument roots содержат все primitive leaves structured value в source evaluation order, рекурсивно depth-first. Unit/empty structured value не добавляет root. Для обычного `Float`/`Sig`/`Stereo` прежний root не меняется.
+- Match scrutinee и field-access receiver являются дополнительными eager-границами: все их primitive leaves получают roots до selected arm/projection, чтобы unused fields не исчезали из runtime error semantics. Pattern bindings не добавляют roots. Повторная ссылка на уже shared leaves MAY создавать duplicate roots по аналогии с существующими eager argument roots, но не дублирует nodes/state.
+- Во время generic function checking с неизвестным structured parameter проверяются все потенциально достижимые arms; значения `DependsOnParameters` не являются ошибкой. При concrete evaluation обходится только selected arm. `FunctionLimits` продолжает ограничивать expanded expression visits, включая structured expressions и потенциально достижимые arms при generic checking.
+- Новых IR/bytecode/VM operations для records, variants, tags, field access или `match` нет. Existing verifiers обязаны принимать получившийся primitive DAG; все nodes остаются достижимыми из roots, origins и inner-to-outer call chains сохраняются.
+
+Core 0.1.0 MUST содержать compile-time reference fixture, где record описывает operator/parameter configuration, variant выбирает минимум две FM topologies и `match` строит static graph. Обязательный 7B fixture использует ordinary `Operator`/`Algorithm` declarations и различает `Stack`/`Parallel` routing через существующие oscillators/arithmetic. Он проверяет только static structured construction, не утверждает PM semantics и не заменяет будущие FM-01/FM-02. Одинаковый variant/config даёт тот же verified graph semantics, а runtime signals не меняют topology. Специальные compiler types или keywords `FmOperator`/`FmAlgorithm` не добавляются.
+
+Динамические sound changes используют signal values и отдельные runtime primitives. Если появится `select(condition, a, b)`, обе ветки существуют в графе и имеют заранее определённое состояние; его сигнатура требует отдельного контракта. Generics добавляются только по отдельному минимальному контракту. Подробная архитектура erasure, pattern matrix analysis и budgets зафиксирована в ADR 0023.
 
 ### 4.7. Реактивность
 
@@ -1269,7 +1360,7 @@ Typed AST сохраняет структуру исходника и добав
 - исходный `SourceSpan` у declarations, expressions и render;
 - явную операцию `LiftFloatToSig`, вставленную type checker.
 
-На этапе 2 существовал один плоский top-level scope. Начиная с этапа 4 `BindingId` выдаётся детерминированно при обходе top-level declarations, параметров и locals начиная с нуля и уникален внутри compilation; повторное использование definition сохраняет ID. `FunctionId` имеет отдельный zero-based index space в порядке function declarations. Typed AST сохраняет порядок `TypedTopDecl::{Binding,Function}`, различает builtin/user calls и явно представляет typed blocks, params и locals. Невызванные function declarations остаются в Typed AST, но не имеют собственного evaluation root.
+На этапе 2 существовал один плоский top-level scope. Начиная с этапа 4 `BindingId` выдаётся детерминированно при обходе top-level declarations, параметров и locals начиная с нуля и уникален внутри compilation; повторное использование definition сохраняет ID. `FunctionId` имеет отдельный zero-based index space в порядке function declarations. Typed AST сохраняет порядок `TypedTopDecl::{Binding,Function}`, различает builtin/user calls и явно представляет typed blocks, params и locals. Невызванные function declarations остаются в Typed AST, но не имеют собственного evaluation root. С 7B `TypedTopDecl::Type` добавляет nominal type declarations, а `TypeId`/`VariantId`/`FieldId` имеют отдельные compilation-wide index spaces; typed constructors/patterns ссылаются на них напрямую. Pattern bindings используют обычный `BindingId`.
 
 Неявные преобразования не должны восстанавливаться lowering по догадке: они уже явно присутствуют в Typed AST. ID уникален в явно заданной области компиляции, не является адресом Rust-структуры или random UUID и не влияет на звук через порядок обхода. Строковое имя остаётся частью lookup и diagnostics. `CompileSession` явно владеет `SymbolStorage`, а source-level compile outcome сохраняет storage вместе с `SourceMap` и результатом. Будущий fully-qualified symbol строится из логического module/package ID и локального имени, а не из абсолютного пути.
 
@@ -1348,8 +1439,8 @@ NodeOp (этапы 3–6)
 - `ValueType` включает `Float`, `Sig` и начиная с этапа 5 `Stereo`. `ConstFloat` и scalar arithmetic имеют тип `Float`; `LiftFloatToSig` переводит `Float` в `Sig`; signal arithmetic сохраняет `Sig`; phase ops принимают и возвращают `Sig`; `Stereo`/`Pan` принимают `Sig` inputs и возвращают `Stereo`; `Noise.seed` — checked `Float` constant, а результат — `Sig`;
 - filter inputs имеют тип `Sig`, результат — `Sig`. `Delay.input` — `Sig`, `Delay.seconds` — checked `Float` constant, `frames > 0`, результат — `Sig`. Согласованность seconds/frames с выбранным sample rate проверяется lowering. `FeedbackRead.initial` — checked finite `Float` constant, представимый как `f32`; `FeedbackRead`/`FeedbackWrite` и `FeedbackWrite.value` имеют тип `Sig`; paired state разделяет один logical slot;
 - входы binary IR operation имеют одинаковый тип, совпадающий с результатом: mixed arithmetic уже содержит явные `LiftFloatToSig` nodes. `Stereo` не участвует в arithmetic/unary ops. Scalar arithmetic остаётся `f64`, audio channels — `f32`;
-- `roots` содержит value каждого top-level binding в declaration order, включая bindings, не используемые в `out`. Начиная с этапа 4 он также содержит value каждого user-call аргумента и каждого local `let` в момент eager-вычисления; внутренние roots предшествуют root enclosing binding. Это сохраняет вычисление и runtime-error ordering даже неиспользуемых parameters/locals. Несколько roots могут содержать один `NodeId` как sharing;
-- `output` — value binding `out`, обязан входить в `roots` и иметь тип `Sig` или `Stereo`; `render_samples` копируется из Typed AST и означает frames;
+- `roots` содержит value каждого top-level binding в declaration order, включая bindings, не используемые в `out`. Начиная с этапа 4 он также содержит value каждого user-call аргумента и каждого local `let` в момент eager-вычисления; внутренние roots предшествуют root enclosing binding. Это сохраняет вычисление и runtime-error ordering даже неиспользуемых parameters/locals. Несколько roots могут содержать один `NodeId` как sharing. Для structured values 7B вместо одного container root добавляются все primitive leaves в source depth-first order; match scrutinee и field receiver являются дополнительными eager-границами по §4.6. Type declarations, unit variants и empty containers не создают root;
+- `output` — value binding `out`, обязан входить в `roots` и иметь тип `Sig` или `Stereo`; `render_samples` копируется из Typed AST и означает frames. Structured `out` отклоняется sema до IR;
 - все узлы достижимы хотя бы из одного root. Unreachable nodes будущих passes требуют отдельного контракта; dead-node elimination отсутствует;
 - lowering обрабатывает declarations, arguments и operands слева направо. Identifier reference повторно использует `NodeId` resolved binding; `Group` прозрачен. User call инстанцирует тело по ADR 0007: args до входа в функцию, locals в исходном порядке, fresh body/state nodes на каждый вызов. Arithmetic sugar этапа 5 сохраняет one-time args и sharing. Feedback lowering создаёт read до body и write после body по ADR 0008. CSE, constant folding, reordering и другие optimizations не выполняются;
 - после оптимизирующего pass в будущем ID могут измениться;
@@ -1474,7 +1565,7 @@ render(program, config, Write)
 - source-level outcome владеет `SourceMap` вместе с `Result`, чтобы returned AST/diagnostic не оставались без источника. Compile outcome также сохраняет `SymbolStorage` для returned resolved IDs. Session-based caller удерживает сам session и передаёт только её IDs. Result из outcome разрешается через карту того же outcome или её идентичную копию;
 - compile outcome различает source `Diagnostic` и structured internal IR/bytecode verifier errors. Первые сохраняют source exit `1`; вторые являются compiler bugs и дают CLI exit `3`, не подменяются пользовательской diagnostic или panic. Точные Rust-сигнатуры нестабильны;
 - `SourceId` является map-local индексом. Независимые `SourceMap` могут выдавать равные ID, поэтому передача ID в другую session/outcome находится вне контракта API. Lookup, session и renderer проверяют наличие индекса, а не происхождение ID. Unknown `SourceId` означает отсутствующий в данной карте индекс и возвращает typed session/render error, а не diagnostic с неразрешимым span; foreign same-index ID не обязан обнаруживаться;
-- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens), `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }` и с 7A `ModuleLimits { max_modules: 128, max_depth: 32 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
+- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens), `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`, с 7A `ModuleLimits { max_modules: 128, max_depth: 32 }` и с 7B `PatternLimits { max_analysis_steps: 100_000 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
 - Multi-source `check_modules`/`compile_modules` получают один `ModuleSourceSet` с явным entry и supplied in-memory sources. Их outcomes владеют той же SourceMap/SymbolStorage, что и returned graph/diagnostics. Loader начинается только с entry, игнорирует unreachable supplied files и не выполняет I/O; filesystem provider является отдельной host boundary;
 - `compile` получает явный `RenderConfig` для sample-rate-dependent проверок и сохраняет его в compiled program. Source-free `RenderConfigError` отличается от source `Diagnostic`; protective max-seconds применяется только перед render;
 - parser и последующие стадии получают уже загруженный текст/`SourceId` и не открывают файлы;
@@ -1696,6 +1787,34 @@ Package versions, remote registry, lockfile, build scripts, conditional compilat
 
 Transforms внедряются маленькими independently verified slices, а не списком ради полноты. Отсутствие измеримой пользы является причиной не включать transform. SIMD, JIT и полный loop/vector optimizer не входят в baseline.
 
+### 5.18. Structured graph construction — этап 7B
+
+Архитектура 7B ограничивается syntax/sema/graph-construction lowering и не добавляет runtime structured data:
+
+```text
+Tokens/AST: TypeDecl, Constructor, Match, Pattern + SourceSpan
+      ↓
+Typed AST: TypeId / VariantId / FieldId / BindingId
+           resolved constructors, typed patterns, explicit arm lifts
+      ↓
+Graph construction: GraphValue<NodeId>
+           primitive leaf / ordered record fields / known variant tag
+      ↓ selected arm only; containers/tags erased
+Существующий canonical DAG → bytecode → block VM
+```
+
+- `SymbolStorage` владеет deterministic type/variant/field definitions вместе с прежними binding/function symbols. `Scopes` разрешает local/module names без глобального строкового namespace; typed artifacts сохраняют resolved IDs и все source spans.
+- AST/Typed AST различают type declarations, constructor expressions, match arms и patterns. `TypedPattern` хранит resolved constructor/field/binding IDs. `TypedExprKind::Match` сохраняет все typed arms для diagnostics и последующих checks, хотя lowering выбирает один.
+- Концептуальное `GraphValue<T>` содержит `Scalar(T)`, ordered `Record` fields либо `Variant { variant: VariantId, fields }`. В evaluator `T` представляет Known/DependsOnParameters primitive values; в lowering — `NodeId`. Точные нестабильные Rust-сигнатуры определяет человек, но ordered source evaluation, sharing и erased tags обязательны.
+- Existing `NodeOp`, `ValueType`, `Instruction`, VM state и output layout не расширяются structured variants. Type declarations сами не создают roots. Eager leaf roots и дополнительные scrutinee/receiver roots определяются §4.6.
+- Exhaustiveness/unreachable analysis использует pattern-matrix usefulness над resolved nominal constructors. Record constructor специализируется в ordered payload columns; variant constructor — в tag и payload columns; wildcard/binding не создаёт constructor constraints. Primitive nested fields не имеют constructor patterns и покрываются wildcard/binding.
+- Алгоритм MUST NOT материализовать Cartesian product всех вложенных configurations. Каждый посещённый matrix cell, включая synthesized wildcard/specialized cells, заранее расходует один `PatternLimits.max_analysis_steps`. Превышение до следующего analysis allocation — `E2306` на полном match. Analysis выполняется один раз на checked match, а не на каждый concrete call; выбор известного arm при конкретизации не повторяет exhaustiveness.
+- `CompileConfig.patterns = PatternLimits { max_analysis_steps: 100_000 }`. Ноль разрешает только analysis без matrix cells; любой первый cell отклоняется `E2306`. Exact/over tests используют явно посчитанный одноклеточный case. Existing parser depth/node/token и function expansion budgets сохраняются и не суммируются с pattern steps как будто это один ресурс.
+- Все analysis collections имеют deterministic declaration/source order; `HashMap` iteration не определяет diagnostic, missing witness, IDs или graph. User input отклоняется diagnostic, а не panic/stack overflow/unbounded matrix growth.
+- Подготовительный scaffold может содержать только десять entry-point заглушек, перечисленных в stage/task documents 7B. Старые programs не проходят через них. Все заглушки удаляются до production acceptance.
+
+Подробности и rejected alternatives — ADR 0023. Общие архитектурные инварианты ADR 0004/0007/0012/0022 сохраняются; будущие numeric/Engine/optimizer decisions этим этапом не принимаются.
+
 ## 6. Внешние контракты
 
 ### 6.1. CLI
@@ -1813,7 +1932,14 @@ sample_index: optional zero-based u64 для runtime diagnostics
 | `E2200` | Некорректный canonical module path |
 | `E2201` | Imported module отсутствует в supplied sources |
 | `E2202` | Цикл module imports |
-| `E2203` | Обращение к private module member |
+| `E2203` | Обращение к private module member, включая type/constructor, либо private named type в exported structured API |
+| `E2300` | Неизвестный named type |
+| `E2301` | Неполный `match` / non-exhaustive pattern coverage |
+| `E2302` | Unreachable pattern |
+| `E2303` | Неизвестное record/payload field |
+| `E2304` | Отсутствует обязательное record/payload field |
+| `E2305` | Повторное record/payload field |
+| `E2306` | Превышен `PatternLimits.max_analysis_steps` |
 | `E4000` | Некорректный sample rate, block size или numeric render option |
 | `E4001` | NaN/Inf в audio parameter, на защищённом filter/delay/feedback transition или на любом output channel |
 | `E4002` | Переполнение длительности, sample/frame count или RIFF/PCM sizes |
@@ -1865,6 +1991,15 @@ Module diagnostics 7A детерминированы и source-aware:
 - duplicate import alias использует `E2000`: primary второй alias, secondary первый alias либо colliding declaration. Duplicate exports остаются обычными duplicate declarations внутри module;
 - unknown alias — `E2001`/`E2102` с primary alias; unknown qualified member — тот же value/callee code с primary полного `alias.member`. `E2203` — полный qualified name существующего private member и secondary identifier его private definition;
 - parse/load fail-fast порядок — entry-first pre-order DFS по imports в source order; semantic fail-fast порядок — dependency post-order DFS, entry последний. Permutations supplied files не меняют выбранную первую diagnostic, её labels или SourceIds. SourceIds назначаются в том же deterministic load pre-order, entry = 0.
+
+Structured diagnostics 7B детерминированы и source-aware:
+
+- PascalCase violations type/variant names — `E1100` на имени. Duplicate type/constructor/top-level name и duplicate binding внутри pattern используют существующий `E2000`; primary — второе имя, secondary — первое. Пользовательский тип `Stereo` получает `E2000` без source secondary.
+- `E2300` — полный named path в type position. Unknown constructor в value/pattern position остаётся `E2001`; unknown alias/member сохраняет module rules 7A. Wrong constructor/scrutinee/receiver/arm type — `E2100` на соответствующем pattern, scrutinee, receiver либо arm body.
+- `E2303` — identifier неизвестного field. `E2305` — identifier второго field с secondary первого. `E2304` — constructor path; secondary указывает первое missing field declaration, а note перечисляет все missing fields в declaration order. Shape checks завершаются до checking field values/subpatterns.
+- `E2302` — полный unreachable pattern. `E2301` и `E2306` — полный match expression; `E2301` содержит note минимум с одним uncovered path, `E2306` — configured limit. Все patterns/arms сначала проходят resolution/type checking в source order; затем unreachable проверяется по arms слева направо, затем exhaustiveness. Pattern budget проверяется перед обработкой каждого matrix cell.
+- Private qualified type/constructor использует существующий `E2203` с primary полного path и secondary private declaration. Private named type в exported signature — `E2203` на type annotation либо inferred value expression и secondary на private type name. Та же visibility rule применяется к полям exported types.
+- Cross-module labels сохраняют исходные SourceIds. Structured semantic errors, возникшие при concrete function evaluation, получают существующий inner-to-outer call chain; static pattern analysis выполняется на definition и не создаёт per-call diagnostics. Ни один новый code не содержит structured `sample_index`.
 
 `E4003` проверяется после успешной компиляции и до записи WAV header. `E4004` проверяется при compile/run до VM delay allocation и, как protective limit, не применяется `check`. Общий VM budget `E4005` проверяется до VM allocations и также не применяется `check`; это source-free render/configuration error с requested/limit и CLI exit `2`. `E4000`, файловая `E5000` и host-boundary `E1002` являются source-free host/configuration errors; для них не создаётся фиктивный span. Library over-limit `E1002` использует отдельное UTF-8-safe правило выше. Точные сообщения не закрепляются, но codes, spans, sample index и fail-fast порядок стабильны.
 
@@ -1974,6 +2109,7 @@ API compatibility и render compatibility не подменяют друг др�
 | Fuzz | Отсутствие panic/hang/OOM на malformed input | Инвариант безопасного завершения |
 | Capability/resource | Classification, static bounds, target rejection до execution | Явная feature matrix и независимо посчитанный bound |
 | Modules (7A) | Imports/exports, cycles/missing/duplicates, source order, cross-file origins, aggregate budgets | Эквивалентность artifacts/diagnostics при перестановке supplied sources |
+| Structured graphs (7B) | Nominal types, constructors/fields, nested patterns, exhaustiveness/unreachable, selected-only lowering, eager leaves, module visibility, pattern budgets | Явные AST/IDs/spans, independent coverage vectors, explicit node/root counts и analytic audio |
 | Native/source migration (7G) | Samples, state/reset/errors, resources и performance каждого slice | Analytic/fixed baseline плюс независимый native/source differential |
 | Optimizer (7F) | Optimized/unoptimized, purity/state effects, origins, first-error sample | Differential/property corpus и verifier invariants |
 | Execution/host (7D–7E) | Compile/create/render separation, config rejection, offline/fake-device parity, host errors | Offline Engine или independent reference, не второй вызов того же callback |
@@ -2879,19 +3015,55 @@ Renderer вызывает `write_all` для каждого двухбайтов
 
 ### Этап 7B — Structured graph construction
 
-**Статус:** цель 0.1, не реализован. Сохраняет прежний этап 7 как 7B.
+**Статус:** завершён 2026-12-11 по спецификации 0.12.0 и ADR 0023. Подготовительный diff, parser production slice, nominal sema, bounded pattern analysis, structured evaluator/lowering и полный debug/release DoD выполнены. Все десять временных заглушек удалены.
 
-Реализовать type declarations, records, variants, pattern checking, exhaustiveness, unreachable-pattern diagnostics и graph-construction-only `match` по §4.6. Generics добавляются только по отдельному минимальному контракту.
+Реализовать type declarations, nominal records/variants, pattern checking, exhaustiveness, unreachable-pattern diagnostics и graph-construction-only `match` по §4.6/§5.18. Generics добавляются только по отдельному минимальному контракту.
+
+**Production, отдельными маленькими шагами:**
+
+- structured grammar на single-file/module paths: type/export declarations, constructors, limited record field access, match/patterns, exact spans и checked AST height/node accounting;
+- deterministic TypeId/VariantId/FieldId, nominal resolution, export/private rules, structured function signatures и source-aware fail-fast diagnostics;
+- typed constructor/match/pattern representations, exact-field checks, arm result promotion, nested pattern-matrix exhaustiveness/unreachable и `PatternLimits`;
+- graph-construction evaluator для Known/DependsOnParameters structured values и selected-arm semantics при concrete calls;
+- `GraphValue<NodeId>` lowering с erased containers/tags, ordered eager leaf roots, sharing/fresh state, valid origins и unchanged primitive IR/bytecode/VM;
+- ordinary `Operator`/`Algorithm` reference fixture с `Stack`/`Parallel`, analytic audio, module/source-order determinism, partitions/reset/debug stripping, real CLI и полный compatibility suite.
+
+**Агенту можно по подготовительной задаче:**
+
+- зафиксировать SPEC/ADR/stage/task, diagnostics, evaluation/root semantics и analysis budgets;
+- механически добавить syntax/Typed AST representations, resolved IDs/storage, `|` lexing, diagnostic codes, config/facade plumbing и только десять явных заглушек ниже;
+- подготовить independent syntax/sema/pattern/graph/audio/module/budget tests и ordinary-language FM topology fixtures;
+- не реализовывать основные parser/sema/pattern-analysis/lowering algorithms и не переводить существующие programs на placeholder success.
+
+**Десять разрешённых временных заглушек:**
+
+1. `syntax::parser::Parser::parse_type_declaration`;
+2. `syntax::parser::Parser::parse_constructor`;
+3. `syntax::parser::Parser::parse_match_expression`;
+4. `sema::check::resolve_named_type`;
+5. `sema::check::check_type_declaration`;
+6. `sema::check::check_constructor`;
+7. `sema::check::check_field_access`;
+8. `sema::check::check_match`;
+9. `sema::check::ExpansionEvaluator::evaluate_structured_expression`;
+10. `ir::lower::lower_structured_expression`.
+
+Transitional Rust-сигнатуры могут уточняться человеком, но final lowering обязан поддерживать structured arguments/results через `GraphValue`, а не ограничиваться одним NodeId. Все десять `todo!` удаляются до завершения 7B.
 
 **DoD:**
 
-- отсутствующий вариант и unreachable pattern получают source-aware diagnostics;
-- `match` не создаёт скрытого per-sample branch;
-- record описывает operator/parameter configuration;
-- variant выбирает минимум две FM topologies через обычные language declarations;
-- одинаковый variant/config даёт тот же verified graph semantics;
-- смена runtime signal не меняет topology;
-- полный compatibility suite проходит.
+- отсутствующий вариант и unreachable pattern получают стабильные source-aware `E2301`/`E2302` с точными SourceIds/spans и deterministic fail-fast order;
+- unknown/missing/duplicate fields, unknown types, private types/constructors и analysis limit получают задокументированные codes/spans;
+- nested record/variant coverage работает без Cartesian materialization и превышает configured budget через `E2306` до неконтролируемого роста;
+- `match` не создаёт скрытого per-sample branch или runtime tag; только selected arm создаёт nodes/roots/state;
+- records/variants могут содержать текущие primitive/structured types; eager leaf roots, sharing и fresh per-call state сохраняются;
+- record описывает operator/parameter configuration, variant выбирает `Stack`/`Parallel` через ordinary language declarations и analytic reference audio;
+- одинаковый variant/config и permutations supplied sources дают тот же verified graph semantics; runtime signals не меняют topology;
+- module exports/private signatures, cross-file origins, function concretization, partitions, reset, debug stripping и real CLI проходят;
+- все десять заглушки удалены; полный debug/release compatibility/static/allocation suite проходит без ignored tests;
+- подготовительные и production фактические результаты записаны отдельно, этап не объявляется завершённым по одному scaffold.
+
+Подробный контракт, allowlist и фактические результаты: `docs/development/stages/stage-07b-structured-graph-construction.md`.
 
 ### Этап 7C — Kernel/numeric/stdlib decision gate
 
@@ -3120,8 +3292,8 @@ Post-0.1 gates:
 - VM steady-state: **0 heap allocations** на `render_into` после инициализации.
 - Рендер: память не растёт линейно от длительности WAV; используется потоковая запись.
 - Audio state: память ограничена графом, размером delay buffers и числом voices.
-- Parser: `ParserConfig` ограничивает фактическую structural height выражения (`max_depth = 128`), число AST-узлов (`max_nodes = 10_000`) и tokens во время lexing (`max_tokens = 100_000`, включая EOF). Leaf имеет height `0`; unary/group/block/feedback/call добавляют один уровень к максимальному child height, binary — к `max(left, right)`, а desugared pipeline учитывается как получившийся call. Лимит `N` допускает height `0..=N`; следующий уровень даёт `E1102` с primary на opening/minus token по прежним nested rules либо на binary/pipeline operator, создавшем превышение. AST хранит checked height, поэтому left/right-deep chains не вычисляют её рекурсивно, а sema/lowering/evaluation/drop получают ограниченное дерево. Подробности — ADR 0021.
-- Подсчёт AST-узлов включает каждую `let`/`render`/function declaration и каждый `Expr`, включая группирующие скобки и blocks; корневой `Program`, identifiers, parameters, аннотации типов и payload длительности отдельными узлами не считаются. Лимит `N` допускает `N` таких узлов, следующий даёт `E1103`.
+- Parser: `ParserConfig` ограничивает фактическую structural height выражения (`max_depth = 128`), число AST-узлов (`max_nodes = 10_000`) и tokens во время lexing (`max_tokens = 100_000`, включая EOF). Leaf имеет height `0`; unary/group/block/feedback/call добавляют один уровень к максимальному child height, binary — к `max(left, right)`, а desugared pipeline учитывается как получившийся call. Начиная с 7B constructor добавляет один уровень к максимальному field value, match — к максимуму scrutinee, pattern heights и arm bodies; pattern constructor аналогично добавляет один уровень к nested field patterns. AST хранит checked heights, поэтому left/right-deep chains и nested patterns не вычисляют высоту рекурсивно после parsing. Лимит `N` допускает height `0..=N`; следующий уровень даёт `E1102` с primary на opening/minus token по прежним nested rules, на binary/pipeline operator либо на `match`/constructor opening, создавший превышение. Sema/lowering/evaluation/drop получают ограниченное дерево. Подробности — ADR 0021 и 0023.
+- Подсчёт AST-узлов включает каждую `let`/`render`/function/type declaration, каждый `Expr` и каждый source `Pattern`, включая группирующие скобки, blocks и wildcard; корневой `Program`/`Module`, identifiers, parameters, variant/field declarations, match arms и payload длительности отдельными узлами не считаются. Import по-прежнему считается одним node, export modifier — нулём. Лимит `N` допускает `N` таких узлов, следующий даёт `E1103`.
 - Function expansion: `CompileConfig.functions` содержит `FunctionLimits { max_call_depth = 128, max_expanded_nodes = 10_000 }`. Активный user call имеет глубину `1`, builtins глубину не увеличивают. Лимит `N` допускает `N` вложенных user calls, следующий даёт `E2106` до дальнейшего recursion.
 - Node budget подсчитывает каждый Typed expression visit при конкретизации пользовательского вызова, включая arguments/body, identifiers/groups/blocks и повторные visits в разных вызовах. Обычные expressions вне user call budget не расходуют. Лимит `N` допускает `N` visits, следующий даёт `E2106` до создания следующего expanded узла. Ноль для depth или nodes запрещает пользовательские вызовы, но не меняет программы только с builtins.
 - Budget применяется и к конкретизируемым вызовам внутри тел невызванных функций. Обход детерминирован: declarations в исходном порядке, args слева направо, locals затем result. Экспоненциальная композиция отклоняется до неконтролируемого allocation.
@@ -3131,6 +3303,7 @@ Post-0.1 gates:
 - 6H.4 VM memory: `RenderConfig`/`VmConfig.max_vm_memory_bytes = 64 * 1024 * 1024` ограничивает сумму `scalar_register_count × size_of::<f64>()`, `audio_register_count × size_of::<Vec<f32>>()`, `audio_register_count × block_size × size_of::<f32>()` и `state_count × size_of::<Option<NodeState>>()`. Все operations checked и выполняются вместе с `isize::MAX` capacity checks до VM allocations. Exact fit допустим, ноль запрещает VM, превышение возвращает typed `VmCreateError::VmMemoryLimit` и source-free `E4005` с exit `2`. Delay contents сохраняют отдельный `max_delay_buffer_bytes`; budget не означает peak RSS или allocator rounding.
 - 6H.4 config consistency: `CompileSession::check` явно использует 48 000 Hz и не применяет protective output/delay/VM memory limits. `compile`, `create_vm` и `render` используют один сохранённый `RenderConfig`, включая sample rate, block size и оба memory budgets. Новых CLI flags нет; `check` остаётся 48 000 Hz, а `run` использует выбранный sample rate.
 - Modules 7A: `CompileConfig.modules = ModuleLimits { max_modules = 128, max_depth = 32 }`. Entry входит в module count и имеет depth 0; ровно N modules/edges разрешено, следующий даёт `E1105`/`E1106`. Существующие `max_source_bytes = 16 MiB`, `ParserConfig.max_tokens = 100_000` и `max_nodes = 10_000` являются суммарными budgets всех loaded modules: imports считаются одним AST node, export modifier отдельным node не является. Unreachable supplied files не расходуют budgets. `ParserConfig.max_depth = 128` остаётся per-expression structural limit и не суммируется между modules. Function expansion evaluator общий для typed module graph. Все сложения/remaining-budget вычитания checked; diagnostics и spans определяются §6.2.
+- Structured graphs 7B: `CompileConfig.patterns = PatternLimits { max_analysis_steps = 100_000 }`. Каждый visited source/synthesized pattern-matrix cell расходует один шаг до соответствующей работы/allocation. Ровно N шагов разрешено, следующий возвращает `E2306` на полный match. Ноль допускает analysis без cells и отклоняет первый cell. Pattern matrices не материализуют Cartesian product configurations; recursive type references запрещены, а checked AST depth/node limits ограничивают исходные patterns. Analysis выполняется один раз на checked match; concrete arm selection не перезапускает pattern budget.
 - Engine 7D+: voice capacity, delay/probe limits и capabilities проверяются до allocations/start; combined delay+probe+voice+audio usage ограничивается явно.
 - Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
@@ -3278,7 +3451,7 @@ Post-0.1 gates:
 ## 14. Ближайший практический порядок действий
 
 1. Сохранить исторические отчёты этапов 0–6 и ADR 0001–0017. Текущая реализация соответствует завершённому этапу 6 по `SPEC.md` 0.8.0; продуктовая миграция 0.9.0 не утверждает новый implementation break.
-2. **6H и 7A завершены.** Следующий и только текущий production-этап — **7B**; он требует отдельной задачи и allowlist. Спецификация 0.11.0 и ADR 0022 для 7A реализованы и приняты; variants/records/match, events, PM, voices и probes не входили в 7A.
+2. **6H, 7A и 7B завершены.** Следующий и только текущий production-этап — **7C**; он требует отдельной задачи и allowlist. Спецификация 0.12.0 и ADR 0023 для variants/records/match реализованы и приняты. Events, PM, voices и probes остаются последующими этапами.
 3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
@@ -3289,6 +3462,17 @@ Post-0.1 gates:
 10. Точные PM syntax, phase representation, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022 и реализован.
 
 ## Changelog спецификации
+
+### 0.12.0 — 2026-12-10
+
+- Изменение: начат этап 7B; иллюстративный §4.6 заменён точным контрактом nominal records/variants, named type annotations, exact-field constructors/patterns, PascalCase constructors, module `export type`, exhaustive graph-construction `match`, selected-only lowering и erased structured values. Добавлены TypeId/VariantId/FieldId, ordered eager leaf roots, `PatternLimits`, ADR 0023 и `E2300`–`E2306`.
+- Причина: устранить открытые grammar/typing/visibility/pattern/evaluation/resource вопросы перед ручной production-реализацией и подготовить независимые contract tests без runtime ADT, generics или преждевременной PM semantics.
+- Затронутые контракты: §0, §4.3/§4.6, §5.5–§5.8/§5.18, §6.2, §7, §9 (7B), §10.1 и §14; нестабильные Rust AST/Typed AST/SymbolStorage/config/lowering representations расширяются. IR NodeOp, bytecode instruction set, VM и WAV numeric semantics не меняются.
+- Совместимость: прежние валидные programs, SourceIds/spans, samples, WAV и CLI flags сохраняются. Ранее зарезервированные `type`/`match` получают grammar; одиночный `|` становится token и вне новой grammar получает parser `E1100` вместо прежнего lexer `E1000`. Record-like `record.field` и новые constructor forms меняют только ранее невалидные inputs; `a.b.c` остаётся запрещённым. Старые diagnostic codes не переиспользуются. Временные заглушки и ожидаемые failures не являются работающим 7B или завершением этапа.
+- Новые/изменённые тесты: structured tokens/AST/spans/depth/nodes, nominal IDs/storage/exports/private signatures, constructor/field shape, nested exhaustive/unreachable matrices, selected-only roots/state/errors, generic function concretization, source-order determinism, pattern zero/exact/over budgets, analytic Stack/Parallel audio, partitions/reset/debug stripping, real CLI и compatibility. Фактические counts и ожидаемые failures фиксируются после запусков.
+- Подготовительная приёмка 2026-12-10: добавлены representations/storage/config/lexing, 29 structured integration tests, один real CLI test, шесть fixtures и independent Stack/Parallel reference. Оставлены ровно десять разрешённых заглушек; `unimplemented!()` и ignored tests отсутствуют. Aggregate — **378 integration + 5 allocation = 383: 357 passed, 26 expected failed, 0 ignored**. Все 353 прежних tests проходят. Structured failures достигают только четырёх ранних parser/sema stubs; остальные шесть пока недостижимы. Compile/static/doctest/rustdoc/diff checks успешны. Production 7B и полный DoD не выполнены.
+- Production-приёмка 2026-12-11: реализованы parser, nominal sema, bounded nested pattern analysis, structured evaluator и erased `GraphValue` lowering. Все десять заглушек удалены. После review-исправлений structured suite — 44 passed, real structured CLI работает. Финальный corpus — **395 integration + 6 allocation tests (401 total)**, debug и release: 0 failed/ignored. Общий static/doctest/rustdoc/diff набор проходит. Этап 7B завершён, следующий — 7C.
+- Связанные ADR: `0023`; дополняются `0004`, `0007`, `0012`, `0019`, `0021`, `0022`, остальные решения сохраняются.
 
 ### 0.11.0 — 2026-12-04
 

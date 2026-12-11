@@ -6,11 +6,92 @@ use crate::{
     syntax::{BinaryOp, DurationLiteral, Identifier, TypeAnnotation, UnaryOp},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EvalScalar {
+    Float(Option<f64>),
+    Runtime,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EvalValue {
+    Scalar(EvalScalar),
+    Record {
+        record: TypeId,
+        fields: Vec<(FieldId, Option<EvalValue>)>,
+    },
+    Variant {
+        variant: VariantId,
+        fields: Vec<(FieldId, Option<EvalValue>)>,
+    },
+}
+
+impl EvalValue {
+    pub fn float(value: f64) -> Self {
+        Self::Scalar(EvalScalar::Float(Some(value)))
+    }
+
+    pub fn unknown_float() -> Self {
+        Self::Scalar(EvalScalar::Float(None))
+    }
+
+    pub fn runtime() -> Self {
+        Self::Scalar(EvalScalar::Runtime)
+    }
+
+    pub fn as_float(&self) -> Option<f64> {
+        match self {
+            Self::Scalar(EvalScalar::Float(value)) => *value,
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Type {
     Float,
     Sig,
     Stereo,
+    Record(TypeId),
+    Variant(TypeId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TypeId(usize);
+
+impl TypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct VariantId(usize);
+
+impl VariantId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FieldId(usize);
+
+impl FieldId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, PartialOrd, Ord)]
@@ -75,6 +156,19 @@ impl Default for FunctionLimits {
         Self {
             max_call_depth: 128,
             max_expanded_nodes: 10_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PatternLimits {
+    pub max_analysis_steps: usize,
+}
+
+impl Default for PatternLimits {
+    fn default() -> Self {
+        Self {
+            max_analysis_steps: 100_000,
         }
     }
 }
@@ -162,12 +256,47 @@ pub struct TypedModuleTopDecl {
 pub enum ExportedSymbol {
     Value(BindingId),
     Function(FunctionId),
+    Type(TypeId),
+    Variant(VariantId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedTypeDecl {
+    pub id: TypeId,
+    pub name: Identifier,
+    pub kind: TypedTypeDeclKind,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypedTypeDeclKind {
+    Record(Vec<TypedFieldDecl>),
+    Variant(Vec<TypedVariantDecl>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedVariantDecl {
+    pub id: VariantId,
+    pub parent: TypeId,
+    pub name: Identifier,
+    pub fields: Option<Vec<TypedFieldDecl>>,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedFieldDecl {
+    pub id: FieldId,
+    pub name: Identifier,
+    pub annotation: TypeAnnotation,
+    pub ty: Type,
+    pub span: SourceSpan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedTopDecl {
     Binding(TypedBinding),
     Function(TypedFunction),
+    Type(TypedTypeDecl),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +342,53 @@ pub struct TypedExpr {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TypedFieldValue {
+    pub field: FieldId,
+    pub name: Identifier,
+    pub value: TypedExpr,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedMatchArm {
+    pub pattern: TypedPattern,
+    pub body: TypedExpr,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedFieldPattern {
+    pub field: FieldId,
+    pub name: Identifier,
+    pub pattern: TypedPattern,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedPattern {
+    pub kind: TypedPatternKind,
+    pub ty: Type,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypedPatternKind {
+    Wildcard,
+    Binding {
+        id: BindingId,
+        identifier: Identifier,
+    },
+    Record {
+        record: TypeId,
+        fields: Vec<TypedFieldPattern>,
+    },
+    Variant {
+        variant: VariantId,
+        fields: Vec<TypedFieldPattern>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum TypedExprKind {
     Number(f64),
     Identifier {
@@ -249,5 +425,22 @@ pub enum TypedExprKind {
         name: Identifier,
         initial: Box<TypedExpr>,
         body: Box<TypedExpr>,
+    },
+    Record {
+        record: TypeId,
+        fields: Vec<TypedFieldValue>,
+    },
+    Variant {
+        variant: VariantId,
+        fields: Vec<TypedFieldValue>,
+    },
+    FieldAccess {
+        target: Box<TypedExpr>,
+        field: FieldId,
+        identifier: Identifier,
+    },
+    Match {
+        scrutinee: Box<TypedExpr>,
+        arms: Vec<TypedMatchArm>,
     },
 }

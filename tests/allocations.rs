@@ -6,8 +6,11 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Barrier, Mutex, MutexGuard};
 
+use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
-use linen::{RenderConfig, compile, create_vm};
+use linen::{
+    CompileConfig, CompileError, ErrorCode, RenderConfig, compile, compile_with_config, create_vm,
+};
 
 struct CountingAllocator;
 
@@ -275,5 +278,39 @@ fn spec_6h_2_parallel_harness_allocation_does_not_enter_the_measured_delta() {
     assert_eq!(
         measurement.after, measurement.before,
         "the worker allocation must remain outside the current-thread measured region"
+    );
+}
+
+#[test]
+fn spec_10_1_regression_pattern_limit_precedes_specialized_matrix_allocation() {
+    let _guard = test_lock();
+    let source = include_str!("../fixtures/regression/stage-07b-specialized-budget.ln");
+    let covered = 8;
+    let before_specialization = covered * covered + 2 * covered - 1;
+    let compile_with_steps = |max_analysis_steps| {
+        let config = CompileConfig {
+            patterns: PatternLimits { max_analysis_steps },
+            ..CompileConfig::default()
+        };
+        measure(|| {
+            compile_with_config("pattern-budget.ln", source, config, RenderConfig::default())
+                .expect("the render configuration is valid")
+        })
+    };
+
+    let before_parent = compile_with_steps(before_specialization - 1);
+    let before_child = compile_with_steps(before_specialization);
+    for measurement in [&before_parent, &before_child] {
+        match &measurement.result.result {
+            Err(CompileError::Diagnostic(diagnostic)) => {
+                assert_eq!(diagnostic.code(), ErrorCode::PatternAnalysisLimit);
+            }
+            other => panic!("expected a pattern analysis limit, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        before_child.after - before_child.before,
+        before_parent.after - before_parent.before,
+        "the next permitted parent cell must not allocate the over-budget child matrix"
     );
 }

@@ -1,0 +1,12 @@
+type Wave =
+  | Sine
+  | Saw
+  | Pulse { duty: Float };
+
+let wave = Pulse { duty: 0.5 };
+let out = match wave {
+  | Sine => sine(480),
+  | Saw => saw(480),
+  | Pulse { duty } => sine(480 * duty),
+};
+render 1ms;

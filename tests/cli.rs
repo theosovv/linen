@@ -704,6 +704,50 @@ fn spec_9_stage7a_cli_modules_render_identical_wav_across_processes_and_blocks()
 }
 
 #[test]
+fn spec_9_stage7b_cli_structured_modules_render_identical_wav_across_blocks() {
+    let project = TempSource::new(
+        "structured-modules",
+        include_str!("../fixtures/valid/stage-07b/main.ln"),
+    );
+    let lib = project.directory.join("lib");
+    fs::create_dir_all(&lib).expect("the structured module directory should be created");
+    fs::write(
+        lib.join("model.ln"),
+        include_str!("../fixtures/valid/stage-07b/lib/model.ln"),
+    )
+    .expect("the structured model module should be written");
+    fs::write(
+        lib.join("levels.ln"),
+        include_str!("../fixtures/valid/stage-07b/lib/levels.ln"),
+    )
+    .expect("the structured levels module should be written");
+
+    let check = run(&["check", project.path().to_str().unwrap()]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    assert!(stdout(&check).is_empty());
+    assert!(stderr(&check).is_empty());
+
+    let first = project.directory.join("structured-first.wav");
+    let second = project.directory.join("structured-second.wav");
+    for (path, block_size) in [(&first, "128"), (&second, "1")] {
+        let output = run(&[
+            "run",
+            project.path().to_str().unwrap(),
+            "--output",
+            path.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains("samples: 48"));
+    }
+    let first_bytes = fs::read(first).expect("the first structured WAV should exist");
+    let second_bytes = fs::read(second).expect("the second structured WAV should exist");
+    assert_eq!(first_bytes.len(), 44 + 48 * 2);
+    assert_eq!(first_bytes, second_bytes);
+}
+
+#[test]
 fn spec_6_1_stage7a_missing_dependency_is_a_source_diagnostic() {
     let project = TempSource::new(
         "missing-module",

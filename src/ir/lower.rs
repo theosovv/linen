@@ -5,8 +5,9 @@ use crate::{
     ir::{CallOrigin, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType},
     module::ModuleId,
     sema::{
-        BindingId, BuiltinId, FunctionId, Type, TypedBinding, TypedExpr, TypedExprKind,
-        TypedFunction, TypedModuleGraph, TypedProgram, TypedTopDecl, checked_delay_frames,
+        BindingId, BuiltinId, FieldId, FunctionId, Type, TypeId, TypedBinding, TypedExpr,
+        TypedExprKind, TypedFunction, TypedModuleGraph, TypedPattern, TypedPatternKind,
+        TypedProgram, TypedTopDecl, VariantId, checked_delay_frames,
     },
     syntax::BinaryOp,
 };
@@ -20,10 +21,32 @@ struct ModuleLowering<'a> {
     instantiated: BTreeSet<ModuleId>,
 }
 
+#[derive(Clone, Debug)]
+enum LoweredValue {
+    Node(NodeId),
+    Record {
+        record: TypeId,
+        fields: Vec<(FieldId, LoweredValue)>,
+    },
+    Variant {
+        variant: VariantId,
+        fields: Vec<(FieldId, LoweredValue)>,
+    },
+}
+
+impl LoweredValue {
+    fn into_node(self) -> NodeId {
+        match self {
+            Self::Node(id) => id,
+            _ => panic!("a primitive IR node was required after structured lowering"),
+        }
+    }
+}
+
 struct Lowering<'a> {
     nodes: Vec<Node>,
     roots: Vec<NodeId>,
-    bindings: BTreeMap<BindingId, NodeId>,
+    bindings: BTreeMap<BindingId, LoweredValue>,
     functions: Vec<&'a TypedFunction>,
     call_stack: Vec<CallOrigin>,
     modules: Option<ModuleLowering<'a>>,
@@ -52,12 +75,23 @@ fn push_node(
     id
 }
 
-fn restore_bindings(lowering: &mut Lowering, saved: Vec<(BindingId, Option<NodeId>)>) {
+fn restore_bindings(lowering: &mut Lowering, saved: Vec<(BindingId, Option<LoweredValue>)>) {
     for (id, previous) in saved.into_iter().rev() {
         if let Some(previous) = previous {
             lowering.bindings.insert(id, previous);
         } else {
             lowering.bindings.remove(&id);
+        }
+    }
+}
+
+fn push_roots(value: &LoweredValue, lowering: &mut Lowering) {
+    match value {
+        LoweredValue::Node(id) => lowering.roots.push(*id),
+        LoweredValue::Record { fields, .. } | LoweredValue::Variant { fields, .. } => {
+            for (_, value) in fields {
+                push_roots(value, lowering);
+            }
         }
     }
 }
@@ -79,8 +113,8 @@ fn ensure_module(id: ModuleId, entry_program: &TypedProgram, lowering: &mut Lowe
             continue;
         };
         let value = lower_expr(&binding.value, entry_program, lowering);
-        lowering.bindings.insert(binding.id, value);
-        lowering.roots.push(value);
+        lowering.bindings.insert(binding.id, value.clone());
+        push_roots(&value, lowering);
     }
 }
 
@@ -117,14 +151,14 @@ fn lower_block(
     result: &TypedExpr,
     program: &TypedProgram,
     lowering: &mut Lowering,
-) -> NodeId {
+) -> LoweredValue {
     let mut saved = Vec::with_capacity(bindings.len());
 
     for binding in bindings {
         let value = lower_expr(&binding.value, program, lowering);
-        let previous = lowering.bindings.insert(binding.id, value);
+        let previous = lowering.bindings.insert(binding.id, value.clone());
         saved.push((binding.id, previous));
-        lowering.roots.push(value);
+        push_roots(&value, lowering);
     }
 
     let result = lower_expr(result, program, lowering);
@@ -138,7 +172,7 @@ fn lower_function_call(
     arguments: &[TypedExpr],
     program: &TypedProgram,
     lowering: &mut Lowering,
-) -> NodeId {
+) -> LoweredValue {
     let definition = *lowering
         .functions
         .get(function.index())
@@ -147,7 +181,7 @@ fn lower_function_call(
 
     for (argument, parameter) in arguments.iter().zip(&definition.parameters) {
         let value = lower_expr(argument, program, lowering);
-        lowering.roots.push(value);
+        push_roots(&value, lowering);
         let previous = lowering.bindings.insert(parameter.id, value);
         saved.push((parameter.id, previous));
     }
@@ -180,7 +214,7 @@ fn lower_polyblep_builtin(
     );
 
     let frequency_expression = &arguments[0];
-    let frequency = lower_expr(frequency_expression, program, lowering);
+    let frequency = lower_primitive_expr(frequency_expression, program, lowering);
     let op = match builtin {
         BuiltinId::SAW_POLYBLEP => NodeOp::SawPolyblep(frequency),
         BuiltinId::SQUARE_POLYBLEP => NodeOp::SquarePolyblep(frequency),
@@ -198,7 +232,7 @@ fn lower_feedback(
     program: &TypedProgram,
     lowering: &mut Lowering,
 ) -> NodeId {
-    let initial_node = lower_expr(initial, program, lowering);
+    let initial_node = lower_primitive_expr(initial, program, lowering);
     let read = push_node(
         lowering,
         NodeOp::FeedbackRead {
@@ -207,8 +241,8 @@ fn lower_feedback(
         ValueType::Sig,
         value.span,
     );
-    let previous = lowering.bindings.insert(id, read);
-    let body_value = lower_expr(body, program, lowering);
+    let previous = lowering.bindings.insert(id, LoweredValue::Node(read));
+    let body_value = lower_primitive_expr(body, program, lowering);
     let write_origin = match &body.kind {
         TypedExprKind::Block { result, .. } => result.span,
         _ => body.span,
@@ -244,7 +278,7 @@ fn lower_builtin(
             );
 
             let frequency_expression = &arguments[0];
-            let frequency = lower_expr(frequency_expression, program, lowering);
+            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -261,7 +295,7 @@ fn lower_builtin(
             );
 
             let frequency_expression = &arguments[0];
-            let frequency = lower_expr(frequency_expression, program, lowering);
+            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -278,7 +312,7 @@ fn lower_builtin(
             );
 
             let frequency_expression = &arguments[0];
-            let frequency = lower_expr(frequency_expression, program, lowering);
+            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -295,7 +329,7 @@ fn lower_builtin(
             );
 
             let frequency_expression = &arguments[0];
-            let frequency = lower_expr(frequency_expression, program, lowering);
+            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -312,7 +346,7 @@ fn lower_builtin(
             );
 
             let frequency_expression = &arguments[0];
-            let frequency = lower_expr(frequency_expression, program, lowering);
+            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -328,8 +362,8 @@ fn lower_builtin(
                 "gain arity must be checked before lowering"
             );
 
-            let input = lower_expr(&arguments[0], program, lowering);
-            let amount = lower_expr(&arguments[1], program, lowering);
+            let input = lower_primitive_expr(&arguments[0], program, lowering);
+            let amount = lower_primitive_expr(&arguments[1], program, lowering);
 
             push_node(
                 lowering,
@@ -345,9 +379,9 @@ fn lower_builtin(
                 "mix arity must be checked before lowering"
             );
 
-            let a = lower_expr(&arguments[0], program, lowering);
-            let b = lower_expr(&arguments[1], program, lowering);
-            let balance = lower_expr(&arguments[2], program, lowering);
+            let a = lower_primitive_expr(&arguments[0], program, lowering);
+            let b = lower_primitive_expr(&arguments[1], program, lowering);
+            let balance = lower_primitive_expr(&arguments[2], program, lowering);
 
             let one = push_node(
                 lowering,
@@ -394,8 +428,8 @@ fn lower_builtin(
                 "stereo arity must be checked before lowering"
             );
 
-            let left = lower_expr(&arguments[0], program, lowering);
-            let right = lower_expr(&arguments[1], program, lowering);
+            let left = lower_primitive_expr(&arguments[0], program, lowering);
+            let right = lower_primitive_expr(&arguments[1], program, lowering);
 
             push_node(
                 lowering,
@@ -411,9 +445,9 @@ fn lower_builtin(
                 "pan arity must be checked before lowering"
             );
 
-            let input = lower_expr(&arguments[0], program, lowering);
+            let input = lower_primitive_expr(&arguments[0], program, lowering);
             let position_expression = &arguments[1];
-            let position = lower_expr(position_expression, program, lowering);
+            let position = lower_primitive_expr(position_expression, program, lowering);
 
             push_node(
                 lowering,
@@ -429,7 +463,7 @@ fn lower_builtin(
                 "noise arity must be checked before lowering"
             );
 
-            let seed = lower_expr(&arguments[0], program, lowering);
+            let seed = lower_primitive_expr(&arguments[0], program, lowering);
             let seed_value = const_float_value(&lowering.nodes, seed)
                 .expect("noise seed must be a checked compile-time Float");
 
@@ -447,8 +481,8 @@ fn lower_builtin(
             lower_polyblep_builtin(value, builtin, arguments, program, lowering)
         }
         BuiltinId::ONE_POLE_LOWPASS => {
-            let input = lower_expr(&arguments[0], program, lowering);
-            let cutoff = lower_expr(&arguments[1], program, lowering);
+            let input = lower_primitive_expr(&arguments[0], program, lowering);
+            let cutoff = lower_primitive_expr(&arguments[1], program, lowering);
 
             push_node(
                 lowering,
@@ -458,9 +492,9 @@ fn lower_builtin(
             )
         }
         BuiltinId::BIQUAD_LOWPASS => {
-            let input = lower_expr(&arguments[0], program, lowering);
-            let cutoff = lower_expr(&arguments[1], program, lowering);
-            let q = lower_expr(&arguments[2], program, lowering);
+            let input = lower_primitive_expr(&arguments[0], program, lowering);
+            let cutoff = lower_primitive_expr(&arguments[1], program, lowering);
+            let q = lower_primitive_expr(&arguments[2], program, lowering);
 
             push_node(
                 lowering,
@@ -470,9 +504,9 @@ fn lower_builtin(
             )
         }
         BuiltinId::DELAY => {
-            let input = lower_expr(&arguments[0], program, lowering);
+            let input = lower_primitive_expr(&arguments[0], program, lowering);
             let seconds_expression = &arguments[1];
-            let seconds = lower_expr(seconds_expression, program, lowering);
+            let seconds = lower_primitive_expr(seconds_expression, program, lowering);
             let seconds_value = const_float_value(&lowering.nodes, seconds)
                 .expect("delay seconds must be a checked compile-time Float");
             let frames =
@@ -495,11 +529,166 @@ fn lower_builtin(
     }
 }
 
-fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering) -> NodeId {
+fn lower_structured_expression(
+    value: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    match &value.kind {
+        TypedExprKind::Identifier { id, .. } => {
+            ensure_binding_definition(*id, program, lowering);
+            lowering
+                .bindings
+                .get(id)
+                .cloned()
+                .expect("resolved structured binding must be lowered before use")
+        }
+        TypedExprKind::FunctionCall {
+            function,
+            arguments,
+            ..
+        } => lower_function_call(value, *function, arguments, program, lowering),
+        TypedExprKind::Group(inner) => lower_expr(inner, program, lowering),
+        TypedExprKind::Block { bindings, result } => {
+            lower_block(bindings, result, program, lowering)
+        }
+        TypedExprKind::Record { record, fields } => {
+            let mut lowered = Vec::with_capacity(fields.len());
+            for field in fields {
+                lowered.push((field.field, lower_expr(&field.value, program, lowering)));
+            }
+            LoweredValue::Record {
+                record: *record,
+                fields: lowered,
+            }
+        }
+        TypedExprKind::Variant { variant, fields } => {
+            let mut lowered = Vec::with_capacity(fields.len());
+            for field in fields {
+                lowered.push((field.field, lower_expr(&field.value, program, lowering)));
+            }
+            LoweredValue::Variant {
+                variant: *variant,
+                fields: lowered,
+            }
+        }
+        TypedExprKind::FieldAccess { target, field, .. } => {
+            let target = lower_expr(target, program, lowering);
+            push_roots(&target, lowering);
+            let LoweredValue::Record { fields, .. } = target else {
+                panic!("checked record projection must have a record receiver");
+            };
+            fields
+                .into_iter()
+                .find(|(candidate, _)| candidate == field)
+                .map(|(_, value)| value)
+                .expect("checked field projection must resolve its field")
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            let scrutinee = lower_expr(scrutinee, program, lowering);
+            push_roots(&scrutinee, lowering);
+            for arm in arms {
+                let mut saved = Vec::new();
+                if bind_lowered_pattern(&arm.pattern, &scrutinee, lowering, &mut saved) {
+                    let result = lower_expr(&arm.body, program, lowering);
+                    restore_bindings(lowering, saved);
+                    return result;
+                }
+                restore_bindings(lowering, saved);
+            }
+            panic!("an exhaustive match must select an arm during lowering")
+        }
+        _ => panic!("primitive expression passed to structured lowering"),
+    }
+}
+
+fn bind_lowered_pattern(
+    pattern: &TypedPattern,
+    value: &LoweredValue,
+    lowering: &mut Lowering,
+    saved: &mut Vec<(BindingId, Option<LoweredValue>)>,
+) -> bool {
+    match &pattern.kind {
+        TypedPatternKind::Wildcard => true,
+        TypedPatternKind::Binding { id, .. } => {
+            saved.push((*id, lowering.bindings.insert(*id, value.clone())));
+            true
+        }
+        TypedPatternKind::Record {
+            record: expected,
+            fields: patterns,
+        } => {
+            let LoweredValue::Record { record, fields } = value else {
+                return false;
+            };
+            if record != expected {
+                return false;
+            }
+            for pattern in patterns {
+                let (_, value) = fields
+                    .iter()
+                    .find(|(id, _)| id == &pattern.field)
+                    .expect("exact field checking guarantees a lowered field");
+                if !bind_lowered_pattern(&pattern.pattern, value, lowering, saved) {
+                    return false;
+                }
+            }
+            true
+        }
+        TypedPatternKind::Variant {
+            variant: expected,
+            fields: patterns,
+        } => {
+            let LoweredValue::Variant { variant, fields } = value else {
+                return false;
+            };
+            if variant != expected {
+                return false;
+            }
+            for pattern in patterns {
+                let (_, value) = fields
+                    .iter()
+                    .find(|(id, _)| id == &pattern.field)
+                    .expect("exact field checking guarantees a lowered field");
+                if !bind_lowered_pattern(&pattern.pattern, value, lowering, saved) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering) -> LoweredValue {
+    match &value.kind {
+        TypedExprKind::Record { .. }
+        | TypedExprKind::Variant { .. }
+        | TypedExprKind::FieldAccess { .. }
+        | TypedExprKind::Match { .. } => lower_structured_expression(value, program, lowering),
+        TypedExprKind::Identifier { .. }
+        | TypedExprKind::FunctionCall { .. }
+        | TypedExprKind::Group(_)
+        | TypedExprKind::Block { .. }
+            if matches!(value.ty, Type::Record(_) | Type::Variant(_)) =>
+        {
+            lower_structured_expression(value, program, lowering)
+        }
+        _ => LoweredValue::Node(lower_primitive_expr(value, program, lowering)),
+    }
+}
+
+fn lower_primitive_expr(
+    value: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> NodeId {
     let ty = match value.ty {
         Type::Float => ValueType::Float,
         Type::Sig => ValueType::Sig,
         Type::Stereo => ValueType::Stereo,
+        Type::Record(_) | Type::Variant(_) => {
+            return lower_structured_expression(value, program, lowering).into_node();
+        }
     };
 
     match &value.kind {
@@ -514,8 +703,9 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             lowering
                 .bindings
                 .get(id)
-                .copied()
+                .cloned()
                 .expect("resolved binding must be lowered before use")
+                .into_node()
         }
         crate::sema::TypedExprKind::BuiltinCall {
             builtin,
@@ -526,12 +716,12 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             function,
             callee: _,
             arguments,
-        } => lower_function_call(value, *function, arguments, program, lowering),
+        } => lower_function_call(value, *function, arguments, program, lowering).into_node(),
         crate::sema::TypedExprKind::Unary {
             operator: _,
             operand,
         } => {
-            let operand = lower_expr(operand, program, lowering);
+            let operand = lower_primitive_expr(operand, program, lowering);
             push_node(lowering, NodeOp::Neg(operand), ty, value.span)
         }
         crate::sema::TypedExprKind::Binary {
@@ -539,8 +729,8 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             left,
             right,
         } => {
-            let left = lower_expr(left, program, lowering);
-            let right = lower_expr(right, program, lowering);
+            let left = lower_primitive_expr(left, program, lowering);
+            let right = lower_primitive_expr(right, program, lowering);
             let op = match operator {
                 BinaryOp::Add => NodeOp::Add(left, right),
                 BinaryOp::Subtract => NodeOp::Sub(left, right),
@@ -550,12 +740,14 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
 
             push_node(lowering, op, ty, value.span)
         }
-        crate::sema::TypedExprKind::Group(typed_expr) => lower_expr(typed_expr, program, lowering),
+        crate::sema::TypedExprKind::Group(typed_expr) => {
+            lower_primitive_expr(typed_expr, program, lowering)
+        }
         crate::sema::TypedExprKind::Block { bindings, result } => {
-            lower_block(bindings, result, program, lowering)
+            lower_block(bindings, result, program, lowering).into_node()
         }
         crate::sema::TypedExprKind::LiftFloatToSig(typed_expr) => {
-            let inner = lower_expr(typed_expr, program, lowering);
+            let inner = lower_primitive_expr(typed_expr, program, lowering);
             push_node(
                 lowering,
                 NodeOp::LiftFloatToSig(inner),
@@ -569,6 +761,12 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             initial,
             body,
         } => lower_feedback(value, *id, initial, body, program, lowering),
+        crate::sema::TypedExprKind::Record { .. }
+        | crate::sema::TypedExprKind::Variant { .. }
+        | crate::sema::TypedExprKind::FieldAccess { .. }
+        | crate::sema::TypedExprKind::Match { .. } => {
+            lower_structured_expression(value, program, lowering).into_node()
+        }
     }
 }
 
@@ -588,6 +786,7 @@ pub fn lower_modules(program: &TypedModuleGraph, sample_rate: u32) -> Graph {
                     function_definitions.insert(function.id, module.id);
                     functions.push(function);
                 }
+                TypedTopDecl::Type(_) => {}
             }
         }
     }
@@ -611,8 +810,9 @@ pub fn lower_modules(program: &TypedModuleGraph, sample_rate: u32) -> Graph {
     let output = lowering
         .bindings
         .get(&program.output)
-        .copied()
-        .expect("typed module output must be lowered");
+        .cloned()
+        .expect("typed module output must be lowered")
+        .into_node();
 
     Graph {
         nodes: lowering.nodes,
@@ -640,15 +840,16 @@ pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
         };
         let value = lower_expr(&binding.value, program, &mut lowering);
 
-        lowering.bindings.insert(binding.id, value);
-        lowering.roots.push(value);
+        lowering.bindings.insert(binding.id, value.clone());
+        push_roots(&value, &mut lowering);
     }
 
     let output = lowering
         .bindings
         .get(&program.output)
-        .copied()
-        .expect("typed output must already be lowered");
+        .cloned()
+        .expect("typed output must already be lowered")
+        .into_node();
 
     Graph {
         nodes: lowering.nodes,

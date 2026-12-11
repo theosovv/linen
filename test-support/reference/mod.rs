@@ -480,6 +480,12 @@ fn lower_expr(
                 state,
             }
         }
+        TypedExprKind::Record { .. }
+        | TypedExprKind::Variant { .. }
+        | TypedExprKind::FieldAccess { .. }
+        | TypedExprKind::Match { .. } => {
+            panic!("stage 7B structured expressions use the dedicated structured oracle")
+        }
     };
     ReferenceExpr { kind, ty: expr.ty }
 }
@@ -832,6 +838,9 @@ fn eval(
                     Ok(ReferenceValue::Signal(value))
                 }
                 Type::Stereo => panic!("Stereo binary arithmetic is rejected by type checking"),
+                Type::Record(_) | Type::Variant(_) => {
+                    panic!("structured binary arithmetic is rejected by type checking")
+                }
             }
         }
         ReferenceExprKind::Group(inner) => {

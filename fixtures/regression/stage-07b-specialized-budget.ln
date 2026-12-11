@@ -1,0 +1,14 @@
+type Inner = | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | Missing;
+type Pair = { inner: Inner };
+let value = Pair { inner: C1 };
+let out = match value {
+  | Pair { inner: C1 } => 1,
+  | Pair { inner: C2 } => 2,
+  | Pair { inner: C3 } => 3,
+  | Pair { inner: C4 } => 4,
+  | Pair { inner: C5 } => 5,
+  | Pair { inner: C6 } => 6,
+  | Pair { inner: C7 } => 7,
+  | Pair { inner: C8 } => 8,
+};
+render 1ms;

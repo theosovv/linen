@@ -1,0 +1,9 @@
+use "lib/levels.ln" as levels;
+use "lib/model.ln" as model;
+
+let carrier = model.Operator { frequency: 480, index: 0, level: levels.carrier_level };
+let modulator = model.Operator { frequency: 240, index: 2, level: 0.1 };
+let serial = model.Stack { carrier: carrier, modulator: modulator };
+let parallel = model.Parallel { left: carrier, right: modulator };
+let out = model.run(serial) + model.run(parallel);
+render 1ms;
