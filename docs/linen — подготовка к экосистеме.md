@@ -4,11 +4,11 @@
 > Minimal modules и начальная source stdlib входят в Core 0.1.0 после 6H/7A; package manager, registry и device distribution остаются post-0.1. Это **не задание реализовывать их без отдельного этапа и allowlist**.
 > Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
-- Версия: 0.5
+- Версия: 0.6
 - Дата: 2026-12-11
-- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.14.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib ADR 0024–0026
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.15.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution ADR 0024–0027
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C и corrective 7C.1 завершены; root-relative `stdlib/**` и embedded canonical CLI provider реализованы. Следующий production-этап 7D требует отдельной задачи и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1 и 7D завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, preallocated `Engine` и offline `render` реализованы. Следующий production-этап 7E требует отдельной задачи и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
@@ -1143,11 +1143,11 @@ regression test по согласованию и опиши необходимо
     вместе с соответствующей функциональностью и ADR.
 ```
 
-Исторический объём 1A–7C находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B и numeric/stdlib gate 7C завершены; следующий production-этап — 7D. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
+Исторический объём 1A–7D находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B, numeric/stdlib gate 7C, canonical provider 7C.1 и execution/offline host 7D завершены; следующий production-этап — 7E. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
 
 ## 14. ADR, которые понадобятся позднее
 
-Решение о `SourceMap`, `SourceSpan` и `CompileSession` оформлено как ADR 0012; направление Core/product — ADR 0018–0020. Module identity/import/cycle/function instantiation зафиксированы ADR 0022, numeric/phase — ADR 0024, initial stdlib layout/versioning — ADR 0025, random stream identity — ADR 0015 и сохраняется при modules/optimizations. Эти документы не заменяют последующие detailed implementation decisions.
+Решение о `SourceMap`, `SourceSpan` и `CompileSession` оформлено как ADR 0012; направление Core/product — ADR 0018–0020. Module identity/import/cycle/function instantiation зафиксированы ADR 0022, numeric/phase — ADR 0024, initial stdlib layout/versioning — ADR 0025, executable/Engine/offline/CLI compatibility — ADR 0027, random stream identity — ADR 0015 и сохраняется при modules/optimizations. Эти документы не заменяют последующие detailed implementation decisions.
 
 Для следующих тем нужны отдельные ADR при наступлении соответствующих этапов со следующими свободными номерами:
 
@@ -1160,17 +1160,24 @@ regression test по согласованию и опиши необходимо
 7. Package archive security limits.
 8. Device package format/verification и embedded VM compatibility.
 9. Точный PM contract поверх ADR 0024 в 8B.
-10. `ExecutableProgram`/`Engine` exact API и CLI compatibility в 7D.
-11. Reference realtime backend и callback/host lifecycle в 7E.
-12. Inspection/explanation metadata versioning и machine-readable output в 9C.
+10. Reference realtime backend и callback/host lifecycle в 7E.
+11. Inspection/explanation metadata versioning и machine-readable output в 9C.
+
+`ExecutableProgram`/`Engine` exact API и CLI compatibility уже приняты и реализованы в 7D по ADR 0027.
 
 ## 15. Итоговое правило
 
-**Reliability 6H и gates 7A–7C завершены; следующий этап 7D разделяет executable/Engine и hosts, а не строит package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
+**Reliability 6H и gates 7A–7D завершены; executable/Engine и offline host разделены по ADR 0027. Следующий этап 7E добавляет reference realtime host, а не package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
 
-После initial source stdlib последовательность ведёт к Engine, realtime/optimizer/migration и FM reference programs в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
+После initial source stdlib и Engine последовательность ведёт к realtime/optimizer/migration и FM reference programs в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
 
 ## Changelog
+
+### 0.6 — 2026-12-11
+
+- Этап 7D завершён по `SPEC.md` 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines и explicit offline host реализованы без stable bytecode/persistence.
+- `linen render` является canonical offline command; `run` сохраняет flags/stdout/diagnostics/exit codes как alias. Compile/create/steady-state allocations измеряются отдельно.
+- Debug/release acceptance — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий production-этап — 7E; realtime backend, events/voices/probes и package/device distribution остаются соответствующими отдельными этапами.
 
 ### 0.5 — 2026-12-11
 

@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.14.0
+- Версия спецификации: 0.15.0
 - Дата: 2026-12-11
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Production path `source set → Typed module graph → IR → bytecode → block VM → WAV` поддерживает minimal modules, nominal records/variants, exhaustive graph-construction `match`, функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025: приняты numeric/Kernel/stdlib decisions, работает `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing. Corrective 7C.1 завершён по спецификации 0.14.0 и ADR 0026: CLI предоставляет embedded canonical stdlib, `stdlib/**` разрешается от logical root, local conflicts получают `E2204`. Следующий и только текущий production-этап — 7D; этапы 7D–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Debug/release приёмка 7D — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7E; этапы 7E–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -154,7 +154,7 @@ linen run beep.ln --output beep.wav
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests. Последующий аудит выявил пробелы stack/resource safety, нестабильность process-wide allocation suite, небуферизованную PCM16-запись и неявный VM post-error contract. Они не отменяют завершение этапа 6, но обязательны для corrective stage 6H до этапа 7A.
 
-Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. Этап 7B добавил nominal records/variants и exhaustive erased `match`. Этап 7C принял numeric/Kernel inventory, добавил явно импортируемый `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native builtins сохранены. Corrective 7C.1 добавил root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` для differing/local unknown conflicts. `inspect`, `ExecutableProgram`/`Engine`, `render`/`play`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
+Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. Этап 7B добавил nominal records/variants и exhaustive erased `match`. Этап 7C принял numeric/Kernel inventory, добавил явно импортируемый `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native builtins сохранены. Corrective 7C.1 добавил root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` для differing/local unknown conflicts. Этап 7D добавил opaque `ExecutableProgram`, preallocated borrowing `Engine`, checked execution config, explicit offline Engine host и `linen render` с совместимым `run` alias. `inspect`, `play`, audio-device output, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
 
 ### 2.2. Цель 0.1: завершённый Linen Core
 
@@ -205,8 +205,8 @@ linen run beep.ln --output beep.wav
 | Source stdlib | Версионируемые вместе с Core `.ln`-модули с явными imports; reusable DSP algorithms, не требующие статуса compiler builtin. |
 | Source library | Исходные функции, типы и константы, компилируемые вместе с программой. Не native binary и не device package. |
 | External library | Rust/C/C++ или иная библиотека host/analysis/backend слоя; не становится частью DSP semantics только потому, что вызывается host. |
-| `ExecutableProgram` | Opaque validated результат компиляции с executable representation, resources и metadata; не является автоматически stable serialized bytecode. Цель 7D. |
-| `Engine` | Preallocated execution instance конкретной программы и конфигурации; выполняет blocks через ограниченный API вроде `render_into`, не владеет audio device и файлами. Цель 7D. |
+| `ExecutableProgram` | Opaque validated результат компиляции с executable representation, resources и metadata; не является автоматически stable serialized bytecode. Реализовано в 7D. |
+| `Engine` | Preallocated execution instance конкретной программы и конфигурации; выполняет blocks через ограниченный API `render_into`, не владеет audio device и файлами. Реализовано в 7D. |
 | Host adapter | Offline renderer, audio device host, будущий VST3 или embedded host; владеет I/O и lifecycle, но не переопределяет DSP semantics. |
 | Instrument model | Entry point, events, voices, parameter descriptors, capabilities/resources и patch semantics; не GUI и не host API. |
 | Instrument / Preset | Законченный entry point с параметрами/capabilities и отдельные значения параметров по stable IDs. Будущие артефакты с независимыми версиями. |
@@ -1210,7 +1210,7 @@ Host analysis/UI → waveform/spectrum/graph/explanation
 
 `SourceMap` уже на однофайловом пути использует модель, которая 7A расширит на несколько источников. Loading выполняется только на host/project boundary. Resolver получает готовые `SourceFile` и логические module IDs, но не загружает и не скачивает зависимости.
 
-`linen check`, целевые `linen render` и `linen play` являются разными сценариями над общей схемой: проверка source, offline rendering и realtime playback. Разделение MUST NOT требовать stable bytecode file: достаточно in-memory `ExecutableProgram`. CLI compatibility существующего `run` определяется этапом 7D; до него `render`, `play`, audio device и Engine не объявляются реализованными.
+`linen check`, `linen render` и целевой `linen play` являются разными сценариями над общей схемой: проверка source, offline rendering и realtime playback. Разделение MUST NOT требовать stable bytecode file: достаточно in-memory `ExecutableProgram`. ADR 0027 определяет exact 7D API и сохраняет существующий `run` как совместимый alias; `play`, audio device и realtime behavior остаются целью 7E.
 
 ### 5.2. Принципы архитектуры
 
@@ -1251,7 +1251,8 @@ linen/
 │   ├── main.rs                # только CLI entry point
 │   ├── source.rs              # SourceId, SourceFile, SourceMap, SourceSpan
 │   ├── module.rs              # ModuleId/Path, supplied sources, deterministic graph loading (7A)
-│   ├── api.rs                 # CompileSession и check/compile/render высокого уровня
+│   ├── api.rs                 # CompileSession и check/compile/executable facade
+│   ├── engine.rs              # ExecutableProgram, EngineConfig и preallocated Engine (7D)
 │   ├── diagnostic.rs          # Diagnostic, severity, коды ошибок, source rendering
 │   ├── syntax/
 │   │   ├── mod.rs
@@ -1297,6 +1298,7 @@ linen/
 │   ├── ir_verify.rs
 │   ├── bytecode_verify.rs
 │   ├── vm.rs
+│   ├── engine.rs              # executable/Engine/offline host contracts (7D)
 │   ├── wav.rs
 │   ├── cli.rs
 │   ├── differential.rs
@@ -1337,14 +1339,15 @@ linen/
 | `bytecode` | Инструкции, codegen, verifier, optional debug origin | Содержать DSP-формулы или объявлять преждевременный stable ABI |
 | `dsp` | Числовые алгоритмы и state transitions | Знать о lexer/parser/CLI/host I/O |
 | `vm` | Registers, buffers, dispatch, node state | Принимать решения о типах исходного языка или зависеть от WAV/plugin host |
-| `render` | Текущий offline render loop, WAV, runtime diagnostics; после 7D — consumer Engine | Изменять семантику узлов или владеть audio device |
-| `api` | CompileSession, удобная композиция стадий; после 7D — `ExecutableProgram`/Engine facade | Дублировать логику стадий, скрывать глобальное состояние или открывать device |
+| `engine` | Opaque executable, EngineConfig, preallocated Engine lifecycle и structured execution errors | Выполнять compilation/lowering, WAV/device/GUI I/O или добавлять собственную DSP semantics |
+| `render` | Offline Engine render loop, WAV, runtime diagnostics | Создавать Engine в explicit host path, изменять семантику узлов или владеть audio device |
+| `api` | CompileSession, check/compile/executable composition и facade re-exports | Дублировать логику стадий, скрывать глобальное состояние или открывать device |
 | `main` | Args, exit codes, файлы, host boundary; после 7E — reference device lifecycle | Содержать логику компилятора или DSP в callback |
 
 Разрешённая цепочка зависимостей:
 
 ```text
-source ← diagnostic ← syntax ← module ← sema ← ir ← bytecode ← vm ← render ← api ← main
+source ← diagnostic ← syntax ← module ← sema ← ir ← bytecode ← vm ← engine ← render ← api ← main
 
 dsp ← vm
 ```
@@ -1576,30 +1579,52 @@ render(program, config, Write)
 - CLI является тонкой обёрткой и единственным текущим host boundary для чтения `.ln`;
 - внутренние AST/IR не экспортируются как стабильный публичный API без необходимости.
 
-#### 5.8.1. `ExecutableProgram`, `Engine` и hosts — цель 7D
+#### 5.8.1. `ExecutableProgram`, `Engine` и hosts — этап 7D
 
-Логическая схема, а не окончательный Rust signature:
+Execution boundary использует отдельный `engine` слой между VM и offline host. Нестабильный Rust facade включает:
 
 ```text
-compile(source_set, config) -> ExecutableProgram | diagnostics
-ExecutableProgram::create_engine(execution_config) -> Engine | error
+compile_executable(source, RenderConfig)
+compile_executable_with_config(logical_name, source, CompileConfig, RenderConfig)
+compile_executable_modules(source_set, CompileConfig, RenderConfig)
+compile_executable_modules_with(provider, entry, CompileConfig, RenderConfig)
+    -> owning outcome<ExecutableProgram> | configuration error
+
+ExecutableProgram::create_engine(EngineConfig) -> Result<Engine<'_>, EngineCreateError>
 Engine::reset()
-Engine::render_into(output_block) -> status
+Engine::render_into(&mut [f32]) -> Result<(), EngineRuntimeError>
+render_offline(&mut Engine, Write, max_output_seconds) -> Result<RenderReport, RenderError>
 ```
 
-Реализация обязана обеспечить:
+`ExecutableProgram` opaque для unchecked mutation: он приватно владеет уже проверенным `CompiledProgram`, предоставляет immutable `as_compiled()` metadata/artifact access и controlled `strip_debug_info()`, но не public unchecked constructor или mutable bytecode access. Новые compile functions используют обычный source/module pipeline и IR/bytecode/origin verifiers. Их outcomes сохраняют `SourceMap`, `SymbolStorage` и существующие source/provider/internal error variants. Существующие `compile*`/`CompiledProgram`/`create_vm` остаются нестабильным низкоуровневым API для verifier/reference/VM tests и не становятся stable ABI.
 
-- `ExecutableProgram` opaque для непроверенного bytecode mutation и содержит validated code/resources/metadata;
-- конфигурация sample rate, voice capacity, delay/probe limits и capabilities проверяется до allocations/start;
-- `Engine` владеет preallocated per-call/per-voice state и не делает скрытого I/O;
-- output layout, block limits, event input, runtime error/poison/reset и nonfinite diagnostics явно специфицированы;
-- offline и realtime вызывают один execution path для одинаковых input/config;
-- host-specific buffering, device underruns и file errors не подменяют DSP diagnostics;
-- stable serialized bytecode и загрузчик непроверенных artifacts не создаются попутно;
-- event, voice и probe API не получают placeholders до фактических этапов 8–9;
-- allocations измеряются отдельно для compile, Engine creation и steady-state render.
+`EngineConfig` содержит:
 
-WAV writer остаётся offline host concern. Audio device host владеет device lifecycle. Будущие VST3 и embedded hosts используют тот же Engine, но имеют собственные artifact/config constraints. Существующий `CompiledProgram`/VM facade остаётся действующим до миграции 7D; судьба `run` фиксируется CLI compatibility ADR этим этапом.
+```text
+sample_rate: u32 = 48_000
+block_size: usize = 128
+max_delay_buffer_bytes: usize = 64 MiB
+max_vm_memory_bytes: usize = 64 MiB
+```
+
+- Sample rate фиксируется в executable при compilation/lowering, поскольку `delay` уже содержит checked static frames. `EngineConfig.sample_rate` обязан совпадать с ним; mismatch возвращает `EngineCreateError::SampleRateMismatch` до VM allocations. Re-lowering и resampling при creation отсутствуют.
+- Invalid rate/zero block используют существующий `VmConfigError` и CLI `E4000`. `EngineConfig.block_size` и memory budgets MAY отличаться от сохранённого compile-time `RenderConfig`; block size является maximum frames конкретного Engine.
+- Creation порядок: config validation → sample-rate match → source-aware `ir::verify_delay_budget` с `EngineConfig.max_delay_buffer_bytes` → VM structural/size/resource checks → allocations. Compile-time `RenderConfig.max_delay_buffer_bytes` также применяется как прежде, поэтому effective delay usage проходит обе проверки. Creation-time превышение возвращает `EngineCreateError::Diagnostic` с существующей `E4004`, точным seconds SourceId/span и inner-to-outer origins. Non-delay `E4005` и size overflow остаются source-free.
+- Текущая VM поддерживает все существующие bytecode capabilities; structural verifier повторно проверяет code при создании. Limited target selector, voice capacity, probe limits, event input и placeholders соответствующих API до этапов 8–9 не создаются.
+
+`Engine<'program>` заимствует executable artifacts и владеет preallocated `Vm<'program>` без self-referential ownership, `unsafe` или скрытого cloning. Он предоставляет `program()`, `config()`, `sample_index()`, `reset()` и `render_into()`. Несколько Engines одного executable имеют полностью независимое mutable state. `EngineRuntimeError` является alias `VmRuntimeError`, сохраняя structured instruction/state/frame indices. Engine представляет непрерывный stream и не завершается автоматически по `render.render_samples`; finite duration принадлежит offline host, который вызывает ровно declared frames. Повторный render с начального состояния требует явного `reset()` или нового Engine.
+
+Engine не добавляет второго DSP contract:
+
+- mono samples и interleaved stereo, frame-based block limits, empty no-op и pre-dispatch odd/oversized validation соответствуют §5.7 и ADR 0014;
+- любая dispatch error poison Engine до `reset`; последующий empty/nonempty call возвращает `Poisoned` без dispatch/allocation. Pre-dispatch validation не poison и не продвигает state/index;
+- failed block не копируется в caller slice и не продвигает absolute index; partial internal state не является transactional rollback;
+- `reset()` очищает poison, registers и все oscillator/noise/filter/delay/feedback states и сбрасывает absolute frame index;
+- steady-state render/reset/poison response не выделяют память и не выполняют filesystem/network/environment/console/clock I/O.
+
+`render_offline` принимает уже созданный Engine и не выполняет compile/create. Он применяет explicit `max_output_seconds` до записи, выделяет один interleaved scratch и `BufWriter`, сохраняет streaming PCM16/RIFF, checked sizes, explicit flush и retained-origin `E4001` diagnostics. Host write/flush errors остаются `RenderError::Io` и не подменяют первый DSP diagnostic. Прежний `render(&CompiledProgram, writer)` остаётся compatibility wrapper: создаёт Engine из сохранённого `RenderConfig` и вызывает тот же offline loop. Production CLI использует явные compile → create_engine → render_offline стадии.
+
+WAV writer остаётся offline host concern. Audio device host владеет device lifecycle. Будущие realtime/VST3/embedded hosts используют тот же Engine, но имеют собственные artifact/config constraints. Stable serialized bytecode и загрузчик непроверенных artifacts не создаются. Allocations измеряются отдельно для compile, Engine creation и steady-state render. Подробности и alternatives — ADR 0027.
 
 #### 5.8.2. Minimal realtime output — цель 7E
 
@@ -1644,7 +1669,7 @@ MUST:
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1. Пустые ADR-заготовки без решения текущего этапа не создаются.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D. Пустые ADR-заготовки без решения текущего этапа не создаются.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1840,19 +1865,19 @@ Graph construction: GraphValue<NodeId>
 
 ### 6.1. CLI
 
-Реализованные команды:
+CLI scenarios:
 
 ```bash
 linen check input.ln
-linen run input.ln --output output.wav
-linen run input.ln --output output.wav --sample-rate 48000 --block-size 128
-linen run input.ln --output output.wav --max-seconds 3600 --force
+linen render input.ln --output output.wav
+linen render input.ln --output output.wav --sample-rate 48000 --block-size 128
+linen render input.ln --output output.wav --max-seconds 3600 --force
+linen run input.ln --output output.wav  # совместимый alias render
 ```
 
 Целевые команды, которые не реализованы и не должны объявляться работающими до соответствующих этапов:
 
 ```bash
-linen render input.ln --output output.wav  # цель 7D
 linen play input.ln                        # цель 7E
 linen inspect tokens input.ln              # цель 9C
 linen inspect ast input.ln                 # цель 9C
@@ -1860,25 +1885,25 @@ linen inspect ir input.ln                  # цель 9C
 linen inspect bytecode input.ln            # цель 9C
 ```
 
-`check` остаётся source-checking сценарием, `render` — offline host, `play` — reference realtime host. Точная compatibility policy существующего `run` определяется 7D без молчаливого удаления или переименования.
+`check` остаётся source-checking сценарием, `render` — offline host, `play` — reference realtime host. Этап 7D вводит `render` как каноническую offline command. Существующий `run` сохраняется как alias с тем же parser, options, stdout report, diagnostics, WAV и exit codes; deprecation warning не добавляется. Фактический implementation status фиксируется в §0/§9, а не выводится из наличия этого контракта.
 
 Правила:
 
-- `--output` обязателен для `run`;
+- `--output` обязателен для `render` и `run`;
 - `--sample-rate` по умолчанию `48000`, допустимый диапазон `8000..=384000`;
 - `--block-size` по умолчанию `128`. На этапе 2 допустимо любое ненулевое значение, представимое как `usize`, включая `1`, `3`, `64`, `128`, `256`; посемпловый interpreter не меняет алгоритм от block size. С появлением VM допустимый диапазон уточняется её контрактом, но обязан включать перечисленные значения;
 - `--max-seconds` по умолчанию `600`, принимает `u64` и переопределяет защитный лимит длительности; `0` допустим и запрещает любой положительный render;
 - некорректные numeric values для `--sample-rate`, `--block-size` и `--max-seconds` — source-free `E4000` с exit code `2`; отсутствующие/duplicate options и unknown flags — обычная usage error с exit code `2`;
 - `--force` требуется для перезаписи существующего файла; попытка перезаписи без него — `E5000` с exit code `2`;
 - успешный `check` ничего не печатает;
-- успешный `run` печатает в stdout короткий report: output path, samples, sample rate и duration;
+- успешный `render`/`run` печатает в stdout короткий report: output path, samples, sample rate и duration;
 - diagnostics идут в stderr, machine-readable output и `inspect` — в stdout;
-- на этапах 1 и 1A `check` выполнял только lexer, parser и структурные проверки из §4.3. Начиная с этапа 2 `check` также выполняет name/type/duration checks с sample rate 48 000 Гц, но не применяет protective max-seconds;
+- на этапах 1 и 1A `check` выполнял только lexer, parser и структурные проверки из §4.3. Начиная с этапа 2 `check` также выполняет name/type/duration checks с sample rate 48 000 Гц, но не применяет protective max-seconds и не создаёт Engine;
 - ошибка исходника, типов или рендера даёт exit code `1`; ошибка использования, конфигурации `E4000` или чтения UTF-8 файла — exit code `2`, файловая ошибка использует `E5000`;
 - человекочитаемая source diagnostic содержит код, logical source name и 1-based line/column primary span; однофайловый CLI использует `file_name`, а не absolute/canonical path. Файловая `E5000` может содержать фактический путь как host I/O diagnostic. Source-free `E4000`/`E5000` не получают искусственный span. Полное оформление не является стабильным snapshot-контрактом;
 - module source loading реализована в 7A без package CLI и новых flags. Entry CLI argument задаёт physical entry и logical root его parent; imports загружаются importer-relative через host provider с canonical paths §4.14. Missing dependency — source `E2201` с exit `1`; entry I/O и прочие dependency I/O failures — source-free `E5000` с exit `2`. Host читает каждый source в пределах оставшегося aggregate byte budget, не использует directory enumeration как semantic input и не переносит absolute paths в SourceMap. Parser/resolver logic остаётся вне `main`; `linen add/install/publish`, manifest и registry commands остаются post-0.1;
 - человекочитаемый `inspect` не является стабильным snapshot-контрактом, если явно не указано обратное;
-- `run` сначала пишет во временный файл в той же директории и переименовывает только после успешного завершения; temporary file удаляется при ошибке;
+- `render`/`run` сначала пишет во временный файл в той же директории и переименовывает только после успешного завершения; temporary file удаляется при ошибке;
 - после ошибки не остаётся видимого частичного `.wav`, а существующий destination не должен быть испорчен;
 - CLI не исполняет компиляторную логику самостоятельно.
 
@@ -2071,6 +2096,8 @@ deterministic: true
 `max_delay_buffer_bytes` — защита compile/run и VM creation от чрезмерной delay-памяти по §4.8.6. Он ограничивает сумму `frames × 4` всех delay lines, допускает ноль и не применяется `check`. Превышение — `E4004` с primary соответствующего seconds expression; значение не приводит к clamp или изменению delay frames. CLI flag в этапе 6 не добавляется.
 
 Текущий runtime всегда детерминирован; отдельного runtime switch, который мог бы отключить детерминизм, не существует. Поле `deterministic` в концептуальной модели означает инвариант, а не обязательный Rust-field до появления random. Изменение block size не меняет язык, начальное состояние или random seed. Sample rate влияет только на явно определённые time/phase conversions, включая checked delay seconds → frames.
+
+Этап 7D дополнительно вводит `EngineConfig` по §5.8.1. `RenderConfig` сохраняется как compile/legacy offline config, включая default block/memory values и `max_output_seconds`; `EngineConfig` отдельно задаёт concrete Engine block/memory limits и повторяет sample rate для checked match. `max_output_seconds` передаётся explicit `render_offline` как host limit и не входит в Engine. Нулевой `EngineConfig.max_vm_memory_bytes` отклоняет creation как `E4005`; нулевой delay budget разрешён и отклоняет любую программу с delay через `E4004`.
 
 ### 6.5. Стабильность контрактов
 
@@ -3143,20 +3170,35 @@ Transitional Rust-сигнатуры могут уточняться челов�
 
 ### Этап 7D — `ExecutableProgram`, `Engine` и offline host
 
-**Статус:** цель 0.1, не реализован.
+**Статус:** завершён 2026-12-11 по спецификации 0.15.0 и ADR 0027. Executable/Engine/offline host, canonical `render`, совместимый `run`, independent reference/WAV/partition/reset/config и separate allocation acceptance реализованы. Debug/release — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий этап — 7E по отдельной задаче.
 
 Ввести opaque validated executable handle и preallocated Engine lifecycle по §5.8.1. Проверка execution config/resources происходит до allocations/start. Event input не имитируется до 8C.
+
+**Production:**
+
+- добавить `engine` layer, opaque `ExecutableProgram`, `EngineConfig`, borrowing `Engine` и structured creation/runtime errors;
+- добавить single/module/provider `compile_executable*` facade с owning outcomes, сохранив низкоуровневый `CompiledProgram`/VM test API;
+- перевести offline WAV на explicit `render_offline(&mut Engine, ...)`; legacy `render` становится wrapper над тем же Engine;
+- добавить canonical `linen render` и сохранить `linen run` как alias без warning и изменения прежних flags/stdout/diagnostics/exit codes;
+- проверить sample-rate match, independent block/memory config, source-aware delay budget, non-delay budget и все runtime/reset/poison/layout cases;
+- измерить allocations отдельно для compile, Engine creation и steady-state render.
+
+**Агенту можно по явной задаче полной реализации:** изменить только `src/engine.rs`, `src/api.rs`, `src/lib.rs`, `src/render/mod.rs`, `src/main.rs`, SPEC/current docs и tests/fixtures/test-support по согласованному allowlist. Временные заглушки не создаются; VM/DSP/IR/bytecode algorithms, dependencies и future-stage APIs не входят в diff.
 
 **DoD:**
 
 - существующий execution path переведён на общий Engine; Typed AST reference остаётся независимым oracle;
-- `reset`, `render_into`, block/output layout и VM poison/error contract описаны без скрытых режимов;
-- offline WAV renderer стал consumer Engine; WAV bytes/PCM semantics сохранены;
-- `linen check` и `linen render` используют разные стадии общего pipeline;
-- судьба существующего `run` зафиксирована в CLI compatibility ADR/документации;
+- `ExecutableProgram` opaque для unchecked mutation; single/module/provider compile и independent Engines работают;
+- `reset`, `render_into`, block/output layout и VM poison/error contract описаны и проверены без скрытых режимов;
+- sample-rate mismatch, invalid config, delay/VM budgets и overflow отклоняются до соответствующих allocations с typed/source-aware errors;
+- offline WAV renderer стал consumer Engine; WAV bytes/PCM/I/O/flush semantics сохранены;
+- `linen check` и `linen render` используют разные стадии общего pipeline; `run` остаётся совместимым alias;
 - отсутствуют обязательный serialized bytecode file и преждевременный stable ABI;
 - одинаковый source/config и фактически поддерживаемые inputs дают одинаковый PCM через прежний reference path там, где он сохранён, и новый offline host;
-- allocations измеряются отдельно для compile/create/render.
+- allocations измеряются отдельно для compile/create/render;
+- нет placeholders/ignored tests; полный debug/release/general/compatibility/static/doctest/rustdoc набор прошёл, фактические результаты записаны в stage report.
+
+Подробный контракт, allowlist и приёмка: `docs/development/stages/stage-07d-executable-engine-offline-host.md`; решение: ADR 0027.
 
 ### Этап 7E — Minimal realtime output
 
@@ -3365,7 +3407,7 @@ Post-0.1 gates:
 - 6H.4 config consistency: `CompileSession::check` явно использует 48 000 Hz и не применяет protective output/delay/VM memory limits. `compile`, `create_vm` и `render` используют один сохранённый `RenderConfig`, включая sample rate, block size и оба memory budgets. Новых CLI flags нет; `check` остаётся 48 000 Hz, а `run` использует выбранный sample rate.
 - Modules 7A: `CompileConfig.modules = ModuleLimits { max_modules = 128, max_depth = 32 }`. Entry входит в module count и имеет depth 0; ровно N modules/edges разрешено, следующий даёт `E1105`/`E1106`. Существующие `max_source_bytes = 16 MiB`, `ParserConfig.max_tokens = 100_000` и `max_nodes = 10_000` являются суммарными budgets всех loaded modules: imports считаются одним AST node, export modifier отдельным node не является. Unreachable supplied files не расходуют budgets. `ParserConfig.max_depth = 128` остаётся per-expression structural limit и не суммируется между modules. Function expansion evaluator общий для typed module graph. Все сложения/remaining-budget вычитания checked; diagnostics и spans определяются §6.2.
 - Structured graphs 7B: `CompileConfig.patterns = PatternLimits { max_analysis_steps = 100_000 }`. Каждый visited source/synthesized pattern-matrix cell расходует один шаг до соответствующей работы/allocation. Ровно N шагов разрешено, следующий возвращает `E2306` на полный match. Ноль допускает analysis без cells и отклоняет первый cell. Pattern matrices не материализуют Cartesian product configurations; recursive type references запрещены, а checked AST depth/node limits ограничивают исходные patterns. Analysis выполняется один раз на checked match; concrete arm selection не перезапускает pattern budget.
-- Engine 7D+: voice capacity, delay/probe limits и capabilities проверяются до allocations/start; combined delay+probe+voice+audio usage ограничивается явно.
+- Engine 7D: `EngineConfig` sample rate совпадает с executable, block size > 0, delay и non-delay VM budgets проверяются до соответствующих allocations по §5.8.1. Текущие structural verifier/VM покрывают все существующие capabilities. Voice/probe limits и combined future resource usage появляются только вместе с реальными features этапов 8–9; placeholder fields не создаются.
 - Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
 
@@ -3511,18 +3553,28 @@ Post-0.1 gates:
 
 ## 14. Ближайший практический порядок действий
 
-1. Сохранить исторические отчёты этапов 0–7C и существующие ADR. Их historical verification results не переписываются как current-HEAD results; фактическая текущая приёмка находится в активных current-state documents.
-2. **6H, 7A, 7B, 7C и corrective 7C.1 завершены.** Следующий и только текущий production-этап — **7D**; он требует отдельной задачи и allowlist. Спецификация 0.14.0 и ADR 0026 реализованы и приняты. Engine, events, PM, voices и probes остаются последующими этапами.
+1. Сохранить исторические отчёты этапов 0–7D и существующие ADR. Их historical verification results не переписываются как current-HEAD results; фактическая текущая приёмка находится в активных current-state documents.
+2. **6H, 7A, 7B, 7C, corrective 7C.1 и 7D завершены.** Следующий и только текущий production-этап — **7E**; он требует отдельной задачи и allowlist. Спецификация 0.15.0 и ADR 0027 реализованы и приняты. Realtime backend, events, PM, voices и probes остаются последующими этапами.
 3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
-6. В 7D отдельно решить exact Rust API и compatibility существующего `run`; в 7E — reference audio backend и support matrix. До этого не выбирать библиотеку или объявлять `render`/`play` работающими.
+6. В 7D exact Rust API и compatibility `run` зафиксированы ADR 0027: `render` canonical, `run` — полностью совместимый alias, sample rate связан compile/create match check. В 7E отдельно выбираются reference audio backend и support matrix; нельзя объявлять `play` работающим до его реализации.
 7. 7C завершил numeric gate и добавил только dual pure `gain`/`mix` без native deletion. Oscillator/PM source ownership по-прежнему требует решения, совместимого с ADR 0024. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
 8. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity.
 9. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
 10. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.15.0 — 2026-12-11
+
+- Изменение: детализирован этап 7D и принят ADR 0027. Добавлены opaque `ExecutableProgram`, borrowing preallocated `Engine`, `EngineConfig`, explicit `render_offline` и executable compile facade. Sample rate фиксируется при compilation и проверяется при `create_engine`; block size и memory budgets принадлежат конкретному Engine. `linen render` становится canonical offline command, а `run` сохраняется как полностью совместимый alias без warning.
+- Причина: отделить validated executable и preallocated execution от WAV/CLI hosts до realtime 7E, не смешивая sample-rate-dependent lowering с Engine creation и не ломая существующие low-level tests/CLI.
+- Затронутые контракты: §5.1/§5.3/§5.4/§5.8.1, §6.1/§6.4/§6.5, §7/§9 (7D), §10.1 и §14. Source language, DSP equations, VM poison/error semantics, diagnostics codes/spans и PCM16 conversion сохраняются.
+- Совместимость: прежние `.ln` programs, WAV bytes и `run` flags/stdout/stderr/exit codes сохраняются. Help/usage text расширяется командой `render`. Нестабильный Rust facade расширяется; `CompiledProgram`/direct VM остаются низкоуровневым test API. Sample-rate mismatch является новой typed config error; re-lowering/resampling и serialized stable ABI не добавляются.
+- Новые/изменённые тесты: executable single/module/provider compile, config/resource rejection, independent Engines, mono/stereo partitions/reset/poison, source-aware offline diagnostics, reference/WAV parity, real CLI `render`/`run`/`check` и separate compile/create/render allocation measurements.
+- Production-приёмка 2026-12-11: реализованы opaque executable, borrowing preallocated Engine, checked config/resources, single/module/provider compile, explicit offline host и CLI `render`/`run`. Independent PCM reference, exact diagnostics, generated partitions/reset, atomic output и separate compile/create/render allocation measurements прошли. Финальный corpus — **431 integration + 8 allocation tests (439 total)** в debug и release, 0 failed/ignored; fmt/clippy/doctest/rustdoc/diff checks успешны. Placeholders и ignored tests отсутствуют. Этап 7D завершён, следующий — 7E.
+- Связанные ADR: `0027`; дополняются `0005`, `0014`, `0020`, `0021`.
 
 ### 0.14.0 — 2026-12-11
 

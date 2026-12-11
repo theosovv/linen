@@ -6,7 +6,7 @@ use linen::sema::{
     TypedTopDecl,
 };
 use linen::syntax::{BinaryOp, DurationUnit, Identifier};
-use linen::{SourceMap, SourceSpan, compile};
+use linen::{RenderConfig, SourceMap, SourceSpan, compile, compile_executable, render_offline};
 use reference::ReferenceInterpreter;
 
 fn program_with_frequency(frequency: f64) -> TypedProgram {
@@ -137,5 +137,33 @@ fn adr_0009_reference_matches_production_without_sharing_dsp() {
             .next_sample(index as u64, 48_000)
             .expect("reference sample should be finite");
         assert_close(*actual, expected, index);
+    }
+}
+
+#[test]
+fn spec_9_stage7d_offline_engine_matches_independent_reference_pcm() {
+    let program = compile_executable(
+        "let out = sine(480) * 0.1; render 1ms;",
+        RenderConfig {
+            block_size: 3,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .expect("the reference comparison source must compile");
+    let mut engine = program.create_engine(Default::default()).unwrap();
+    let mut wav = Vec::new();
+    render_offline(&mut engine, &mut wav, 600).expect("offline Engine rendering must succeed");
+    let mut reference = ReferenceInterpreter::new(&program.as_compiled().typed);
+
+    for frame in 0..48 {
+        let expected = reference
+            .next_sample(frame, 48_000)
+            .expect("the independent reference sample must be finite");
+        let expected_pcm = (expected.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        let offset = 44 + frame as usize * 2;
+        let actual_pcm = i16::from_le_bytes([wav[offset], wav[offset + 1]]);
+        assert_eq!(actual_pcm, expected_pcm, "frame {frame}");
     }
 }

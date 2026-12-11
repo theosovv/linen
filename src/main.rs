@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use linen::{
-    CompileConfig, Diagnostic, ErrorCode, ModuleCompileError, ModuleError, ModulePath,
-    ModuleProviderError, ModuleSourceProvider, RenderConfig, RenderConfigError, SourceMap,
+    CompileConfig, Diagnostic, EngineConfig, EngineCreateError, ErrorCode, ModuleCompileError,
+    ModuleError, ModulePath, ModuleProviderError, ModuleSourceProvider, RenderConfig,
+    RenderConfigError, SourceMap,
 };
 
 const HELP: &str = concat!(
@@ -22,6 +23,7 @@ const HELP: &str = concat!(
     "  linen --help\n",
     "  linen --version\n",
     "  linen check <input.ln>\n",
+    "  linen render <input.ln> --output <output.wav> [--sample-rate <hz>] [--block-size <n>] [--max-seconds <n>] [--force]\n",
     "  linen run <input.ln> --output <output.wav> [--sample-rate <hz>] [--block-size <n>] [--max-seconds <n>] [--force]\n"
 );
 
@@ -42,10 +44,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         [command, path] if command == "check" => run_check(Path::new(path)),
-        [command, arguments @ ..] if command == "run" => run_from_args(arguments),
+        [command, arguments @ ..] if command == "render" || command == "run" => {
+            render_from_args(command, arguments)
+        }
         _ => {
             eprint!(
-                "error: expected --help, --version, check <input.ln>, or run <input.ln> --output <output.wav>\n\n{HELP}"
+                "error: expected --help, --version, check <input.ln>, or render/run <input.ln> --output <output.wav>\n\n{HELP}"
             );
             ExitCode::from(2)
         }
@@ -83,8 +87,8 @@ fn run_check(path: &Path) -> ExitCode {
     }
 }
 
-fn run_from_args(arguments: &[OsString]) -> ExitCode {
-    let options = match RunOptions::parse(arguments) {
+fn render_from_args(command: &OsStr, arguments: &[OsString]) -> ExitCode {
+    let options = match OfflineOptions::parse(command, arguments) {
         Ok(options) => options,
         Err(ArgumentError::Usage(message)) => {
             eprint!("error: {message}\n\n{HELP}");
@@ -100,10 +104,10 @@ fn run_from_args(arguments: &[OsString]) -> ExitCode {
         }
     };
 
-    run_render(options)
+    render_from_options(options)
 }
 
-fn run_render(options: RunOptions) -> ExitCode {
+fn render_from_options(options: OfflineOptions) -> ExitCode {
     let compile_config = CompileConfig::default();
     let (logical_name, source) = match read_input(&options.input, compile_config.max_source_bytes) {
         Ok(input) => input,
@@ -141,7 +145,12 @@ fn run_render(options: RunOptions) -> ExitCode {
     };
     let outcome = {
         let entry = provider.entry().clone();
-        match linen::compile_modules_with(&mut provider, &entry, compile_config, options.config) {
+        match linen::compile_executable_modules_with(
+            &mut provider,
+            &entry,
+            compile_config,
+            options.config,
+        ) {
             Ok(outcome) => outcome,
             Err(error) => {
                 eprintln!("error[E4000]: {error}");
@@ -175,7 +184,60 @@ fn run_render(options: RunOptions) -> ExitCode {
         }
     };
 
-    let result = linen::render(&program, &mut temporary_file);
+    if let Err(diagnostic) =
+        linen::render::check_offline_limit(program.as_compiled(), options.config.max_output_seconds)
+    {
+        drop(temporary_file);
+        let _ = fs::remove_file(&temporary_path);
+        return source_error(&outcome.sources, &diagnostic);
+    }
+
+    let mut engine = match program.create_engine(EngineConfig::from(options.config)) {
+        Ok(engine) => engine,
+        Err(error) => {
+            drop(temporary_file);
+            let _ = fs::remove_file(&temporary_path);
+            match error {
+                EngineCreateError::Diagnostic(diagnostic) => {
+                    return source_error(&outcome.sources, &diagnostic);
+                }
+                error @ (EngineCreateError::InvalidConfiguration(_)
+                | EngineCreateError::SampleRateMismatch { .. }) => {
+                    eprintln!("error[E4000]: {error}");
+                    return ExitCode::from(2);
+                }
+                EngineCreateError::VmCreate(linen::vm::VmCreateError::InvalidConfiguration(
+                    error,
+                )) => {
+                    eprintln!("error[E4000]: {error}");
+                    return ExitCode::from(2);
+                }
+                EngineCreateError::VmCreate(linen::vm::VmCreateError::SizeOverflow) => {
+                    eprintln!("error[E4002]: VM buffer sizes overflow usize");
+                    return ExitCode::from(2);
+                }
+                EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {
+                    requested,
+                    limit,
+                }) => {
+                    eprintln!(
+                        "error[E4005]: VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
+                    );
+                    return ExitCode::from(2);
+                }
+                error => {
+                    eprintln!("internal error: {error}");
+                    return ExitCode::from(3);
+                }
+            }
+        }
+    };
+
+    let result = linen::render_offline(
+        &mut engine,
+        &mut temporary_file,
+        options.config.max_output_seconds,
+    );
     let flush_result = if result.is_ok() {
         temporary_file.flush()
     } else {
@@ -480,15 +542,15 @@ fn create_temporary_output(output: &Path) -> io::Result<(PathBuf, File)> {
     ))
 }
 
-struct RunOptions {
+struct OfflineOptions {
     input: PathBuf,
     output: PathBuf,
     config: RenderConfig,
     force: bool,
 }
 
-impl RunOptions {
-    fn parse(arguments: &[OsString]) -> Result<Self, ArgumentError> {
+impl OfflineOptions {
+    fn parse(command: &OsStr, arguments: &[OsString]) -> Result<Self, ArgumentError> {
         let mut input = None;
         let mut output = None;
         let mut sample_rate = None;
@@ -548,9 +610,10 @@ impl RunOptions {
                     argument.to_string_lossy()
                 )));
             } else if input.is_some() {
-                return Err(ArgumentError::Usage(
-                    "run accepts exactly one input file".into(),
-                ));
+                return Err(ArgumentError::Usage(format!(
+                    "{} accepts exactly one input file",
+                    command.to_string_lossy()
+                )));
             } else {
                 input = Some(PathBuf::from(argument));
             }

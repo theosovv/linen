@@ -26,6 +26,7 @@ pub mod api;
 pub mod bytecode;
 pub mod diagnostic;
 pub mod dsp;
+pub mod engine;
 pub mod ir;
 pub mod module;
 pub mod render;
@@ -37,15 +38,18 @@ pub mod vm;
 pub use api::{
     CheckOutcome, CompileConfig, CompileError, CompileOutcome, CompileSession, ModuleCheckOutcome,
     ModuleCompileError, ModuleCompileOutcome, ModuleError, SessionError, check, check_modules,
-    check_modules_with, check_with_config, compile, compile_modules, compile_modules_with,
-    compile_with_config, create_vm,
+    check_modules_with, check_with_config, compile, compile_executable, compile_executable_modules,
+    compile_executable_modules_with, compile_executable_with_config, compile_modules,
+    compile_modules_with, compile_with_config, create_vm,
 };
 pub use diagnostic::{
     Diagnostic, DiagnosticLabel, DiagnosticRenderError, ErrorCode, Severity, render_diagnostic,
 };
-pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};
-pub use render::{
-    CompiledProgram, RenderConfig, RenderConfigError, RenderError, RenderReport, render,
+pub use engine::{
+    CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineRuntimeError,
+    ExecutableProgram, RenderConfig, RenderConfigError,
 };
+pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};
+pub use render::{RenderError, RenderReport, render, render_offline};
 pub use source::{InvalidSpan, LineColumn, SourceFile, SourceId, SourceMap, SourceSpan};
 pub use syntax::Program;

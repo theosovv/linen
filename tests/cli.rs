@@ -67,6 +67,7 @@ fn help_flags_print_help() {
         assert!(stdout(&output).contains("linen "));
         assert!(stdout(&output).contains("  linen --version"));
         assert!(stdout(&output).contains("  linen check <input.ln>"));
+        assert!(stdout(&output).contains("  linen render <input.ln> --output <output.wav>"));
         assert!(stdout(&output).contains("  linen run <input.ln> --output <output.wav>"));
         assert!(stderr(&output).is_empty());
     }
@@ -94,7 +95,7 @@ fn unsupported_arguments_are_a_usage_error() {
     assert!(stdout(&output).is_empty());
     assert!(
         stderr(&output).starts_with(
-            "error: expected --help, --version, check <input.ln>, or run <input.ln> --output <output.wav>\n"
+            "error: expected --help, --version, check <input.ln>, or render/run <input.ln> --output <output.wav>\n"
         )
     );
 }
@@ -254,26 +255,28 @@ fn assert_no_temporary_files(source: &TempSource) {
 }
 
 #[test]
-fn spec_6_1_run_validates_required_and_duplicate_arguments_before_io() {
-    for arguments in [
-        vec!["run"],
-        vec!["run", "input.ln"],
-        vec!["run", "--output", "out.wav"],
-        vec!["run", "input.ln", "--output", "out.wav", "--unknown"],
-        vec![
-            "run",
-            "input.ln",
-            "--output",
-            "out.wav",
-            "--sample-rate",
-            "48000",
-            "--sample-rate",
-            "48000",
-        ],
-    ] {
-        let output = run(&arguments);
-        assert_eq!(output.status.code(), Some(2), "arguments: {arguments:?}");
-        assert!(stdout(&output).is_empty());
+fn spec_6_1_render_and_run_validate_required_and_duplicate_arguments_before_io() {
+    for command in ["render", "run"] {
+        for arguments in [
+            vec![command],
+            vec![command, "input.ln"],
+            vec![command, "--output", "out.wav"],
+            vec![command, "input.ln", "--output", "out.wav", "--unknown"],
+            vec![
+                command,
+                "input.ln",
+                "--output",
+                "out.wav",
+                "--sample-rate",
+                "48000",
+                "--sample-rate",
+                "48000",
+            ],
+        ] {
+            let output = run(&arguments);
+            assert_eq!(output.status.code(), Some(2), "arguments: {arguments:?}");
+            assert!(stdout(&output).is_empty());
+        }
     }
 }
 
@@ -288,11 +291,26 @@ fn spec_6_4_invalid_numeric_render_options_are_e4000_exit_2() {
         ("--max-seconds", "-1"),
         ("--max-seconds", "abc"),
     ] {
-        let output = run(&["run", "missing.ln", "--output", "unused.wav", option, value]);
-        assert_eq!(output.status.code(), Some(2), "{option} {value}");
-        assert!(stdout(&output).is_empty());
-        assert!(stderr(&output).contains("error[E4000]"), "{option} {value}");
-        assert!(stderr(&output).contains(value), "{option} {value}");
+        for command in ["render", "run"] {
+            let output = run(&[
+                command,
+                "missing.ln",
+                "--output",
+                "unused.wav",
+                option,
+                value,
+            ]);
+            assert_eq!(output.status.code(), Some(2), "{command} {option} {value}");
+            assert!(stdout(&output).is_empty());
+            assert!(
+                stderr(&output).contains("error[E4000]"),
+                "{command} {option} {value}"
+            );
+            assert!(
+                stderr(&output).contains(value),
+                "{command} {option} {value}"
+            );
+        }
     }
 }
 
@@ -1005,4 +1023,116 @@ fn spec_6_2_stage7c1_unknown_stdlib_distinguishes_missing_and_local_conflict() {
     assert_eq!(conflict.status.code(), Some(2));
     assert!(stdout(&conflict).is_empty());
     assert!(stderr(&conflict).contains("error[E2204]"));
+}
+
+#[test]
+fn spec_9_stage7d_render_and_run_alias_have_identical_cli_contract() {
+    let source = TempSource::new("engine-alias", "let out = sine(480); render 1ms;");
+    let wav_path = output_path(&source, "alias.wav");
+    let input = source.path().to_str().unwrap();
+    let output = wav_path.to_str().unwrap();
+
+    let render = run(&["render", input, "--output", output, "--block-size", "3"]);
+    assert!(render.status.success(), "stderr: {}", stderr(&render));
+    let render_wav = fs::read(&wav_path).expect("render must create the WAV");
+
+    let legacy = run(&[
+        "run",
+        input,
+        "--output",
+        output,
+        "--block-size",
+        "3",
+        "--force",
+    ]);
+    assert!(legacy.status.success(), "stderr: {}", stderr(&legacy));
+    let legacy_wav = fs::read(&wav_path).expect("run must replace the WAV through the same host");
+
+    assert_eq!(render_wav, legacy_wav);
+    assert_eq!(render_wav.len(), 44 + 48 * 2);
+    assert_eq!(&render_wav[..4], b"RIFF");
+    assert_eq!(legacy.status.code(), render.status.code());
+    assert_eq!(stdout(&legacy), stdout(&render));
+    assert_eq!(stderr(&legacy), "");
+    assert_eq!(stderr(&render), "");
+    assert!(stdout(&legacy).contains("samples: 48"));
+    assert!(stdout(&legacy).contains("sample rate: 48000 Hz"));
+    assert!(stdout(&legacy).contains("duration: 0.001 s"));
+    assert!(!stdout(&legacy).contains("warning"));
+    assert_no_temporary_files(&source);
+}
+
+#[test]
+fn spec_9_stage7d_check_and_render_use_different_pipeline_stages() {
+    let source = TempSource::new("engine-check", "let out = 0; render 601s;");
+    let input = source.path().to_str().unwrap();
+    let check = run(&["check", input]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    assert!(stdout(&check).is_empty());
+    assert!(stderr(&check).is_empty());
+
+    let wav_path = output_path(&source, "limited.wav");
+    let render = run(&["render", input, "--output", wav_path.to_str().unwrap()]);
+    assert_eq!(render.status.code(), Some(1));
+    assert!(stdout(&render).is_empty());
+    assert!(stderr(&render).contains("error[E4003]"));
+    assert!(!wav_path.exists());
+    assert_no_temporary_files(&source);
+}
+
+#[test]
+fn spec_9_stage7d_render_runtime_failure_preserves_existing_output() {
+    let source = TempSource::new(
+        "engine-atomic",
+        include_str!("../fixtures/invalid/stage-02-runtime-nonfinite.ln"),
+    );
+    let wav_path = output_path(&source, "existing.wav");
+    fs::write(&wav_path, b"original").expect("the existing output should be written");
+    let render = run(&[
+        "render",
+        source.path().to_str().unwrap(),
+        "--output",
+        wav_path.to_str().unwrap(),
+        "--force",
+    ]);
+
+    assert_eq!(render.status.code(), Some(1));
+    assert!(stdout(&render).is_empty());
+    assert!(stderr(&render).contains("error[E4001]"));
+    assert!(stderr(&render).contains("sample index: 0"));
+    assert_eq!(fs::read(&wav_path).unwrap(), b"original");
+    assert_no_temporary_files(&source);
+}
+
+#[test]
+fn spec_6_2_stage7d_render_limit_precedes_engine_memory_errors() {
+    let source = TempSource::new("duration-priority", "let out = 0; render 2s;");
+    let wav_path = output_path(&source, "limited.wav");
+    let input = source.path().to_str().unwrap();
+    let output_path = wav_path.to_str().unwrap();
+
+    for command in ["render", "run"] {
+        let output = run(&[
+            command,
+            input,
+            "--output",
+            output_path,
+            "--max-seconds",
+            "1",
+            "--block-size",
+            "20000000",
+        ]);
+
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert!(stdout(&output).is_empty(), "{command}");
+        let error = stderr(&output);
+        assert!(error.starts_with("error[E4003]:"), "{command}: {error}");
+        assert!(
+            error.contains("duration-priority.ln:1:21"),
+            "{command}: {error}"
+        );
+        assert!(!error.contains("E4005"), "{command}: {error}");
+        assert!(!wav_path.exists(), "{command}");
+        assert_no_temporary_files(&source);
+    }
 }
