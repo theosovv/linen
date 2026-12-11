@@ -10,8 +10,8 @@ use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileError, ErrorCode, RenderConfig, compile, compile_modules,
-    compile_with_config, create_vm,
+    CompileConfig, CompileError, Engine, EngineConfig, EngineRuntimeError, ErrorCode, RenderConfig,
+    compile, compile_executable, compile_modules, compile_with_config, create_vm,
 };
 
 struct CountingAllocator;
@@ -102,6 +102,18 @@ fn exercise_vm(
         vm.render_into(&mut block[..length])?;
     }
     vm.reset();
+    Ok(())
+}
+
+fn exercise_engine(
+    engine: &mut Engine<'_>,
+    block: &mut [f32],
+    lengths: &[usize],
+) -> Result<(), EngineRuntimeError> {
+    for &length in lengths {
+        engine.render_into(&mut block[..length])?;
+    }
+    engine.reset();
     Ok(())
 }
 
@@ -339,4 +351,63 @@ fn spec_10_1_stdlib_mixing_render_and_reset_have_zero_steady_state_allocations()
     exercise_vm(&mut vm, &mut block, &lengths).expect("stdlib warm-up must succeed");
     let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
     assert_zero_allocations("stdlib mixing", measurement);
+}
+
+#[test]
+fn spec_10_1_stage7d_compile_create_and_engine_render_are_measured_separately() {
+    let _guard = test_lock();
+    let source = include_str!("../fixtures/valid/stage-06-delay.ln");
+    let compile_measurement = measure(|| {
+        compile_executable(source, RenderConfig::default())
+            .expect("the default render configuration is valid")
+    });
+    let compile_allocations = compile_measurement.after - compile_measurement.before;
+    assert!(
+        compile_allocations > 0,
+        "compiling the graph must allocate its owned artifacts: before={}, after={}",
+        compile_measurement.before,
+        compile_measurement.after
+    );
+    let outcome = compile_measurement.result;
+    let program = outcome.result.expect("the delay fixture must compile");
+    let config = EngineConfig::default();
+
+    let create_measurement = measure(|| program.create_engine(config));
+    let create_allocations = create_measurement.after - create_measurement.before;
+    assert!(
+        create_allocations > 0,
+        "Engine creation must allocate its preallocated state: before={}, after={}",
+        create_measurement.before,
+        create_measurement.after
+    );
+    let mut engine = create_measurement
+        .result
+        .expect("the delay fixture must fit the default Engine budget");
+    let channels = program.as_compiled().bytecode.output.channels();
+    let mut block = vec![0.0; config.block_size * channels];
+    let lengths = [1, 7, 2, 128, 3, 0].map(|frames| frames * channels);
+
+    exercise_engine(&mut engine, &mut block, &lengths)
+        .expect("the complete Engine warm-up must succeed");
+    let render_measurement = measure(|| exercise_engine(&mut engine, &mut block, &lengths));
+    assert_zero_allocations("stage 7D Engine render/reset", render_measurement);
+
+    let mismatch_measurement = measure(|| {
+        program.create_engine(EngineConfig {
+            sample_rate: 44_100,
+            ..config
+        })
+    });
+    assert_eq!(
+        mismatch_measurement.after, mismatch_measurement.before,
+        "sample-rate mismatch must be rejected before allocations: before={}, after={}",
+        mismatch_measurement.before, mismatch_measurement.after
+    );
+    assert!(matches!(
+        mismatch_measurement.result,
+        Err(linen::EngineCreateError::SampleRateMismatch {
+            program: 48_000,
+            requested: 44_100,
+        })
+    ));
 }

@@ -3,12 +3,12 @@ use std::{error::Error, fmt};
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     bytecode::{self, BytecodeVerifyError},
+    engine::{CompiledProgram, ExecutableProgram, RenderConfig, RenderConfigError},
     ir::{self, IrVerifyError},
     module::{
         self, ModuleGraph, ModuleLimits, ModuleLoadError, ModulePath, ModuleProviderError,
         ModuleSourceProvider, ModuleSourceSet,
     },
-    render::{CompiledProgram, RenderConfig, RenderConfigError},
     sema::{self, FunctionLimits, PatternLimits, SymbolStorage, TypedModuleGraph, check_program},
     source::{SourceId, SourceMap, SourceSpan},
     syntax::{ParserConfig, Program, parse_with_config},
@@ -73,10 +73,10 @@ pub struct CheckOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CompileOutcome {
+pub struct CompileOutcome<T = CompiledProgram> {
     pub sources: SourceMap,
     pub symbols: SymbolStorage,
-    pub result: Result<CompiledProgram, CompileError>,
+    pub result: Result<T, CompileError>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,10 +87,10 @@ pub struct ModuleCheckOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ModuleCompileOutcome {
+pub struct ModuleCompileOutcome<T = CompiledProgram> {
     pub sources: SourceMap,
     pub symbols: SymbolStorage,
-    pub result: Result<CompiledProgram, ModuleCompileError>,
+    pub result: Result<T, ModuleCompileError>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -604,6 +604,67 @@ pub fn compile_modules_with<P: ModuleSourceProvider>(
         symbols: session.symbols,
         result,
     })
+}
+
+fn into_executable_outcome(outcome: CompileOutcome) -> CompileOutcome<ExecutableProgram> {
+    let CompileOutcome {
+        sources,
+        symbols,
+        result,
+    } = outcome;
+    CompileOutcome {
+        sources,
+        symbols,
+        result: result.map(ExecutableProgram::from_compiled),
+    }
+}
+
+fn into_executable_module_outcome(
+    outcome: ModuleCompileOutcome,
+) -> ModuleCompileOutcome<ExecutableProgram> {
+    let ModuleCompileOutcome {
+        sources,
+        symbols,
+        result,
+    } = outcome;
+    ModuleCompileOutcome {
+        sources,
+        symbols,
+        result: result.map(ExecutableProgram::from_compiled),
+    }
+}
+
+pub fn compile_executable(
+    source: &str,
+    render_config: RenderConfig,
+) -> Result<CompileOutcome<ExecutableProgram>, RenderConfigError> {
+    compile(source, render_config).map(into_executable_outcome)
+}
+
+pub fn compile_executable_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<CompileOutcome<ExecutableProgram>, RenderConfigError> {
+    compile_with_config(logical_name, source, config, render_config).map(into_executable_outcome)
+}
+
+pub fn compile_executable_modules(
+    supplied: &ModuleSourceSet,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    compile_modules(supplied, config, render_config).map(into_executable_module_outcome)
+}
+
+pub fn compile_executable_modules_with<P: ModuleSourceProvider>(
+    provider: &mut P,
+    entry: &ModulePath,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    compile_modules_with(provider, entry, config, render_config).map(into_executable_module_outcome)
 }
 
 pub fn create_vm(program: &CompiledProgram) -> Result<Vm<'_>, VmCreateError> {

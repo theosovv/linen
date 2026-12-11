@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, and corrective **7C.1** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → block VM → WAV`, including the explicitly imported embedded source stdlib. The next stage is **7D**, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, and **7D** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV`, including the explicitly imported embedded source stdlib and canonical offline `render`. The next stage is **7E**, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -46,6 +46,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Nominal record and variant declarations, `export type`, exact-field constructors and patterns, exhaustive graph-construction `match`, bounded pattern analysis, and static structured configuration with erased tags and containers.
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
+- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, and explicit `render_offline` over the shared VM execution path.
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
@@ -53,7 +54,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
-- `linen check` and `linen run`, including filesystem module loading, configurable sample rate/block size/render limit and atomic output publication.
+- `linen check`, canonical `linen render`, and the fully compatible `linen run` alias, including filesystem module loading, configurable sample rate/block size/render limit and atomic output publication.
 - Integration, differential, property, compatibility, allocation, doctest, formatting, lint, and documentation checks, plus an independent test-only reference implementation.
 
 The stage-6 acceptance report recorded **297 integration tests + 3 allocation tests**. Those are historical baseline results, not a substitute for the corrective reliability work below.
@@ -78,7 +79,9 @@ The 7C debug and release suites each passed **410 integration + 7 allocation tes
 
 The corrective 7C.1 debug and release suites each passed **416 integration + 7 allocation tests (423 total)** with no ignored tests. This adds root-relative stdlib imports, the embedded canonical CLI provider, arbitrary-entry-root and exact-PCM checks, identical-file acceptance, and `E2204` conflicts for differing/local unknown stdlib sources.
 
-Not implemented yet: `ExecutableProgram`/`Engine`, `render`/`play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+The 7D debug and release suites each passed **431 integration + 8 allocation tests (439 total)** with no failed or ignored tests. This includes executable/Engine creation, config/resource boundaries, independent Engines, poison/reset, generated partitions, independent reference PCM, real `render`/`run` compatibility, and separate compile/create/steady-state allocation measurements.
+
+Not implemented yet: `play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -115,44 +118,47 @@ Check and render the Beep fixture:
 
 ```bash
 cargo run -- check fixtures/valid/stage-01-beep.ln
-cargo run -- run fixtures/valid/stage-01-beep.ln --output beep.wav
+cargo run -- render fixtures/valid/stage-01-beep.ln --output beep.wav
 ```
 
 The standard-library fixture works directly through the embedded CLI provider:
 
 ```bash
-cargo run -- run fixtures/valid/stage-07c/main.ln --output mixing.wav
+cargo run -- render fixtures/valid/stage-07c/main.ln --output mixing.wav
 ```
 
 After installation, the equivalent commands are:
 
 ```bash
 linen check input.ln
-linen run input.ln --output output.wav
-linen run input.ln --output output.wav --sample-rate 48000 --block-size 128
-linen run input.ln --output output.wav --max-seconds 600 --force
+linen render input.ln --output output.wav
+linen render input.ln --output output.wav --sample-rate 48000 --block-size 128
+linen render input.ln --output output.wav --max-seconds 600 --force
+linen run input.ln --output output.wav  # compatible alias for render
 ```
 
-A successful `check` is silent. A successful `run` prints the output path, frame count, sample rate, and duration. The Beep example creates a `44 + 2 × 96000 = 192044`-byte mono PCM16 WAV.
+A successful `check` is silent. A successful `render` or `run` prints the output path, frame count, sample rate, and duration without a compatibility warning. The Beep example creates a `44 + 2 × 96000 = 192044`-byte mono PCM16 WAV.
 
 `--force` is required to replace an existing destination. Source, runtime, or I/O failure removes the temporary file and preserves the previous destination. Source diagnostics use logical file names rather than absolute paths. Exit codes are `1` for source/render errors, `2` for usage/config/I/O errors, and `3` for internal renderer/compiler invariants.
 
-The future `linen render` and `linen play` commands are **targets for 7D/7E, not currently available commands**. Compatibility of the existing `run` command will be decided during 7D.
+`linen play` and audio-device output remain the target of 7E. `run` retains the existing flags, report, diagnostics, exit codes, and atomic publication as an alias of `render`.
 
 ## Library API overview
 
 The unstable Rust API currently exposes:
 
 - `check(source)` and `check_with_config`, returning a `CheckOutcome` that owns its `SourceMap`;
-- `compile(source, RenderConfig)` and session-based compilation, returning typed artifacts and verified IR/bytecode or structured errors;
-- `create_vm(&program)` for a preallocated block VM;
-- `render(&program, writer)` for streaming WAV through `std::io::Write`.
+- `compile_executable(source, RenderConfig)` and module/provider variants, returning an opaque validated `ExecutableProgram` with an owning source/symbol outcome;
+- `ExecutableProgram::create_engine(EngineConfig)` for a preallocated borrowing `Engine`;
+- `Engine::render_into(&mut [f32])`, `reset()`, configuration, and absolute frame metadata;
+- `render_offline(&mut engine, writer, max_output_seconds)` for streaming WAV through `std::io::Write`;
+- lower-level `compile`, `CompiledProgram`, `create_vm`, and the compatibility `render(&program, writer)` wrapper for existing verifier/VM tests and callers.
 
-`CompileConfig` limits source bytes, tokens, and AST structure. `RenderConfig`/`VmConfig` carry the same sample rate, block size, delay budget, and 64 MiB non-delay VM working-memory budget into compilation and execution. `check` intentionally uses 48,000 Hz and does not apply protective render/VM budgets. After a dispatch runtime error, direct VM callers must call `reset()` before any retry, including an empty block; pre-dispatch block-size/layout errors do not poison the VM.
+`CompileConfig` limits source bytes, tokens, and AST structure. `RenderConfig` fixes the executable sample rate and supplies legacy/default execution settings. `EngineConfig` repeats the rate for a checked match and independently selects maximum block frames, delay memory, and the 64 MiB default non-delay VM budget; mismatched rates are rejected without re-lowering. `check` intentionally uses 48,000 Hz and does not create an Engine or apply protective render/VM budgets.
 
-`SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist.
+After a dispatch runtime error, Engine and direct VM callers must call `reset()` before any retry, including an empty block; pre-dispatch block-size/layout errors do not poison execution. Engines are continuous streams: the offline host limits output to the declared `render` frames, while a fresh render from initial state requires reset or another Engine.
 
-The future `ExecutableProgram → Engine → offline/realtime hosts` boundary is specified for 7D/7E but is not the current API.
+`SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist. `ExecutableProgram → Engine → hosts` is the current execution boundary; realtime device support remains assigned to 7E.
 
 ## Roadmap to Core 0.1.0
 
@@ -165,8 +171,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **7B — Structured graph construction** | **Complete** | Variants, records, exhaustive graph-construction `match` |
 | **7C — Kernel/numeric/stdlib gate** | **Complete** | DSP inventory, `f64` phase/fused numeric ADR, initial `mixing` stdlib and shadowing |
 | **7C.1 — Canonical stdlib provider** | **Complete** | Root-relative stdlib imports, embedded CLI provider, reserved-namespace diagnostics |
-| **7D — Executable/Engine/offline host** | **Next; specified, not implemented** | Validated executable, preallocated Engine, target `render`, WAV through shared execution |
-| **7E — Minimal realtime output** | Specified, not implemented | Target `play`, one reference backend, fake-device parity, audible RT-01 |
+| **7D — Executable/Engine/offline host** | **Complete** | Opaque validated executable, preallocated Engine, canonical `render`, compatible `run`, WAV through shared execution |
+| **7E — Minimal realtime output** | **Next; specified, not implemented** | Target `play`, one reference backend, fake-device parity, audible RT-01 |
 | **7F — Baseline optimizer** | Specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
 | **7G — Dual source DSP migration** | Specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
 | **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
@@ -196,8 +202,9 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
 - [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
 - [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).
+- [Completed stage 7D report](docs/development/stages/stage-07d-executable-engine-offline-host.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib ADR 0024–0026.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution ADR 0024–0027.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

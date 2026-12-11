@@ -1,0 +1,253 @@
+use std::{error::Error, fmt};
+
+use crate::{
+    Diagnostic,
+    bytecode::Bytecode,
+    ir::{self, Graph},
+    sema::TypedProgram,
+    vm::{Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderConfig {
+    pub sample_rate: u32,
+    pub block_size: usize,
+    pub max_output_seconds: u64,
+    pub max_delay_buffer_bytes: usize,
+    pub max_vm_memory_bytes: usize,
+}
+
+impl RenderConfig {
+    pub fn validate(self) -> Result<(), RenderConfigError> {
+        if !(8_000..=384_000).contains(&self.sample_rate) {
+            return Err(RenderConfigError::InvalidSampleRate(self.sample_rate));
+        }
+        if self.block_size == 0 {
+            return Err(RenderConfigError::ZeroBlockSize);
+        }
+        Ok(())
+    }
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            block_size: 128,
+            max_output_seconds: 600,
+            max_delay_buffer_bytes: 64 * 1024 * 1024,
+            max_vm_memory_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderConfigError {
+    InvalidSampleRate(u32),
+    ZeroBlockSize,
+}
+
+impl fmt::Display for RenderConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::InvalidSampleRate(rate) => write!(
+                formatter,
+                "invalid sample rate {rate}; expected 8000..=384000"
+            ),
+            Self::ZeroBlockSize => formatter.write_str("block size must be greater than zero"),
+        }
+    }
+}
+
+impl Error for RenderConfigError {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompiledProgram {
+    pub typed: TypedProgram,
+    pub ir: Graph,
+    pub bytecode: Bytecode,
+    pub config: RenderConfig,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EngineConfig {
+    pub sample_rate: u32,
+    pub block_size: usize,
+    pub max_delay_buffer_bytes: usize,
+    pub max_vm_memory_bytes: usize,
+}
+
+impl EngineConfig {
+    pub fn validate(self) -> Result<(), VmConfigError> {
+        VmConfig::from(self).validate()
+    }
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            block_size: 128,
+            max_delay_buffer_bytes: 64 * 1024 * 1024,
+            max_vm_memory_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+impl From<RenderConfig> for EngineConfig {
+    fn from(config: RenderConfig) -> Self {
+        Self {
+            sample_rate: config.sample_rate,
+            block_size: config.block_size,
+            max_delay_buffer_bytes: config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: config.max_vm_memory_bytes,
+        }
+    }
+}
+
+impl From<EngineConfig> for VmConfig {
+    fn from(config: EngineConfig) -> Self {
+        Self {
+            sample_rate: config.sample_rate,
+            block_size: config.block_size,
+            max_delay_buffer_bytes: config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: config.max_vm_memory_bytes,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EngineCreateError {
+    InvalidConfiguration(VmConfigError),
+    SampleRateMismatch { program: u32, requested: u32 },
+    Diagnostic(Diagnostic),
+    VmCreate(VmCreateError),
+}
+
+impl EngineCreateError {
+    pub const fn as_diagnostic(&self) -> Option<&Diagnostic> {
+        match self {
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for EngineCreateError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidConfiguration(error) => error.fmt(formatter),
+            Self::SampleRateMismatch { program, requested } => write!(
+                formatter,
+                "Engine sample rate {requested} does not match executable sample rate {program}"
+            ),
+            Self::Diagnostic(diagnostic) => diagnostic.fmt(formatter),
+            Self::VmCreate(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for EngineCreateError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidConfiguration(error) => Some(error),
+            Self::Diagnostic(diagnostic) => Some(diagnostic),
+            Self::VmCreate(error) => Some(error),
+            Self::SampleRateMismatch { .. } => None,
+        }
+    }
+}
+
+impl From<VmConfigError> for EngineCreateError {
+    fn from(error: VmConfigError) -> Self {
+        Self::InvalidConfiguration(error)
+    }
+}
+
+impl From<Diagnostic> for EngineCreateError {
+    fn from(diagnostic: Diagnostic) -> Self {
+        Self::Diagnostic(diagnostic)
+    }
+}
+
+impl From<VmCreateError> for EngineCreateError {
+    fn from(error: VmCreateError) -> Self {
+        Self::VmCreate(error)
+    }
+}
+
+/// A validated executable whose bytecode cannot be mutated through this handle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutableProgram {
+    program: CompiledProgram,
+}
+
+impl ExecutableProgram {
+    pub(crate) fn from_compiled(program: CompiledProgram) -> Self {
+        Self { program }
+    }
+
+    pub const fn as_compiled(&self) -> &CompiledProgram {
+        &self.program
+    }
+
+    pub fn strip_debug_info(&mut self) {
+        self.program.bytecode.strip_debug_info();
+    }
+
+    pub fn create_engine(&self, config: EngineConfig) -> Result<Engine<'_>, EngineCreateError> {
+        Engine::from_compiled(&self.program, config)
+    }
+}
+
+pub type EngineRuntimeError = VmRuntimeError;
+
+/// Preallocated execution state borrowing one immutable compiled program.
+#[derive(Debug)]
+pub struct Engine<'program> {
+    program: &'program CompiledProgram,
+    vm: Vm<'program>,
+    config: EngineConfig,
+}
+
+impl<'program> Engine<'program> {
+    pub(crate) fn from_compiled(
+        program: &'program CompiledProgram,
+        config: EngineConfig,
+    ) -> Result<Self, EngineCreateError> {
+        config.validate()?;
+        if config.sample_rate != program.config.sample_rate {
+            return Err(EngineCreateError::SampleRateMismatch {
+                program: program.config.sample_rate,
+                requested: config.sample_rate,
+            });
+        }
+        ir::verify_delay_budget(&program.ir, config.max_delay_buffer_bytes)?;
+        let vm = Vm::new(&program.bytecode, config.into())?;
+        Ok(Self {
+            program,
+            vm,
+            config,
+        })
+    }
+
+    pub const fn program(&self) -> &'program CompiledProgram {
+        self.program
+    }
+
+    pub const fn config(&self) -> EngineConfig {
+        self.config
+    }
+
+    pub const fn sample_index(&self) -> u64 {
+        self.vm.sample_index()
+    }
+
+    pub fn reset(&mut self) {
+        self.vm.reset();
+    }
+
+    pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
+        self.vm.render_into(output)
+    }
+}

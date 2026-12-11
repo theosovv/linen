@@ -47,6 +47,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0024 — `f64` phase в периодах и fused oscillator/PM intrinsics](0024-f64-phase-and-fused-oscillators.md).
 - [0025 — Kernel inventory, initial source stdlib и builtin shadowing](0025-kernel-stdlib-layout-and-shadowing.md); physical stdlib path/provider часть заменена решением 0026.
 - [0026 — canonical embedded stdlib и root-relative imports](0026-canonical-embedded-stdlib.md).
+- [0027 — opaque ExecutableProgram, borrowing Engine и совместимый offline CLI](0027-executable-engine-offline-host.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

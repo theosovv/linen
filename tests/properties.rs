@@ -4,7 +4,10 @@ mod generator;
 use linen::bytecode::{verify, verify_origins};
 use linen::ir::{self, NodeOp};
 use linen::vm::Vm;
-use linen::{CompileConfig, CompileSession, RenderConfig, compile, compile_with_config, create_vm};
+use linen::{
+    CompileConfig, CompileSession, Engine, EngineConfig, ExecutableProgram, RenderConfig, compile,
+    compile_executable, compile_with_config, create_vm,
+};
 
 fn render(program: &linen::CompiledProgram, partitions: &[usize]) -> Vec<f32> {
     let channels = program.bytecode.output.channels();
@@ -337,5 +340,65 @@ fn spec_7_6_stage6_programs_preserve_partitions_reset_and_verifiers() {
         let mut second = vec![0.0; expected.len()];
         vm.render_into(&mut second).expect("reset render must work");
         assert_eq!(second, first);
+    }
+}
+
+fn render_existing_engine(engine: &mut Engine<'_>, partitions: &[usize]) -> Vec<f32> {
+    let program = engine.program();
+    let channels = program.bytecode.output.channels();
+    let target_values = program.typed.render.render_samples as usize * channels;
+    let mut output = Vec::with_capacity(target_values);
+    let mut scratch = vec![0.0; engine.config().block_size * channels];
+    let mut index = 0;
+
+    while output.len() < target_values {
+        let remaining_frames = (target_values - output.len()) / channels;
+        let frames = partitions[index % partitions.len()].min(remaining_frames);
+        let length = frames * channels;
+        engine
+            .render_into(&mut scratch[..length])
+            .expect("generated finite Engine programs must render");
+        output.extend_from_slice(&scratch[..length]);
+        index += 1;
+    }
+    output
+}
+
+fn render_engine(program: &ExecutableProgram, block_size: usize, partitions: &[usize]) -> Vec<f32> {
+    let mut engine = program
+        .create_engine(EngineConfig {
+            block_size,
+            ..EngineConfig::default()
+        })
+        .expect("generated Engine config must be valid");
+    render_existing_engine(&mut engine, partitions)
+}
+
+#[test]
+fn spec_7_4_stage7d_engine_stateful_partitions_and_reset_are_invariant() {
+    for seed in 0..8 {
+        let source = generator::stage6_program(seed);
+        let program = compile_executable(&source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("generated stage 6 Engine source must compile");
+        let expected = render_engine(&program, 128, &[128]);
+        for block_size in [1, 3, 64, 128, 256] {
+            let actual = render_engine(&program, block_size, &[block_size]);
+            assert_eq!(actual, expected, "seed {seed}, block size {block_size}");
+        }
+
+        let partitions = [1, 7, 2, 16, 3, 5];
+        let mut engine = program
+            .create_engine(EngineConfig {
+                block_size: 16,
+                ..EngineConfig::default()
+            })
+            .unwrap();
+        let first = render_existing_engine(&mut engine, &partitions);
+        assert_eq!(first, expected, "seed {seed}, variable partitions");
+        engine.reset();
+        let repeated = render_existing_engine(&mut engine, &partitions);
+        assert_eq!(repeated, first, "seed {seed}, reset");
     }
 }

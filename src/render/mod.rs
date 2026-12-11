@@ -8,76 +8,15 @@ use std::{
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceSpan,
-    bytecode::{Bytecode, Instruction, OutputLayout},
-    ir::Graph,
-    sema::TypedProgram,
-    vm::{Vm, VmConfig, VmCreateError, VmRuntimeError},
+    bytecode::{Instruction, OutputLayout},
+    engine::{Engine, EngineConfig, EngineCreateError},
+    vm::{VmCreateError, VmRuntimeError},
 };
 
+pub use crate::engine::{CompiledProgram, RenderConfig, RenderConfigError};
 pub use wav::{
     NonFiniteSample, WavError, quantize_pcm16, write_wav_header, write_wav_header_with_channels,
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RenderConfig {
-    pub sample_rate: u32,
-    pub block_size: usize,
-    pub max_output_seconds: u64,
-    pub max_delay_buffer_bytes: usize,
-    pub max_vm_memory_bytes: usize,
-}
-
-impl RenderConfig {
-    pub fn validate(self) -> Result<(), RenderConfigError> {
-        if !(8_000..=384_000).contains(&self.sample_rate) {
-            return Err(RenderConfigError::InvalidSampleRate(self.sample_rate));
-        }
-        if self.block_size == 0 {
-            return Err(RenderConfigError::ZeroBlockSize);
-        }
-        Ok(())
-    }
-}
-
-impl Default for RenderConfig {
-    fn default() -> Self {
-        Self {
-            sample_rate: 48_000,
-            block_size: 128,
-            max_output_seconds: 600,
-            max_delay_buffer_bytes: 64 * 1024 * 1024,
-            max_vm_memory_bytes: 64 * 1024 * 1024,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RenderConfigError {
-    InvalidSampleRate(u32),
-    ZeroBlockSize,
-}
-
-impl fmt::Display for RenderConfigError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::InvalidSampleRate(rate) => write!(
-                formatter,
-                "invalid sample rate {rate}; expected 8000..=384000"
-            ),
-            Self::ZeroBlockSize => formatter.write_str("block size must be greater than zero"),
-        }
-    }
-}
-
-impl Error for RenderConfigError {}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompiledProgram {
-    pub typed: TypedProgram,
-    pub ir: Graph,
-    pub bytecode: Bytecode,
-    pub config: RenderConfig,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderReport {
@@ -91,6 +30,7 @@ pub struct RenderReport {
 pub enum RenderError {
     Diagnostic(Diagnostic),
     Io(io::Error),
+    EngineCreate(EngineCreateError),
     VmCreate(VmCreateError),
     VmMemoryLimit { requested: usize, limit: usize },
     VmRuntime(VmRuntimeError),
@@ -103,6 +43,9 @@ impl fmt::Display for RenderError {
         match self {
             Self::Diagnostic(diagnostic) => write!(formatter, "{diagnostic}"),
             Self::Io(error) => write!(formatter, "could not write rendered audio: {error}"),
+            Self::EngineCreate(error) => {
+                write!(formatter, "could not initialize Engine: {error}")
+            }
             Self::VmCreate(error) => write!(formatter, "could not initialize VM: {error}"),
             Self::VmMemoryLimit { requested, limit } => write!(
                 formatter,
@@ -125,6 +68,7 @@ impl Error for RenderError {
         match self {
             Self::Diagnostic(diagnostic) => Some(diagnostic),
             Self::Io(error) => Some(error),
+            Self::EngineCreate(error) => Some(error),
             Self::VmCreate(error) => Some(error),
             Self::VmRuntime(error) => Some(error),
             Self::VmMemoryLimit { .. }
@@ -140,24 +84,62 @@ impl From<io::Error> for RenderError {
     }
 }
 
-pub fn render<W: io::Write>(
+pub fn check_offline_limit(
     program: &CompiledProgram,
-    writer: &mut W,
-) -> Result<RenderReport, RenderError> {
+    max_output_seconds: u64,
+) -> Result<(), Diagnostic> {
     let render = &program.typed.render;
-    if render.duration_seconds > program.config.max_output_seconds as f64 {
-        return Err(RenderError::Diagnostic(Diagnostic::error(
+    if render.duration_seconds > max_output_seconds as f64 {
+        return Err(Diagnostic::error(
             ErrorCode::RenderLimitExceeded,
             "render exceeds the configured duration limit",
             DiagnosticLabel::new(
                 render.duration.span,
                 format!(
-                    "requested {} seconds, but max_output_seconds is {}",
-                    render.duration_seconds, program.config.max_output_seconds
+                    "requested {} seconds, but max_output_seconds is {max_output_seconds}",
+                    render.duration_seconds
                 ),
             ),
-        )));
+        ));
     }
+    Ok(())
+}
+
+pub fn render<W: io::Write>(
+    program: &CompiledProgram,
+    writer: &mut W,
+) -> Result<RenderReport, RenderError> {
+    let config = program.config;
+    check_offline_limit(program, config.max_output_seconds).map_err(RenderError::Diagnostic)?;
+    let mut engine = Engine::from_compiled(program, EngineConfig::from(config))
+        .map_err(map_engine_create_error)?;
+    render_offline(&mut engine, writer, config.max_output_seconds)
+}
+
+fn map_engine_create_error(error: EngineCreateError) -> RenderError {
+    match error {
+        EngineCreateError::InvalidConfiguration(error) => {
+            RenderError::VmCreate(VmCreateError::InvalidConfiguration(error))
+        }
+        EngineCreateError::Diagnostic(diagnostic) => RenderError::Diagnostic(diagnostic),
+        EngineCreateError::VmCreate(VmCreateError::VmMemoryLimit { requested, limit }) => {
+            RenderError::VmMemoryLimit { requested, limit }
+        }
+        EngineCreateError::VmCreate(error) => RenderError::VmCreate(error),
+        mismatch @ EngineCreateError::SampleRateMismatch { .. } => {
+            RenderError::EngineCreate(mismatch)
+        }
+    }
+}
+
+pub fn render_offline<W: io::Write>(
+    engine: &mut Engine<'_>,
+    writer: &mut W,
+    max_output_seconds: u64,
+) -> Result<RenderReport, RenderError> {
+    let program = engine.program();
+    check_offline_limit(program, max_output_seconds).map_err(RenderError::Diagnostic)?;
+    let render = &program.typed.render;
 
     let output_span = program
         .typed
@@ -172,24 +154,8 @@ pub fn render<W: io::Write>(
         OutputLayout::Stereo { .. } => 2_u16,
     };
     let channel_count = usize::from(channels);
-
-    let mut vm = Vm::new(
-        &program.bytecode,
-        VmConfig {
-            sample_rate: program.config.sample_rate,
-            block_size: program.config.block_size,
-            max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
-            max_vm_memory_bytes: program.config.max_vm_memory_bytes,
-        },
-    )
-    .map_err(|error| match error {
-        VmCreateError::VmMemoryLimit { requested, limit } => {
-            RenderError::VmMemoryLimit { requested, limit }
-        }
-        other => RenderError::VmCreate(other),
-    })?;
-    let scratch_length = program
-        .config
+    let config = engine.config();
+    let scratch_length = config
         .block_size
         .checked_mul(channel_count)
         .ok_or(RenderError::VmCreate(VmCreateError::SizeOverflow))?;
@@ -198,7 +164,7 @@ pub fn render<W: io::Write>(
 
     write_wav_header_with_channels(
         &mut writer,
-        program.config.sample_rate,
+        config.sample_rate,
         render.render_samples,
         channels,
     )
@@ -222,12 +188,13 @@ pub fn render<W: io::Write>(
         let remaining = render.render_samples - sample_index;
         let frames = usize::try_from(remaining)
             .unwrap_or(usize::MAX)
-            .min(program.config.block_size);
+            .min(config.block_size);
         let values = frames * channel_count;
         let block_length = u64::try_from(frames)
             .map_err(|_| RenderError::VmRuntime(VmRuntimeError::SampleIndexOverflow))?;
 
-        vm.render_into(&mut scratch[..values])
+        engine
+            .render_into(&mut scratch[..values])
             .map_err(|error| map_vm_runtime_error(program, error, output_span))?;
 
         for (offset, sample) in scratch[..values].iter().copied().enumerate() {
@@ -244,7 +211,7 @@ pub fn render<W: io::Write>(
 
     Ok(RenderReport {
         samples: render.render_samples,
-        sample_rate: program.config.sample_rate,
+        sample_rate: config.sample_rate,
         duration_seconds: render.duration_seconds,
         channels,
     })

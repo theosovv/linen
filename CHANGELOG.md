@@ -6,6 +6,10 @@
 
 ### Added
 
+- Production-реализация 7D по ADR 0027: opaque `ExecutableProgram`, `EngineConfig`, borrowing preallocated `Engine`, single/module/provider executable compile и explicit `render_offline` работают через общий VM path. Canonical `linen render` и полностью совместимый `run` сохраняют WAV/diagnostics/atomic output; legacy `render` также использует Engine. Добавлены 10 Engine, 3 CLI, 1 reference PCM и 1 generated property test, а также separate compile/create/render allocation test. Debug и release проходят по **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Этап 7D завершён 2026-12-11; следующий — 7E.
+
+- Спецификация 0.15.0 и ADR 0027 для 7D: opaque `ExecutableProgram`, borrowing preallocated `Engine`, `EngineConfig` с compile-time sample-rate binding и creation-time match check, explicit offline Engine host и canonical `linen render`. Существующий `run` сохраняется как полностью совместимый alias без warning; низкоуровневые `CompiledProgram`/VM APIs остаются нестабильными test/compatibility seams. Production-приёмка записана отдельной записью выше после полного debug/release DoD.
+
 - Production-реализация corrective 7C.1 по ADR 0026: root-relative `stdlib/**` работает из entry и nested modules, embedded canonical CLI provider устраняет обязательные local stdlib copies. Byte-identical canonical regular files допустимы; differing/local unknown conflicts получают `E2204`, unknown paths без conflict — `E2201`. Добавлены три module и три CLI regressions. Debug и release проходят по **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Corrective 7C.1 завершён 2026-12-11; следующий — 7D.
 
 - Спецификация 0.14.0 и ADR 0026 для corrective 7C.1: root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` при local reserved-namespace conflict. Explicit imports и in-memory supplied sources сохраняются; local stdlib override устранён. Production-приёмка записана отдельной записью выше.
@@ -118,6 +122,8 @@
 
 ### Completed
 
+- Этап 7D завершён 2026-12-11 по спецификации 0.15.0 и ADR 0027. `ExecutableProgram`/`Engine`, offline host, canonical `render` и совместимый `run` реализованы; independent reference, partitions/reset, config/resources, real CLI и separate allocations проверены. Debug/release по **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий этап — 7E.
+
 - Corrective 7C.1 завершён 2026-12-11 по спецификации 0.14.0 и ADR 0026. Root-relative stdlib и embedded canonical CLI provider работают из arbitrary entry roots; identical/differing/conflicting source cases и `E2204` проверены. Debug/release по **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Следующий этап — 7D.
 
 - Этап 7C завершён 2026-12-11 по спецификации 0.13.0 и ADR 0024/0025. Приняты numeric/phase и Kernel/stdlib decisions, полный inventory и initial stdlib policy; `stdlib/mixing.ln` и source-order shadowing работают. Debug/release по **410 integration + 7 allocation tests (417 total)**, 0 failed/ignored. Следующий этап — 7D.
@@ -140,6 +146,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.15.0/ADR 0027 добавляет `linen render` и сохраняет `run` как alias с прежними flags, stdout/stderr, diagnostics, exit codes и atomic WAV. Прежние source programs, samples и PCM bytes не меняются; help/usage text расширен новой командой. Нестабильный Rust facade расширен executable/Engine APIs, а низкоуровневые `CompiledProgram`/direct VM tests сохранены. Sample-rate mismatch получает typed error без re-lowering; stable bytecode ABI, realtime backend и future-stage APIs не добавлены.
 
 - Спецификация 0.13.0/ADR 0025 разрешает пользовательские functions с именами builtins и применяет source-order user-before-builtin resolution после declaration. Все прежние valid programs, diagnostics, samples, WAV и CLI сохраняются; меняются только ранее invalid same-name declarations/calls. Native builtins не удалены, duplicate пользовательских names по-прежнему дают `E2000`. ADR 0024 не меняет текущий numeric output и запрещает неявное phase narrowing в будущих implementations.
 
