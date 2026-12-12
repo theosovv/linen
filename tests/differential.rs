@@ -118,14 +118,14 @@ fn adr_0004_unused_binding_runtime_error_matches_reference() {
     let vm_error = vm
         .render_into(&mut [0.0; 1])
         .expect_err("VM roots must preserve the unused binding error");
-    assert_eq!(
+    assert!(matches!(
         vm_error,
         VmRuntimeError::NonFiniteFrequency {
-            instruction: 4,
-            state: StateId::new(1),
+            state,
             sample_index: 0,
-        }
-    );
+            ..
+        } if state == StateId::new(1)
+    ));
 }
 
 #[test]

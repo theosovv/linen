@@ -1,10 +1,16 @@
 mod graph;
 mod lower;
+mod optimize;
 mod verify;
 
 pub(crate) use graph::const_float_value;
 pub use graph::{
-    CallOrigin, Graph, Node, NodeDescriptor, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType,
+    CallOrigin, Graph, Node, NodeDescriptor, NodeId, NodeOp, NodeOrigin, OptimizationClass,
+    RandomStreamId, ValueType,
 };
 pub use lower::{lower, lower_modules};
+pub use optimize::{
+    IrOptimizationConfig, Rate, common_subexpression_elimination, constant_fold, infer_rates,
+    optimize,
+};
 pub use verify::{IrVerifyError, verify, verify_delay_budget};

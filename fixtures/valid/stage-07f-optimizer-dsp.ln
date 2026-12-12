@@ -1,0 +1,9 @@
+let source = saw_polyblep(440) * 0.2 + noise(17) * 0.05;
+let low = one_pole_lowpass(source, 1200);
+let resonant = biquad_lowpass(source, 1800, 0.75);
+let delayed = delay(low, 3 / 48000);
+let accumulated = feedback(previous, 0) {
+  delayed + previous * 0.125
+};
+let out = pan(accumulated + resonant * 0.1, 0.25);
+render 20ms;

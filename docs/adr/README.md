@@ -49,6 +49,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0026 — canonical embedded stdlib и root-relative imports](0026-canonical-embedded-stdlib.md).
 - [0027 — opaque ExecutableProgram, borrowing Engine и совместимый offline CLI](0027-executable-engine-offline-host.md).
 - [0028 — CPAL reference backend, owned realtime Engine и fail-stop lifecycle](0028-cpal-realtime-owned-engine.md).
+- [0029 — correctness-first baseline optimizer и bitwise observability](0029-correctness-first-baseline-optimizer.md).
 
 ### Решения о направлении Core 0.1 и продукта
 
@@ -58,4 +59,4 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
 - [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
 
-Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами.
+Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029.

@@ -3,7 +3,7 @@ use crate::{
     sema::{FunctionId, ResourceModel, RuntimeCapability},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(usize);
 
 impl NodeId {
@@ -29,7 +29,7 @@ impl RandomStreamId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ValueType {
     Float,
     Sig,
@@ -63,6 +63,14 @@ pub struct Node {
     pub op: NodeOp,
     pub result_type: ValueType,
     pub origin: NodeOrigin,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OptimizationClass {
+    Pure,
+    Checked,
+    Stateful,
+    StateMutation,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +127,33 @@ pub struct NodeDescriptor {
 }
 
 impl NodeOp {
+    pub const fn optimization_class(&self) -> OptimizationClass {
+        match self {
+            Self::ConstFloat(_)
+            | Self::LiftFloatToSig(_)
+            | Self::Neg(_)
+            | Self::Add(..)
+            | Self::Sub(..)
+            | Self::Mul(..)
+            | Self::Div(..)
+            | Self::Stereo(..) => OptimizationClass::Pure,
+            Self::Pan(..) => OptimizationClass::Checked,
+            Self::Sine(_)
+            | Self::Phasor(_)
+            | Self::Saw(_)
+            | Self::Square(_)
+            | Self::SawPolyblep(_)
+            | Self::SquarePolyblep(_)
+            | Self::Triangle(_)
+            | Self::Noise { .. }
+            | Self::OnePoleLowpass { .. }
+            | Self::BiquadLowpass { .. }
+            | Self::Delay { .. }
+            | Self::FeedbackRead { .. } => OptimizationClass::Stateful,
+            Self::FeedbackWrite { .. } => OptimizationClass::StateMutation,
+        }
+    }
+
     pub fn descriptor(&self, result_type: ValueType) -> NodeDescriptor {
         let scalar = ResourceModel {
             scalar_registers: 1,

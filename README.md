@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, and **7E** are complete. The implemented paths are `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, and continuous `play` until Ctrl+C. The next production stage is **7F**, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, **7E**, and **7F** are complete. The implemented paths are `source set → Typed module graph → IR → baseline-optimized bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, continuous `play` until Ctrl+C, and an explicit unoptimized oracle. The next production stage is **7G**, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -46,6 +46,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Nominal record and variant declarations, `export type`, exact-field constructors and patterns, exhaustive graph-construction `match`, bounded pattern analysis, and static structured configuration with erased tags and containers.
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
+- A default correctness-first baseline optimizer with finite scalar folding/hoisting, pure CSE and safe compaction, constant-rate scalar forwarding/lift elimination, and checked audio-register reuse. `OptimizationLevel::None` retains the unoptimized differential oracle; optimized/unoptimized samples, PCM, and source diagnostics preserve the documented bitwise/exact contract.
 - Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks over the shared VM execution path.
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
@@ -85,7 +86,9 @@ The post-review pre-7E corrective debug and release suites each passed **440 int
 
 Stage **7E** is complete under SPEC 0.16.0 and ADR 0028. The backend/ownership spike proved CPAL 0.18.2 callback bounds and the original borrowing `E0521`, then Arc-backed `OwnedEngine` passed the compiling CPAL harness. Fake-device/offline parity, variable/oversized partitions, reset/restart, first-error preservation, xrun/fatal policies, and allocation checks pass. Debug and release each recorded **453 integration + 9 allocation tests (462 total)**, with no failed or ignored tests. The user-confirmed audible RT-01 ran on Linux/ALSA with f32 stereo at 48 kHz/128 frames and clean Ctrl+C; the report contains the release callback timing distribution and its working-tree limitation. See the [7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
 
-Not implemented yet: optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+Stage **7F** is complete under SPEC 0.17.0 and ADR 0029. The default baseline optimizer and explicit `None` oracle pass generated/static bitwise parity, partition/reset/poison/debug-stripping, exact nonfinite diagnostic, verifier, resource, and allocation checks. Debug and release each recorded **467 integration + 9 allocation tests (476 total)**, with no failed or ignored tests. The separate release benchmark reports per-transform compile/create/VM-only/end-to-end medians and resource reductions for representative stdlib/DSP graphs. See the [7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
+
+Not implemented yet: gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -160,7 +163,7 @@ The unstable Rust API currently exposes:
 - `render_offline(&mut engine, writer, max_output_seconds)` for streaming WAV through `std::io::Write`;
 - lower-level `compile`, `CompiledProgram`, `create_vm`, and the compatibility `render(&program, writer)` wrapper for existing verifier/VM tests and callers.
 
-`CompileConfig` limits source bytes, tokens, and AST structure. `RenderConfig` fixes the executable sample rate and supplies legacy/default execution settings. `EngineConfig` repeats the rate for a checked match and independently selects maximum block frames, delay memory, and the 64 MiB default non-delay VM budget; mismatched rates are rejected without re-lowering. `check` intentionally uses 48,000 Hz and does not create an Engine or apply protective render/VM budgets.
+`CompileConfig` limits source bytes, tokens, and AST structure and selects `OptimizationLevel::Baseline` by default; `OptimizationLevel::None` preserves the unoptimized artifact path for differential checks. `RenderConfig` fixes the executable sample rate and supplies legacy/default execution settings. `EngineConfig` repeats the rate for a checked match and independently selects maximum block frames, delay memory, and the 64 MiB default non-delay VM budget; mismatched rates are rejected without re-lowering. `check` intentionally uses 48,000 Hz and does not create an Engine or apply protective render/VM budgets.
 
 After a dispatch runtime error, Engine and direct VM callers must call `reset()` before any retry, including an empty block; pre-dispatch block-size/layout errors do not poison execution. Engines are continuous streams: the offline host limits output to the declared `render` frames, while a fresh render from initial state requires reset or another Engine.
 
@@ -179,8 +182,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **7C.1 — Canonical stdlib provider** | **Complete** | Root-relative stdlib imports, embedded CLI provider, reserved-namespace diagnostics |
 | **7D — Executable/Engine/offline host** | **Complete** | Opaque validated executable, preallocated Engine, canonical `render`, compatible `run`, WAV through shared execution |
 | **7E — Minimal realtime output** | **Complete** | CPAL `play`, OwnedEngine, fake-device parity, audible RT-01, lifecycle/xrun/allocation/benchmark acceptance |
-| **7F — Baseline optimizer** | Next; specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
-| **7G — Dual source DSP migration** | Specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
+| **7F — Baseline optimizer** | **Complete** | Bitwise-verified folding, pure CSE/DCE, lift elimination, buffer reuse, and measured acceptance |
+| **7G — Dual source DSP migration** | Next; specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
 | **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
 | **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
 | **8C — Offline events** | Specified, not implemented | Sample-accurate note/gate sequencing |
@@ -210,8 +213,9 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).
 - [Completed stage 7D report](docs/development/stages/stage-07d-executable-engine-offline-host.md).
 - [Completed stage 7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
+- [Completed stage 7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime ADR 0024–0028.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer ADR 0024–0029.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

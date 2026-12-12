@@ -1,0 +1,3 @@
+let frequency = 1 / (phasor(12000) - 0.5);
+let out = sine(frequency);
+render 1ms;

@@ -203,9 +203,13 @@ fn adr_0005_stripped_runtime_error_returns_explicit_missing_origin() {
 
     let error = render(&program, &mut Vec::new())
         .expect_err("stripped runtime error cannot invent a source origin");
+    let RenderError::MissingDebugOrigin { instruction } = error else {
+        panic!("missing origin must retain the failing instruction index");
+    };
     assert!(matches!(
-        error,
-        RenderError::MissingDebugOrigin { instruction: 4 }
+        program.bytecode.instructions[instruction],
+        linen::bytecode::Instruction::Sine { state, .. }
+            if state == linen::bytecode::StateId::new(1)
     ));
 }
 
