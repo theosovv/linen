@@ -53,8 +53,21 @@ enum PureKey {
 
 fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     match op {
-        NodeOp::ConstFloat(_) => {}
+        NodeOp::ConstFloat(_) | NodeOp::ConstBool(_) | NodeOp::ConstU64(_) | NodeOp::SampleRate => {
+        }
         NodeOp::LiftFloatToSig(input)
+        | NodeOp::LiftFloatToSig64(input)
+        | NodeOp::Wide(input)
+        | NodeOp::Narrow(input)
+        | NodeOp::NarrowU64(input)
+        | NodeOp::U64FromFloat(input)
+        | NodeOp::EnsureFinite(input)
+        | NodeOp::Sin(input)
+        | NodeOp::Cos(input)
+        | NodeOp::Exp(input)
+        | NodeOp::Abs(input)
+        | NodeOp::Phase(input)
+        | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
         | NodeOp::Sine(input)
         | NodeOp::Phasor(input)
@@ -64,7 +77,11 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::SquarePolyblep(input)
         | NodeOp::Triangle(input)
         | NodeOp::FeedbackRead { initial: input } => visit(*input),
-        NodeOp::Add(left, right)
+        NodeOp::Min(left, right)
+        | NodeOp::Max(left, right)
+        | NodeOp::Compare { left, right, .. }
+        | NodeOp::WordBinary { left, right, .. }
+        | NodeOp::Add(left, right)
         | NodeOp::Sub(left, right)
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
@@ -81,6 +98,24 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(*left);
             visit(*right);
         }
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(*when_true);
+            visit(*when_false);
+        }
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(when_true.output);
+            visit(when_false.output);
+        }
         NodeOp::BiquadLowpass { input, cutoff, q } => {
             visit(*input);
             visit(*cutoff);
@@ -94,13 +129,66 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     }
 }
 
-fn remap_op(
+pub(crate) fn remap_op(
     op: &NodeOp,
     mut remap: impl FnMut(NodeId) -> Result<NodeId, IrVerifyError>,
 ) -> Result<NodeOp, IrVerifyError> {
     let remapped = match op {
         NodeOp::ConstFloat(value) => NodeOp::ConstFloat(*value),
+        NodeOp::ConstBool(value) => NodeOp::ConstBool(*value),
+        NodeOp::ConstU64(value) => NodeOp::ConstU64(*value),
         NodeOp::LiftFloatToSig(input) => NodeOp::LiftFloatToSig(remap(*input)?),
+        NodeOp::LiftFloatToSig64(input) => NodeOp::LiftFloatToSig64(remap(*input)?),
+        NodeOp::Wide(input) => NodeOp::Wide(remap(*input)?),
+        NodeOp::Narrow(input) => NodeOp::Narrow(remap(*input)?),
+        NodeOp::NarrowU64(input) => NodeOp::NarrowU64(remap(*input)?),
+        NodeOp::U64FromFloat(input) => NodeOp::U64FromFloat(remap(*input)?),
+        NodeOp::SampleRate => NodeOp::SampleRate,
+        NodeOp::EnsureFinite(input) => NodeOp::EnsureFinite(remap(*input)?),
+        NodeOp::Sin(input) => NodeOp::Sin(remap(*input)?),
+        NodeOp::Cos(input) => NodeOp::Cos(remap(*input)?),
+        NodeOp::Exp(input) => NodeOp::Exp(remap(*input)?),
+        NodeOp::Abs(input) => NodeOp::Abs(remap(*input)?),
+        NodeOp::Min(left, right) => NodeOp::Min(remap(*left)?, remap(*right)?),
+        NodeOp::Max(left, right) => NodeOp::Max(remap(*left)?, remap(*right)?),
+        NodeOp::Phase(input) => NodeOp::Phase(remap(*input)?),
+        NodeOp::PhaseStep(input) => NodeOp::PhaseStep(remap(*input)?),
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => NodeOp::Select {
+            condition: remap(*condition)?,
+            when_true: remap(*when_true)?,
+            when_false: remap(*when_false)?,
+        },
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => NodeOp::LazySelect {
+            condition: remap(*condition)?,
+            when_true: super::lower::remap_lazy_region(when_true, &mut remap)?,
+            when_false: super::lower::remap_lazy_region(when_false, &mut remap)?,
+        },
+        NodeOp::Compare {
+            operator,
+            left,
+            right,
+        } => NodeOp::Compare {
+            operator: *operator,
+            left: remap(*left)?,
+            right: remap(*right)?,
+        },
+        NodeOp::WordBinary {
+            operator,
+            left,
+            right,
+        } => NodeOp::WordBinary {
+            operator: *operator,
+            left: remap(*left)?,
+            right: remap(*right)?,
+        },
         NodeOp::Neg(input) => NodeOp::Neg(remap(*input)?),
         NodeOp::Add(left, right) => NodeOp::Add(remap(*left)?, remap(*right)?),
         NodeOp::Sub(left, right) => NodeOp::Sub(remap(*left)?, remap(*right)?),
@@ -294,6 +382,9 @@ pub fn optimize(
     config: IrOptimizationConfig,
 ) -> Result<Graph, IrVerifyError> {
     super::verify(graph, sources)?;
+    if super::verify::graph_has_lazy_select(graph) {
+        return Ok(graph.clone());
+    }
     let mut optimized = graph.clone();
     if config.constant_folding {
         optimized = fold_constants(optimized)?;
@@ -332,13 +423,18 @@ pub fn common_subexpression_elimination(
 }
 
 pub fn infer_rates(graph: &Graph) -> Vec<Rate> {
+    if graph
+        .nodes
+        .iter()
+        .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
+    {
+        return vec![Rate::Audio; graph.nodes.len()];
+    }
     let mut rates = Vec::with_capacity(graph.nodes.len());
     for node in &graph.nodes {
         let rate = match (&node.op, node.result_type) {
             (_, ValueType::Float) => Rate::Constant,
-            (NodeOp::LiftFloatToSig(input), _) if rates[input.index()] == Rate::Constant => {
-                Rate::Constant
-            }
+            (NodeOp::LiftFloatToSig(_), _) => Rate::Constant,
             _ => Rate::Audio,
         };
         rates.push(rate);

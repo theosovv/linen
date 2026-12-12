@@ -1,0 +1,506 @@
+mod common;
+
+use linen::module::ModuleSourceSet;
+use linen::syntax::{ExprKind, TokenKind, lex, parse};
+use linen::{
+    CompileConfig, ErrorCode, OptimizationLevel, RenderConfig, RenderError, SourceMap, compile,
+    compile_modules, create_vm, render,
+};
+
+fn program(source: &str) -> linen::CompiledProgram {
+    compile(source, RenderConfig::default())
+        .expect("the default render config is valid")
+        .result
+        .expect("the stage-7G source must compile")
+}
+
+fn compile_with_stdlib(entry: &str, oscillators: bool) -> linen::CompiledProgram {
+    compile_with_options(entry, oscillators, OptimizationLevel::Baseline, 128)
+}
+
+fn compile_with_options(
+    entry: &str,
+    oscillators: bool,
+    optimization: OptimizationLevel,
+    block_size: usize,
+) -> linen::CompiledProgram {
+    let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+    sources
+        .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/native/mixing.ln",
+            include_str!("../stdlib/native/mixing.ln"),
+        )
+        .unwrap();
+    if oscillators {
+        sources
+            .add_module(
+                "stdlib/oscillators.ln",
+                include_str!("../stdlib/oscillators.ln"),
+            )
+            .unwrap();
+        sources
+            .add_module(
+                "stdlib/native/oscillators.ln",
+                include_str!("../stdlib/native/oscillators.ln"),
+            )
+            .unwrap();
+    }
+    sources
+        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/native/filters.ln",
+            include_str!("../stdlib/native/filters.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module("stdlib/random.ln", include_str!("../stdlib/random.ln"))
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/native/random.ln",
+            include_str!("../stdlib/native/random.ln"),
+        )
+        .unwrap();
+    compile_modules(
+        &sources,
+        CompileConfig {
+            optimization,
+            ..CompileConfig::default()
+        },
+        RenderConfig {
+            block_size,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .expect("the stage-7G module graph must compile")
+}
+
+fn analytic_sine(frequency: f64, frame: usize) -> f32 {
+    let phase = (frequency * frame as f64 / 48_000.0).rem_euclid(1.0);
+    ((2.0 * std::f64::consts::PI) * phase).sin() as f32
+}
+
+#[test]
+fn spec_4_8_7_hex_and_bool_literals_have_exact_tokens_and_ast() {
+    let mut sources = SourceMap::new();
+    let id = sources.add_source("literal.ln", "0xFFFFFFFFFFFFFFFF");
+    let tokens = lex("0xFFFFFFFFFFFFFFFF", id).unwrap();
+    assert!(matches!(
+        tokens.first().map(|token| &token.kind),
+        Some(TokenKind::U64Literal(u64::MAX))
+    ));
+
+    let program = parse("let out = true; render 1ms;", id).unwrap();
+    assert!(matches!(
+        program.bindings()[0].value.kind,
+        ExprKind::Bool(true)
+    ));
+}
+
+#[test]
+fn spec_4_8_7_phase_and_wide_sine_match_independent_recurrence() {
+    let actual = common::vm_values(&program(
+        "let angle = phase(480) * 6.283185307179586; let out = narrow(sin64(angle)); render 1ms;",
+    ));
+    for (frame, actual) in actual.into_iter().enumerate() {
+        assert_eq!(actual, analytic_sine(480.0, frame), "frame {frame}");
+    }
+}
+
+#[test]
+fn spec_4_8_7_comparison_and_select_match_naive_square() {
+    let actual = common::vm_values(&program(
+        "let p = phase(480); let out = narrow(select64(p < 0.5, 1, -1)); render 1ms;",
+    ));
+    for (frame, actual) in actual.into_iter().enumerate() {
+        let phase = (480.0 * frame as f64 / 48_000.0).rem_euclid(1.0);
+        let expected = if phase < 0.5 { 1.0 } else { -1.0 };
+        assert_eq!(actual, expected, "frame {frame}");
+    }
+}
+
+#[test]
+fn spec_4_8_7_wide_feedback_has_fresh_one_frame_state_and_reset() {
+    let program =
+        program("let out = narrow(feedback(previous: Sig64, 0) { previous + 1 }); render 1ms;");
+    let expected: Vec<f32> = (1..=48).map(|value| value as f32).collect();
+    assert_eq!(common::vm_values(&program), expected);
+    common::assert_reset_repeats(&program, &expected);
+}
+
+#[test]
+fn spec_4_8_7_u64_feedback_and_shifts_use_wrapping_recurrence() {
+    let source = concat!(
+        "let state = feedback(previous: U64, 0x0) { previous + 0x9E3779B97F4A7C15 }; ",
+        "let out = narrow_u64(state >> 0x28); render 1ms;"
+    );
+    let program = program(source);
+    let actual = common::vm_values(&program);
+    let mut state = 0_u64;
+    for actual in actual {
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        assert_eq!(actual, (state >> 40) as f32);
+    }
+}
+
+#[test]
+fn spec_5_14_source_oscillators_match_native_at_frequency_boundaries() {
+    for name in ["phasor", "sine", "saw", "square", "triangle"] {
+        for frequency in [0, 480, 24_000, 48_000, -480] {
+            let entry = format!(
+                "use \"stdlib/oscillators.ln\" as source; let out = source.{name}({frequency}); render 1ms;"
+            );
+            let native_entry = format!("let out = {name}({frequency}); render 1ms;");
+            let source_values = common::vm_values(&compile_with_stdlib(&entry, true));
+            let native_values = common::vm_values(&program(&native_entry));
+            assert_eq!(source_values, native_values, "{name} at {frequency} Hz");
+        }
+    }
+}
+
+#[test]
+fn spec_5_14_source_polyblep_matches_native_at_correction_boundaries() {
+    for name in ["saw_polyblep", "square_polyblep"] {
+        for frequency in [0, 480, 24_000, 24_001, 48_000, -480] {
+            let entry = format!(
+                "use \"stdlib/oscillators.ln\" as source; let out = source.{name}({frequency}); render 1ms;"
+            );
+            let native_entry = format!("let out = {name}({frequency}); render 1ms;");
+            let source_values = common::vm_values(&compile_with_stdlib(&entry, true));
+            let native_values = common::vm_values(&program(&native_entry));
+            assert_eq!(source_values, native_values, "{name} at {frequency} Hz");
+        }
+    }
+}
+
+#[test]
+fn spec_5_14_source_pan_matches_native_and_independent_center() {
+    for position in ["-2", "-1", "-0.5", "0", "1", "2"] {
+        let entry = format!(
+            "use \"stdlib/mixing.ln\" as source; let out = source.pan(0.5, {position}); render 1ms;"
+        );
+        let native_entry = format!("let out = pan(0.5, {position}); render 1ms;");
+        let source_values = common::vm_values(&compile_with_stdlib(&entry, false));
+        let native_values = common::vm_values(&program(&native_entry));
+        assert_eq!(source_values, native_values, "pan at {position}");
+    }
+
+    let center = compile_with_stdlib(
+        "use \"stdlib/mixing.ln\" as source; let out = source.pan(0.5, 0); render 1ms;",
+        false,
+    );
+    let values = common::vm_values(&center);
+    let angle = std::f32::consts::PI / 4.0;
+    let expected = 0.5_f32 * angle.cos();
+    assert!(values.as_chunks::<2>().0.iter().all(|frame| {
+        frame[0].to_bits() == expected.to_bits() && frame[1].to_bits() == expected.to_bits()
+    }));
+}
+
+#[test]
+fn spec_5_14_source_one_pole_matches_native_impulse_and_endpoints() {
+    for cutoff in [-1, 0, 480, 24_000, 48_000] {
+        let entry = format!(
+            "use \"stdlib/filters.ln\" as source; let out = source.one_pole_lowpass(0.5, {cutoff}); render 1ms;"
+        );
+        let native_entry = format!("let out = one_pole_lowpass(0.5, {cutoff}); render 1ms;");
+        let source_values = common::vm_values(&compile_with_stdlib(&entry, false));
+        let native_values = common::vm_values(&program(&native_entry));
+        assert_eq!(source_values, native_values, "cutoff {cutoff}");
+    }
+
+    let impulse = "let t = phasor(480); let impulse = narrow(select64(wide(t) == 0, 1, 0));";
+    let source = compile_with_stdlib(
+        &format!(
+            "use \"stdlib/filters.ln\" as source; {impulse} let out = source.one_pole_lowpass(impulse, 480); render 1ms;"
+        ),
+        false,
+    );
+    let native = program(&format!(
+        "{impulse} let out = one_pole_lowpass(impulse, 480); render 1ms;"
+    ));
+    let actual = common::vm_values(&source);
+    assert_eq!(actual, common::vm_values(&native));
+
+    let coefficient = 1.0 - (-2.0 * std::f64::consts::PI * 480.0 / 48_000.0).exp();
+    for (frame, actual) in actual.into_iter().enumerate() {
+        let expected = (coefficient * (1.0 - coefficient).powi(frame as i32)) as f32;
+        common::assert_close(actual, expected, frame);
+    }
+}
+
+#[test]
+fn spec_5_14_source_splitmix64_matches_native_and_independent_state() {
+    for seed in [0, 1, 42, 9_007_199_254_740_991] {
+        let entry = format!(
+            "use \"stdlib/random.ln\" as source; let out = source.noise({seed}); render 20ms;"
+        );
+        let native_entry = format!("let out = noise({seed}); render 20ms;");
+        let source_values = common::vm_values(&compile_with_stdlib(&entry, false));
+        let native_values = common::vm_values(&program(&native_entry));
+        assert_eq!(source_values, native_values, "seed {seed}");
+
+        let mut state: u64 = seed;
+        for (frame, actual) in source_values.into_iter().enumerate() {
+            state = state.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^= z >> 31;
+            let expected = (z >> 40) as f32 / 8_388_608.0 - 1.0;
+            assert_eq!(actual, expected, "seed {seed}, frame {frame}");
+        }
+    }
+}
+
+fn variable_values(program: &linen::CompiledProgram, partitions: &[usize]) -> Vec<f32> {
+    let channels = program.bytecode.output.channels();
+    let frames = program.typed.render.render_samples as usize;
+    let mut vm = create_vm(program).unwrap();
+    let mut block = vec![0.0; program.config.block_size * channels];
+    let mut output = Vec::with_capacity(frames * channels);
+    let mut frame = 0;
+    let mut partition = 0;
+    while frame < frames {
+        let length = partitions[partition % partitions.len()]
+            .min(program.config.block_size)
+            .min(frames - frame);
+        vm.render_into(&mut block[..length * channels]).unwrap();
+        output.extend_from_slice(&block[..length * channels]);
+        frame += length;
+        partition += 1;
+    }
+    output
+}
+
+#[test]
+fn spec_7_12_migration_fixtures_are_bitwise_across_optimizers_partitions_and_reset() {
+    let source = include_str!("../fixtures/valid/stage-07g-source-migration.ln");
+    let native = include_str!("../fixtures/valid/stage-07g-native-migration.ln");
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let expected = common::vm_values(&compile_with_options(native, true, optimization, 128));
+        for block_size in [1, 3, 64, 128, 256] {
+            let program = compile_with_options(source, true, optimization, block_size);
+            let actual = common::vm_values(&program);
+            assert_eq!(actual, expected, "{optimization:?}, block {block_size}");
+            assert_eq!(variable_values(&program, &[1, 7, 2, 16, 3]), expected);
+            common::assert_reset_repeats(&program, &expected);
+
+            let mut stripped = compile_with_options(source, true, optimization, block_size);
+            stripped.bytecode.strip_debug_info();
+            assert_eq!(common::vm_values(&stripped), expected);
+        }
+    }
+
+    let unoptimized = compile_with_options(source, true, OptimizationLevel::None, 128);
+    let optimized = compile_with_options(source, true, OptimizationLevel::Baseline, 128);
+    assert!(optimized.ir.nodes.len() <= unoptimized.ir.nodes.len());
+    assert!(optimized.bytecode.audio_register_count <= unoptimized.bytecode.audio_register_count);
+    assert_eq!(
+        optimized.bytecode.wide_register_count,
+        unoptimized.bytecode.wide_register_count
+    );
+    assert_eq!(
+        optimized.bytecode.word_register_count,
+        unoptimized.bytecode.word_register_count
+    );
+    assert_eq!(
+        optimized.bytecode.predicate_register_count,
+        unoptimized.bytecode.predicate_register_count
+    );
+    assert_eq!(
+        optimized.bytecode.state_count,
+        unoptimized.bytecode.state_count
+    );
+}
+
+#[test]
+fn spec_6_2_mixed_width_and_nonfinite_diagnostics_preserve_code_span_and_frame() {
+    let mixed = include_str!("../fixtures/invalid/stage-07g-mixed-width.ln");
+    let diagnostic = linen::check(mixed)
+        .result
+        .expect_err("mixed runtime widths must be rejected");
+    assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
+    let start = mixed.rfind("sine(480)").unwrap();
+    let span = diagnostic.primary().span();
+    assert_eq!(
+        (span.source().index(), span.start(), span.end()),
+        (0, start, start + 9)
+    );
+
+    let nonfinite = include_str!("../fixtures/invalid/stage-07g-nonfinite.ln");
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        for block_size in [1, 3, 64, 128, 256] {
+            let program = compile_with_options(nonfinite, true, optimization, block_size);
+            let error = render(&program, &mut Vec::new()).expect_err("NaN must fail");
+            let RenderError::Diagnostic(diagnostic) = error else {
+                panic!("nonfinite source must produce a source diagnostic");
+            };
+            assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
+            assert_eq!(diagnostic.sample_index(), Some(0));
+            let needle = "ensure_finite64(1 / wide(zero))";
+            let start = nonfinite.find(needle).unwrap();
+            let span = diagnostic.primary().span();
+            assert_eq!(
+                (span.source().index(), span.start(), span.end()),
+                (0, start, start + needle.len())
+            );
+        }
+    }
+
+    for malformed in ["0x", "0xG", "0x10000000000000000"] {
+        let mut sources = SourceMap::new();
+        let id = sources.add_source("malformed.ln", malformed);
+        let diagnostic = lex(malformed, id).expect_err("malformed U64 literal must fail");
+        assert_eq!(diagnostic.code(), ErrorCode::InvalidNumberOrDuration);
+        let span = diagnostic.primary().span();
+        assert_eq!(
+            (span.source(), span.start(), span.end()),
+            (id, 0, malformed.len())
+        );
+    }
+
+    let mut sources = SourceMap::new();
+    let id = sources.add_source("suffix.ln", "0x1f!");
+    let diagnostic = lex("0x1f!", id).expect_err("a suffix after U64 must fail");
+    assert_eq!(diagnostic.code(), ErrorCode::UnknownCharacter);
+    let span = diagnostic.primary().span();
+    assert_eq!((span.source(), span.start(), span.end()), (id, 4, 5));
+}
+
+#[test]
+fn spec_5_19_typed_bytecode_verifier_rejects_wide_register_corruption() {
+    let mut program = compile_with_stdlib(
+        "use \"stdlib/oscillators.ln\" as source; let out = source.sine(480); render 1ms;",
+        true,
+    );
+    assert!(program.bytecode.wide_register_count > 0);
+    program.bytecode.wide_register_count = 0;
+    let error = linen::bytecode::verify(&program.bytecode)
+        .expect_err("a wide input outside its bank must be rejected");
+    assert!(matches!(
+        error,
+        linen::bytecode::BytecodeVerifyError::UnknownWideRegister { .. }
+    ));
+}
+
+#[test]
+fn spec_5_14_one_pole_nonfinite_frame_preserves_origin_and_reset_state() {
+    let entry = concat!(
+        "use \"stdlib/filters.ln\" as source; ",
+        "let cutoff = 1 / (phasor(12000) - 0.5); ",
+        "let out = source.one_pole_lowpass(0.5, cutoff); render 1ms;"
+    );
+    let native_entry = concat!(
+        "let cutoff = 1 / (phasor(12000) - 0.5); ",
+        "let out = one_pole_lowpass(0.5, cutoff); render 1ms;"
+    );
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let source = compile_with_options(entry, false, optimization, 128);
+        let native = program(native_entry);
+        let source_error =
+            render(&source, &mut Vec::new()).expect_err("source must fail at frame 2");
+        let native_error =
+            render(&native, &mut Vec::new()).expect_err("native must fail at frame 2");
+        let RenderError::Diagnostic(source_diagnostic) = source_error else {
+            panic!("source failure must remain a diagnostic");
+        };
+        let RenderError::Diagnostic(native_diagnostic) = native_error else {
+            panic!("native failure must remain a diagnostic");
+        };
+        assert_eq!(source_diagnostic.code(), native_diagnostic.code());
+        assert_eq!(source_diagnostic.sample_index(), Some(2));
+        assert_eq!(native_diagnostic.sample_index(), Some(2));
+        let span = source_diagnostic.primary().span();
+        assert_eq!(span.source().index(), 1);
+        assert_eq!(
+            &include_str!("../stdlib/filters.ln")[span.start()..span.end()],
+            "ensure_finite32(cutoff)"
+        );
+
+        let mut vm = create_vm(&source).unwrap();
+        let mut block = [7.0_f32; 3];
+        vm.render_into(&mut block[..2]).unwrap();
+        assert_eq!(&block[..2], &[0.0, 0.0]);
+        assert!(vm.render_into(&mut block).is_err());
+        vm.reset();
+        let mut first = [7.0_f32; 2];
+        vm.render_into(&mut first).unwrap();
+        assert_eq!(first, [0.0, 0.0]);
+        assert!(vm.render_into(&mut block).is_err());
+    }
+}
+
+#[test]
+fn spec_4_8_7_min_max_and_u64_wrapping_match_independent_vectors() {
+    let min_nan = program("let zero = sine(0); let out = min32(1 / zero, 1); render 1ms;");
+    assert_eq!(common::vm_values(&min_nan), vec![1.0; 48]);
+
+    let max_nan =
+        program("let zero = sine(0); let out = narrow(max64(wide(zero / zero), 0)); render 1ms;");
+    assert_eq!(common::vm_values(&max_nan), vec![0.0; 48]);
+
+    let signed_zero = program("let out = narrow(min64(0, -0)); render 1ms;");
+    let expected = 0.0_f64.min(-0.0_f64) as f32;
+    assert!(
+        common::vm_values(&signed_zero)
+            .into_iter()
+            .all(|value| value.to_bits() == expected.to_bits())
+    );
+
+    let wrapping = program(concat!(
+        "let overflow = 0xFFFFFFFFFFFFFFFF + 0x1; ",
+        "let shifted = 0x8000000000000000 >> 0x41; ",
+        "let out = narrow_u64(overflow + shifted); render 1ms;"
+    ));
+    assert_eq!(
+        common::vm_values(&wrapping),
+        vec![0x4000000000000000_u64 as f32; 48]
+    );
+
+    let chained = linen::check("let out = narrow(1 < 2 < 3); render 1ms;");
+    let diagnostic = chained.result.expect_err("comparison chaining must fail");
+    assert_eq!(diagnostic.code(), ErrorCode::UnexpectedToken);
+}
+
+#[test]
+fn spec_5_14_biquad_native_baseline_remains_available_during_state_deferral() {
+    let mirrored = compile_with_stdlib(
+        concat!(
+            "use \"stdlib/native/filters.ln\" as native; ",
+            "let out = native.biquad_lowpass(0.5, 480, 0.7071067811865476); render 1ms;"
+        ),
+        false,
+    );
+    let native = program("let out = biquad_lowpass(0.5, 480, 0.7071067811865476); render 1ms;");
+    assert_eq!(common::vm_values(&mirrored), common::vm_values(&native));
+}
+
+#[test]
+fn spec_4_8_8_lazy_select_skips_only_pure_work_and_eagerly_preserves_checked_errors() {
+    let actual = program(concat!(
+        "let zero = sine(0); ",
+        "let first = lazy_select64(true, 1, wide(zero / zero)); ",
+        "let second = lazy_select64(false, wide(zero / zero), 2); ",
+        "let out = narrow(first + second); render 1ms;"
+    ));
+    assert_eq!(common::vm_values(&actual), vec![3.0; 48]);
+
+    let checked = program(concat!(
+        "let zero = sine(0); ",
+        "let out = narrow(lazy_select64(true, 1, ensure_finite64(wide(zero / zero)))); render 1ms;"
+    ));
+    let error = render(&checked, &mut Vec::new()).expect_err("checked branch must stay eager");
+    let RenderError::Diagnostic(diagnostic) = error else {
+        panic!("checked lazy fallback must produce a diagnostic");
+    };
+    assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
+    assert_eq!(diagnostic.sample_index(), Some(0));
+}

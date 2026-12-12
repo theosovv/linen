@@ -17,6 +17,7 @@ impl Token {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TokenKind {
     Number(f64),
+    U64Literal(u64),
     Duration { value: f64, unit: DurationUnit },
     ModulePath(String),
     Identifier(String),
@@ -49,6 +50,15 @@ pub enum TokenKind {
     Comma,
     Colon,
     Equal,
+    EqualEqual,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
     FatArrow,
     PipeGreater,
     Pipe,
@@ -61,6 +71,7 @@ impl Display for TokenKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TokenKind::Number(value) => f.write_str(value.to_string().as_str()),
+            TokenKind::U64Literal(value) => write!(f, "0x{value:X}"),
             TokenKind::Duration { value, unit } => {
                 let duration = format!("{}{}", value, unit);
 
@@ -97,6 +108,15 @@ impl Display for TokenKind {
             TokenKind::Comma => f.write_str(","),
             TokenKind::Colon => f.write_str(":"),
             TokenKind::Equal => f.write_str("="),
+            TokenKind::EqualEqual => f.write_str("=="),
+            TokenKind::NotEqual => f.write_str("!="),
+            TokenKind::Less => f.write_str("<"),
+            TokenKind::LessEqual => f.write_str("<="),
+            TokenKind::Greater => f.write_str(">"),
+            TokenKind::GreaterEqual => f.write_str(">="),
+            TokenKind::Xor => f.write_str("^"),
+            TokenKind::ShiftLeft => f.write_str("<<"),
+            TokenKind::ShiftRight => f.write_str(">>"),
             TokenKind::FatArrow => f.write_str("=>"),
             TokenKind::PipeGreater => f.write_str("|>"),
             TokenKind::Pipe => f.write_str("|"),

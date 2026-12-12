@@ -215,6 +215,7 @@ enum InvalidParameter {
     SineFrequency,
     OscillatorFrequency,
     PanPosition,
+    NumericValue,
     NodeState,
 }
 
@@ -264,6 +265,10 @@ fn map_vm_runtime_error(
             instruction,
             sample_index,
         } => (instruction, sample_index, InvalidParameter::PanPosition),
+        VmRuntimeError::NonFiniteValue {
+            instruction,
+            sample_index,
+        } => (instruction, sample_index, InvalidParameter::NumericValue),
         VmRuntimeError::NonFiniteState {
             instruction,
             sample_index,
@@ -296,6 +301,10 @@ fn map_vm_runtime_error(
         InvalidParameter::PanPosition => (
             "pan position contains NaN or infinity",
             "this argument produces the invalid position",
+        ),
+        InvalidParameter::NumericValue => (
+            "numeric input or intermediate value contains NaN or infinity",
+            "this expression must produce a finite numeric value",
         ),
         InvalidParameter::NodeState => (
             "audio node input, parameter, or state contains NaN or infinity",

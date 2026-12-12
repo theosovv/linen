@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, **7E**, and **7F** are complete. The implemented paths are `source set → Typed module graph → IR → baseline-optimized bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, continuous `play` until Ctrl+C, and an explicit unoptimized oracle. The next production stage is **7G**, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, **7E**, **7F**, and **7G** are complete. The implemented paths are `source set → Typed module graph → IR → baseline-optimized typed bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, continuous `play` until Ctrl+C, and an explicit unoptimized oracle. The next production stage is **8A**, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -51,7 +51,8 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
-- Initial `stdlib/mixing.ln` with explicitly imported `mixing.gain`/`mixing.mix`, root-relative imports from entry and nested modules, and an embedded canonical CLI provider that works from arbitrary entry directories without local stdlib copies. Native/source primitive operations and resource counts, exact audio/WAV parity, and source-order user-function shadowing of builtin names are preserved.
+- Typed `Sig64`, `U64`, and `Bool` execution with exact hexadecimal literals, width-specific conversions/math, comparisons, eager select, `phase`/`phase_step`/`sample_rate`, and typed `Sig64`/`U64` feedback. Wide/word/predicate register banks are verified, preallocated, reset deterministically, and included in the checked VM memory budget.
+- Source `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln`, and `stdlib/random.ln` with explicit native mirrors and root-relative embedded CLI imports. `gain` passed both optimization-mode performance gates and is canonical; the other source algorithms remain available explicit alternatives with native canonical baselines under the 5% budget. RBJ is deferred pending atomic multi-state feedback.
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
@@ -88,7 +89,11 @@ Stage **7E** is complete under SPEC 0.16.0 and ADR 0028. The backend/ownership s
 
 Stage **7F** is complete under SPEC 0.17.0 and ADR 0029. The default baseline optimizer and explicit `None` oracle pass generated/static bitwise parity, partition/reset/poison/debug-stripping, exact nonfinite diagnostic, verifier, resource, and allocation checks. Debug and release each recorded **467 integration + 9 allocation tests (476 total)**, with no failed or ignored tests. The separate release benchmark reports per-transform compile/create/VM-only/end-to-end medians and resource reductions for representative stdlib/DSP graphs. See the [7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
 
-Not implemented yet: gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+Stage **7G** is complete under SPEC 0.18.0 and ADR 0030/0031. Typed wide/word execution and source oscillator/pan/one-pole/SplitMix64 alternatives pass independent native/source, partition/reset/nonfinite, optimizer, verifier, real-CLI, and allocation checks. Debug and release each recorded **489 integration + 11 allocation tests (500 total)**, with no failed or ignored tests. The 21-repetition release benchmark separates compile/create/VM-only/render and accepts `gain` canonically; other candidates remain native by the measured budget, and RBJ is deferred. Native deletion was not performed. See the [7G report](docs/development/stages/stage-07g-dual-source-dsp-migration.md).
+
+Corrective **7G.1 is on hold for audit**: lazy pure regions and fused blocks are implemented as an experiment, while record feedback/RBJ and native deletion are not implemented and the 5% performance gate is not met. See the [approach and evidence report](docs/development/stages/stage-07g1-source-execution-and-native-removal.md).
+
+Not implemented yet: gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -183,8 +188,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **7D — Executable/Engine/offline host** | **Complete** | Opaque validated executable, preallocated Engine, canonical `render`, compatible `run`, WAV through shared execution |
 | **7E — Minimal realtime output** | **Complete** | CPAL `play`, OwnedEngine, fake-device parity, audible RT-01, lifecycle/xrun/allocation/benchmark acceptance |
 | **7F — Baseline optimizer** | **Complete** | Bitwise-verified folding, pure CSE/DCE, lift elimination, buffer reuse, and measured acceptance |
-| **7G — Dual source DSP migration** | Next; specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
-| **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
+| **7G — Dual source DSP migration** | **Complete** | Typed execution, source alternatives, measured canonical decisions and native mirrors |
+| **8A — Gate and ADSR** | Next; specified, not implemented | Deterministic envelope lifecycle |
 | **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
 | **8C — Offline events** | Specified, not implemented | Sample-accurate note/gate sequencing |
 | **8D — Offline polyphony** | Specified, not implemented | Bounded deterministic voice pool and independent voice state |
@@ -214,8 +219,9 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Completed stage 7D report](docs/development/stages/stage-07d-executable-engine-offline-host.md).
 - [Completed stage 7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
 - [Completed stage 7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
+- [Completed stage 7G report](docs/development/stages/stage-07g-dual-source-dsp-migration.md) and [migration inventory](docs/development/dsp-inventory.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer ADR 0024–0029.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer/typed-migration ADR 0024–0031.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

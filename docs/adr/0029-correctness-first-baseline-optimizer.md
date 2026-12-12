@@ -103,6 +103,8 @@ Codegen может передать scalar `Float` напрямую в уже п
 
 Benchmark результаты относятся к указанному commit/working tree, toolchain/profile и environment и не становятся flaky CI assertions.
 
+Дополнение 7G: ADR 0031 сохраняет no-register-growth для optimizer on/off одной implementation. Для native/source migration typed wide/word/predicate registers и physical feedback slots могут отличаться; они проверяются resource/VM budgets и публикуются с deltas. Остальные numeric, zero-allocation и 5% median gates сохраняются.
+
 ## Последствия
 
 - Обычные compile/executable calls и CLI получают `Baseline`; `OptimizationLevel::None` сохраняет независимый execution oracle.

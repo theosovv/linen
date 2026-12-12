@@ -15,6 +15,10 @@ publish = false
 name = "optimizer"
 harness = false
 
+[[bench]]
+name = "migration"
+harness = false
+
 [dependencies]
 cpal = "=0.18.2"
 ctrlc = "=3.5.4"

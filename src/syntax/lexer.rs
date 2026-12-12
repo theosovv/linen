@@ -46,6 +46,9 @@ impl<'source> Lexer<'source> {
                 ' ' | '\t' | '\r' | '\n' => {
                     self.advance();
                 }
+                '0' if matches!(self.peek_next(), Some('x' | 'X')) => {
+                    self.lex_u64_literal()?;
+                }
                 '0'..='9' => {
                     self.number()?;
                 }
@@ -118,9 +121,47 @@ impl<'source> Lexer<'source> {
                     self.advance();
                     if self.consume_if('>') {
                         self.add_token(TokenKind::FatArrow)?;
+                    } else if self.consume_if('=') {
+                        self.add_token(TokenKind::EqualEqual)?;
                     } else {
                         self.add_token(TokenKind::Equal)?;
                     }
+                }
+                '!' => {
+                    self.advance();
+                    if self.consume_if('=') {
+                        self.add_token(TokenKind::NotEqual)?;
+                    } else {
+                        return Err(self.error(
+                            ErrorCode::UnknownCharacter,
+                            "unexpected character '!'",
+                            "this character is not valid in linen source",
+                        ));
+                    }
+                }
+                '<' => {
+                    self.advance();
+                    if self.consume_if('<') {
+                        self.add_token(TokenKind::ShiftLeft)?;
+                    } else if self.consume_if('=') {
+                        self.add_token(TokenKind::LessEqual)?;
+                    } else {
+                        self.add_token(TokenKind::Less)?;
+                    }
+                }
+                '>' => {
+                    self.advance();
+                    if self.consume_if('>') {
+                        self.add_token(TokenKind::ShiftRight)?;
+                    } else if self.consume_if('=') {
+                        self.add_token(TokenKind::GreaterEqual)?;
+                    } else {
+                        self.add_token(TokenKind::Greater)?;
+                    }
+                }
+                '^' => {
+                    self.advance();
+                    self.add_token(TokenKind::Xor)?;
                 }
                 '|' => {
                     self.advance();
@@ -209,6 +250,34 @@ impl<'source> Lexer<'source> {
         self.add_token(kind)?;
 
         Ok(())
+    }
+
+    fn lex_u64_literal(&mut self) -> Result<(), Diagnostic> {
+        self.advance();
+        self.advance();
+        let digits_start = self.offset;
+        while self.peek().is_some_and(|ch| ch.is_ascii_hexdigit()) {
+            self.advance();
+        }
+        let digits = &self.source[digits_start..self.offset];
+        if digits.is_empty()
+            || digits.len() > 16
+            || self
+                .peek()
+                .is_some_and(|ch| Self::is_identifier_continue(ch) || ch == '.')
+        {
+            while self
+                .peek()
+                .is_some_and(|ch| Self::is_identifier_continue(ch) || ch == '.')
+            {
+                self.advance();
+            }
+            return Err(self.invalid_number());
+        }
+
+        let value = u64::from_str_radix(digits, 16)
+            .expect("a non-empty hexadecimal literal of at most 16 digits fits U64");
+        self.add_token(TokenKind::U64Literal(value))
     }
 
     fn number(&mut self) -> Result<(), Diagnostic> {

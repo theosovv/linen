@@ -1,0 +1,12 @@
+use "stdlib/mixing.ln" as mixing;
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/filters.ln" as filters;
+use "stdlib/random.ln" as random;
+
+let carrier = oscillators.sine(480);
+let secondary = oscillators.saw_polyblep(240);
+let mixed = mixing.mix(carrier, secondary, 0.5);
+let filtered = filters.one_pole_lowpass(mixed, 480);
+let textured = filtered + random.noise(42) * 0.01;
+let out = mixing.pan(textured, 0);
+render 20ms;

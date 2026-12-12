@@ -1,11 +1,11 @@
-use std::{error::Error, fmt};
+use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
     ir::{Node, NodeOp},
 };
 
-use super::{Graph, NodeId, ValueType, graph::const_float_value};
+use super::{Graph, LazyRegion, NodeId, ValueType, graph::const_float_value};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVerifyError {
@@ -148,8 +148,21 @@ fn origin_is_valid(sources: &SourceMap, span: SourceSpan) -> bool {
 
 fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     match op {
-        NodeOp::ConstFloat(_) => {}
+        NodeOp::ConstFloat(_) | NodeOp::ConstBool(_) | NodeOp::ConstU64(_) | NodeOp::SampleRate => {
+        }
         NodeOp::LiftFloatToSig(input)
+        | NodeOp::LiftFloatToSig64(input)
+        | NodeOp::Wide(input)
+        | NodeOp::Narrow(input)
+        | NodeOp::NarrowU64(input)
+        | NodeOp::U64FromFloat(input)
+        | NodeOp::EnsureFinite(input)
+        | NodeOp::Sin(input)
+        | NodeOp::Cos(input)
+        | NodeOp::Exp(input)
+        | NodeOp::Abs(input)
+        | NodeOp::Phase(input)
+        | NodeOp::PhaseStep(input)
         | NodeOp::Sine(input)
         | NodeOp::Phasor(input)
         | NodeOp::Saw(input)
@@ -158,7 +171,11 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::SquarePolyblep(input)
         | NodeOp::Triangle(input)
         | NodeOp::Neg(input) => visit(*input),
-        NodeOp::Add(left, right)
+        NodeOp::Min(left, right)
+        | NodeOp::Max(left, right)
+        | NodeOp::Compare { left, right, .. }
+        | NodeOp::WordBinary { left, right, .. }
+        | NodeOp::Add(left, right)
         | NodeOp::Sub(left, right)
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
@@ -175,6 +192,24 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(*left);
             visit(*right);
         }
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(*when_true);
+            visit(*when_false);
+        }
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(when_true.output);
+            visit(when_false.output);
+        }
         NodeOp::BiquadLowpass { input, cutoff, q } => {
             visit(*input);
             visit(*cutoff);
@@ -189,7 +224,103 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     }
 }
 
+fn flatten_region(
+    region: &LazyRegion,
+    nodes: &mut Vec<super::Node>,
+    seen: &mut std::collections::BTreeSet<NodeId>,
+) {
+    for node in &region.nodes {
+        if let NodeOp::LazySelect {
+            when_true,
+            when_false,
+            ..
+        } = &node.op
+        {
+            flatten_region(when_true, nodes, seen);
+            flatten_region(when_false, nodes, seen);
+        }
+        if seen.insert(node.id) {
+            nodes.push(node.clone());
+        }
+    }
+}
+
+fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
+    let mut nodes = graph.nodes.clone();
+    let mut seen = nodes.iter().map(|node| node.id).collect();
+    for node in &graph.nodes {
+        if let NodeOp::LazySelect {
+            when_true,
+            when_false,
+            ..
+        } = &node.op
+        {
+            flatten_region(when_true, &mut nodes, &mut seen);
+            flatten_region(when_false, &mut nodes, &mut seen);
+        }
+    }
+    if nodes.len() == graph.nodes.len() {
+        return Ok(graph.clone());
+    }
+
+    nodes.sort_by_key(|node| node.id);
+    let replacements: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id, NodeId::new(index)))
+        .collect();
+    let mut remapped = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let op = super::optimize::remap_op(&node.op, &mut |input| {
+            replacements
+                .get(&input)
+                .copied()
+                .ok_or(IrVerifyError::UnknownInput {
+                    node: node.id,
+                    input,
+                })
+        })?;
+        remapped.push(super::Node {
+            id: replacements[&node.id],
+            op,
+            result_type: node.result_type,
+            origin: node.origin.clone(),
+        });
+    }
+    let mut roots = Vec::with_capacity(graph.roots.len());
+    for (root_index, root) in graph.roots.iter().enumerate() {
+        roots.push(
+            replacements
+                .get(root)
+                .copied()
+                .ok_or(IrVerifyError::UnknownRoot {
+                    root_index,
+                    root: *root,
+                })?,
+        );
+    }
+    let output = replacements
+        .get(&graph.output)
+        .copied()
+        .ok_or(IrVerifyError::UnknownOutput(graph.output))?;
+    Ok(Graph {
+        nodes: remapped,
+        roots,
+        output,
+        render_samples: graph.render_samples,
+    })
+}
+
+pub(crate) fn graph_has_lazy_select(graph: &Graph) -> bool {
+    graph
+        .nodes
+        .iter()
+        .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
+}
+
 pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
+    let expanded = expand_lazy_graph(graph)?;
+    let graph = &expanded;
     let mut feedback_writes = Vec::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let expected = NodeId::new(index);
@@ -208,13 +339,119 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 }
                 expect_result(node, ValueType::Float)?;
             }
+            NodeOp::ConstBool(_) => expect_result(node, ValueType::Bool)?,
+            NodeOp::ConstU64(_) => expect_result(node, ValueType::U64)?,
+            NodeOp::LiftFloatToSig64(input) => {
+                expect_input(graph, node, *input, ValueType::Float)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::Wide(input) => {
+                expect_input(graph, node, *input, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::Narrow(input) => {
+                expect_input(graph, node, *input, ValueType::Sig64)?;
+                expect_result(node, ValueType::Sig)?;
+            }
+            NodeOp::NarrowU64(input) => {
+                expect_input(graph, node, *input, ValueType::U64)?;
+                expect_result(node, ValueType::Sig)?;
+            }
+            NodeOp::U64FromFloat(seed) => {
+                expect_input(graph, node, *seed, ValueType::Float)?;
+                expect_result(node, ValueType::U64)?;
+                let Some(value) = const_float_value(&graph.nodes, *seed) else {
+                    return Err(IrVerifyError::InvalidNoiseSeed { node: node.id });
+                };
+                if !valid_noise_seed(value) {
+                    return Err(IrVerifyError::InvalidNoiseSeed { node: node.id });
+                }
+            }
+            NodeOp::SampleRate => expect_result(node, ValueType::Sig64)?,
+            NodeOp::EnsureFinite(input) => {
+                let input = input_type(graph, node, *input)?;
+                if !matches!(input, ValueType::Sig | ValueType::Sig64) {
+                    return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
+                }
+                expect_result(node, input)?;
+            }
+            NodeOp::Sin(input) | NodeOp::Cos(input) => {
+                let input = input_type(graph, node, *input)?;
+                if !matches!(input, ValueType::Sig | ValueType::Sig64) {
+                    return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
+                }
+                expect_result(node, input)?;
+            }
+            NodeOp::Exp(input) | NodeOp::Abs(input) => {
+                expect_input(graph, node, *input, ValueType::Sig64)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::Min(left, right) | NodeOp::Max(left, right) => {
+                let left_type = input_type(graph, node, *left)?;
+                if !matches!(left_type, ValueType::Sig | ValueType::Sig64) {
+                    return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
+                }
+                expect_input(graph, node, *right, left_type)?;
+                expect_result(node, left_type)?;
+            }
+            NodeOp::Phase(frequency) | NodeOp::PhaseStep(frequency) => {
+                expect_input(graph, node, *frequency, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::Select {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                expect_input(graph, node, *condition, ValueType::Bool)?;
+                let result = input_type(graph, node, *when_true)?;
+                if !matches!(result, ValueType::Sig | ValueType::Sig64 | ValueType::U64) {
+                    return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
+                }
+                expect_input(graph, node, *when_false, result)?;
+                expect_result(node, result)?;
+            }
+            NodeOp::LazySelect {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                expect_input(graph, node, *condition, ValueType::Bool)?;
+                expect_input(graph, node, when_true.output, node.result_type)?;
+                expect_input(graph, node, when_false.output, node.result_type)?;
+                for region in [when_true, when_false] {
+                    for region_node in &region.nodes {
+                        if region_node.op.optimization_class() != super::OptimizationClass::Pure {
+                            return Err(IrVerifyError::UnsupportedStereoOperation {
+                                node: region_node.id,
+                            });
+                        }
+                    }
+                }
+            }
+            NodeOp::Compare { left, right, .. } => {
+                let left_type = input_type(graph, node, *left)?;
+                if !matches!(
+                    left_type,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64
+                ) {
+                    return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
+                }
+                expect_input(graph, node, *right, left_type)?;
+                expect_result(node, ValueType::Bool)?;
+            }
+            NodeOp::WordBinary { left, right, .. } => {
+                expect_input(graph, node, *left, ValueType::U64)?;
+                expect_input(graph, node, *right, ValueType::U64)?;
+                expect_result(node, ValueType::U64)?;
+            }
             NodeOp::LiftFloatToSig(input) => {
                 expect_input(graph, node, *input, ValueType::Float)?;
                 expect_result(node, ValueType::Sig)?;
             }
             NodeOp::Neg(input) => {
                 let input_type = input_type(graph, node, *input)?;
-                if input_type == ValueType::Stereo {
+                if matches!(input_type, ValueType::Stereo | ValueType::Bool) {
                     return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
                 }
                 expect_result(node, input_type)?;
@@ -226,7 +463,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 let left_input = input_type(graph, node, *left)?;
                 let right_input = input_type(graph, node, *right)?;
 
-                if left_input == ValueType::Stereo || right_input == ValueType::Stereo {
+                if matches!(left_input, ValueType::Stereo | ValueType::Bool)
+                    || matches!(right_input, ValueType::Stereo | ValueType::Bool)
+                    || (matches!(&node.op, NodeOp::Div(..)) && left_input == ValueType::U64)
+                {
                     return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
                 }
                 if left_input != right_input {
@@ -303,19 +543,38 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 }
             }
             NodeOp::FeedbackRead { initial } => {
-                expect_input(graph, node, *initial, ValueType::Float)?;
-                expect_result(node, ValueType::Sig)?;
-                let Some(initial) = const_float_value(&graph.nodes, *initial) else {
-                    return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
-                };
-                if !initial.is_finite() || !(initial as f32).is_finite() {
-                    return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                let initial_type = input_type(graph, node, *initial)?;
+                match (node.result_type, initial_type) {
+                    (ValueType::Sig | ValueType::Sig64, ValueType::Float) => {
+                        let Some(initial) = const_float_value(&graph.nodes, *initial) else {
+                            return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                        };
+                        if !initial.is_finite()
+                            || (node.result_type == ValueType::Sig && !(initial as f32).is_finite())
+                        {
+                            return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                        }
+                    }
+                    (ValueType::U64, ValueType::U64) => {
+                        let initial_node = &graph.nodes[initial.index()];
+                        let valid = match &initial_node.op {
+                            NodeOp::ConstU64(_) => true,
+                            NodeOp::U64FromFloat(seed) => {
+                                const_float_value(&graph.nodes, *seed).is_some_and(valid_noise_seed)
+                            }
+                            _ => false,
+                        };
+                        if !valid {
+                            return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id });
+                        }
+                    }
+                    _ => return Err(IrVerifyError::InvalidFeedbackInitial { node: node.id }),
                 }
             }
             NodeOp::FeedbackWrite { state, value } => {
-                expect_input(graph, node, *state, ValueType::Sig)?;
-                expect_input(graph, node, *value, ValueType::Sig)?;
-                expect_result(node, ValueType::Sig)?;
+                let state_type = input_type(graph, node, *state)?;
+                expect_input(graph, node, *value, state_type)?;
+                expect_result(node, state_type)?;
                 let state_node = &graph.nodes[state.index()];
                 if !matches!(state_node.op, NodeOp::FeedbackRead { .. }) {
                     return Err(IrVerifyError::InvalidFeedbackState {
@@ -378,7 +637,7 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
         return Err(IrVerifyError::OutputNotRoot(graph.output));
     }
 
-    if output_node.result_type == ValueType::Float {
+    if !matches!(output_node.result_type, ValueType::Sig | ValueType::Stereo) {
         return Err(IrVerifyError::OutputTypeMismatch(output_node.result_type));
     }
 

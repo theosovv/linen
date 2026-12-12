@@ -480,6 +480,9 @@ fn lower_expr(
                 state,
             }
         }
+        TypedExprKind::Bool(_) | TypedExprKind::U64(_) | TypedExprKind::LiftFloatToSig64(_) => {
+            panic!("stage 7G typed execution uses the dedicated migration oracle")
+        }
         TypedExprKind::Record { .. }
         | TypedExprKind::Variant { .. }
         | TypedExprKind::FieldAccess { .. }
@@ -823,6 +826,7 @@ fn eval(
                         BinaryOp::Subtract => left - right,
                         BinaryOp::Multiply => left * right,
                         BinaryOp::Divide => left / right,
+                        _ => panic!("stage 7G operators use the dedicated migration oracle"),
                     };
                     Ok(ReferenceValue::Float(value))
                 }
@@ -834,8 +838,12 @@ fn eval(
                         BinaryOp::Subtract => left - right,
                         BinaryOp::Multiply => left * right,
                         BinaryOp::Divide => left / right,
+                        _ => panic!("stage 7G operators use the dedicated migration oracle"),
                     };
                     Ok(ReferenceValue::Signal(value))
+                }
+                Type::Sig64 | Type::U64 | Type::Bool => {
+                    panic!("stage 7G typed execution uses the dedicated migration oracle")
                 }
                 Type::Stereo => panic!("Stereo binary arithmetic is rejected by type checking"),
                 Type::Record(_) | Type::Variant(_) => {

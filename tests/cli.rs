@@ -1214,3 +1214,69 @@ fn spec_5_8_2_stage7e_play_rejects_unrepresentable_device_block_before_stream() 
     assert!(stderr(&output).contains("error[E4006]"));
     assert!(stderr(&output).contains("unsupported realtime output configuration"));
 }
+
+#[test]
+fn spec_9_stage7g_embedded_source_and_native_migration_have_identical_wav() {
+    let source = TempSource::new(
+        "stage-07g-source",
+        include_str!("../fixtures/valid/stage-07g-source-migration.ln"),
+    );
+    let native = TempSource::new(
+        "stage-07g-native",
+        include_str!("../fixtures/valid/stage-07g-native-migration.ln"),
+    );
+    let source_wav = source.directory.join("source.wav");
+    let native_wav = native.directory.join("native.wav");
+
+    let source_check = run(&["check", source.path().to_str().unwrap()]);
+    assert!(
+        source_check.status.success(),
+        "stderr: {}",
+        stderr(&source_check)
+    );
+    let native_check = run(&["check", native.path().to_str().unwrap()]);
+    assert!(
+        native_check.status.success(),
+        "stderr: {}",
+        stderr(&native_check)
+    );
+
+    for (project, output, block_size) in
+        [(&source, &source_wav, "128"), (&native, &native_wav, "1")]
+    {
+        let rendered = run(&[
+            "render",
+            project.path().to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(rendered.status.success(), "stderr: {}", stderr(&rendered));
+        assert!(stdout(&rendered).contains("samples: 960"));
+    }
+    let source_bytes = fs::read(&source_wav).unwrap();
+    let native_bytes = fs::read(&native_wav).unwrap();
+    assert_eq!(source_bytes.len(), 44 + 960 * 2 * 2);
+    assert_eq!(source_bytes, native_bytes);
+
+    let provider = TempSource::new(
+        "stage-07g-provider",
+        concat!(
+            "use \"stdlib/oscillators.ln\" as source; ",
+            "use \"stdlib/native/oscillators.ln\" as native; ",
+            "let out = stereo(source.sine(480), native.sine(480)); render 1ms;"
+        ),
+    );
+    let native_stdlib = provider.directory.join("stdlib").join("native");
+    fs::create_dir_all(&native_stdlib).unwrap();
+    let mirror = native_stdlib.join("oscillators.ln");
+    fs::write(&mirror, include_str!("../stdlib/native/oscillators.ln")).unwrap();
+    let identical = run(&["check", provider.path().to_str().unwrap()]);
+    assert!(identical.status.success(), "stderr: {}", stderr(&identical));
+
+    fs::write(&mirror, "// local native mirror override\n").unwrap();
+    let conflict = run(&["check", provider.path().to_str().unwrap()]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stderr(&conflict).contains("error[E2204]"));
+}

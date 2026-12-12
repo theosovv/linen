@@ -78,6 +78,9 @@ fn feedback_bytecode(initial: f32) -> Bytecode {
         ],
         scalar_register_count: 1,
         audio_register_count: 4,
+        wide_register_count: 0,
+        word_register_count: 0,
+        predicate_register_count: 0,
         state_count: 1,
         output: OutputLayout::Mono(AudioRegister::new(3)),
         debug_origins: None,
@@ -143,6 +146,7 @@ fn adr_0008_feedback_parser_builds_scoped_expression_with_exact_spans() {
         name,
         initial,
         body,
+        ..
     } = &binding.value.kind
     else {
         panic!("expected feedback expression");

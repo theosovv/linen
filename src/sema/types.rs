@@ -50,6 +50,9 @@ impl EvalValue {
 pub enum Type {
     Float,
     Sig,
+    Sig64,
+    U64,
+    Bool,
     Stereo,
     Record(TypeId),
     Variant(TypeId),
@@ -139,6 +142,31 @@ impl BuiltinId {
     pub const ONE_POLE_LOWPASS: Self = Self(12);
     pub const BIQUAD_LOWPASS: Self = Self(13);
     pub const DELAY: Self = Self(14);
+    pub const WIDE: Self = Self(15);
+    pub const NARROW: Self = Self(16);
+    pub const NARROW_U64: Self = Self(17);
+    pub const U64: Self = Self(18);
+    pub const SAMPLE_RATE: Self = Self(19);
+    pub const ENSURE_FINITE32: Self = Self(20);
+    pub const ENSURE_FINITE64: Self = Self(21);
+    pub const SIN32: Self = Self(22);
+    pub const COS32: Self = Self(23);
+    pub const MIN32: Self = Self(24);
+    pub const MAX32: Self = Self(25);
+    pub const SIN64: Self = Self(26);
+    pub const COS64: Self = Self(27);
+    pub const EXP64: Self = Self(28);
+    pub const ABS64: Self = Self(29);
+    pub const MIN64: Self = Self(30);
+    pub const MAX64: Self = Self(31);
+    pub const PHASE: Self = Self(32);
+    pub const PHASE_STEP: Self = Self(33);
+    pub const SELECT32: Self = Self(34);
+    pub const SELECT64: Self = Self(35);
+    pub const SELECT_U64: Self = Self(36);
+    pub const LAZY_SELECT32: Self = Self(37);
+    pub const LAZY_SELECT64: Self = Self(38);
+    pub const LAZY_SELECT_U64: Self = Self(39);
 
     pub const fn index(self) -> usize {
         self.0
@@ -391,6 +419,8 @@ pub enum TypedPatternKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedExprKind {
     Number(f64),
+    Bool(bool),
+    U64(u64),
     Identifier {
         id: BindingId,
         identifier: Identifier,
@@ -420,6 +450,7 @@ pub enum TypedExprKind {
         result: Box<TypedExpr>,
     },
     LiftFloatToSig(Box<TypedExpr>),
+    LiftFloatToSig64(Box<TypedExpr>),
     Feedback {
         id: BindingId,
         name: Identifier,

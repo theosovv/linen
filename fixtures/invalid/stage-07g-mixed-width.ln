@@ -1,0 +1,2 @@
+let out = wide(sine(480)) + sine(480);
+render 1ms;

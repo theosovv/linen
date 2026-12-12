@@ -33,6 +33,9 @@ impl RandomStreamId {
 pub enum ValueType {
     Float,
     Sig,
+    Sig64,
+    U64,
+    Bool,
     Stereo,
 }
 
@@ -73,10 +76,70 @@ pub enum OptimizationClass {
     StateMutation,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompareOp {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    EqualEqual,
+    NotEqual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WordOp {
+    Xor,
+    ShiftLeft,
+    ShiftRight,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LazyRegion {
+    pub nodes: Vec<Node>,
+    pub output: NodeId,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeOp {
     ConstFloat(f64),
+    ConstBool(bool),
+    ConstU64(u64),
     LiftFloatToSig(NodeId),
+    LiftFloatToSig64(NodeId),
+    Wide(NodeId),
+    Narrow(NodeId),
+    NarrowU64(NodeId),
+    U64FromFloat(NodeId),
+    SampleRate,
+    EnsureFinite(NodeId),
+    Sin(NodeId),
+    Cos(NodeId),
+    Exp(NodeId),
+    Abs(NodeId),
+    Min(NodeId, NodeId),
+    Max(NodeId, NodeId),
+    Phase(NodeId),
+    PhaseStep(NodeId),
+    Select {
+        condition: NodeId,
+        when_true: NodeId,
+        when_false: NodeId,
+    },
+    LazySelect {
+        condition: NodeId,
+        when_true: LazyRegion,
+        when_false: LazyRegion,
+    },
+    Compare {
+        operator: CompareOp,
+        left: NodeId,
+        right: NodeId,
+    },
+    WordBinary {
+        operator: WordOp,
+        left: NodeId,
+        right: NodeId,
+    },
     Neg(NodeId),
     Add(NodeId, NodeId),
     Sub(NodeId, NodeId),
@@ -130,14 +193,35 @@ impl NodeOp {
     pub const fn optimization_class(&self) -> OptimizationClass {
         match self {
             Self::ConstFloat(_)
+            | Self::ConstBool(_)
+            | Self::ConstU64(_)
             | Self::LiftFloatToSig(_)
+            | Self::LiftFloatToSig64(_)
+            | Self::Wide(_)
+            | Self::Narrow(_)
+            | Self::NarrowU64(_)
+            | Self::U64FromFloat(_)
+            | Self::SampleRate
+            | Self::Sin(_)
+            | Self::Cos(_)
+            | Self::Exp(_)
+            | Self::Abs(_)
+            | Self::Min(..)
+            | Self::Max(..)
+            | Self::Select { .. }
+            | Self::LazySelect { .. }
+            | Self::Compare { .. }
+            | Self::WordBinary { .. }
             | Self::Neg(_)
             | Self::Add(..)
             | Self::Sub(..)
             | Self::Mul(..)
             | Self::Div(..)
             | Self::Stereo(..) => OptimizationClass::Pure,
-            Self::Pan(..) => OptimizationClass::Checked,
+            Self::Pan(..) | Self::EnsureFinite(_) | Self::PhaseStep(_) => {
+                OptimizationClass::Checked
+            }
+            Self::Phase(_) => OptimizationClass::Stateful,
             Self::Sine(_)
             | Self::Phasor(_)
             | Self::Saw(_)
@@ -158,37 +242,99 @@ impl NodeOp {
         let scalar = ResourceModel {
             scalar_registers: 1,
             audio_registers: 0,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 0,
             state_bytes: 0,
         };
         let audio = ResourceModel {
             scalar_registers: 0,
             audio_registers: 1,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 0,
             state_bytes: 0,
         };
         let stereo = ResourceModel {
             scalar_registers: 0,
             audio_registers: 2,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 0,
             state_bytes: 0,
         };
         let phase = ResourceModel {
             scalar_registers: 0,
             audio_registers: 1,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 1,
             state_bytes: size_of::<f64>(),
+        };
+        let wide = ResourceModel {
+            scalar_registers: 0,
+            audio_registers: 0,
+            wide_registers: 1,
+            word_registers: 0,
+            predicate_registers: 0,
+            state_slots: 0,
+            state_bytes: 0,
+        };
+        let word = ResourceModel {
+            wide_registers: 0,
+            word_registers: 1,
+            ..wide
+        };
+        let predicate = ResourceModel {
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 1,
+            ..wide
+        };
+        let for_result = |state_slots, state_bytes| ResourceModel {
+            scalar_registers: usize::from(result_type == ValueType::Float),
+            audio_registers: match result_type {
+                ValueType::Sig => 1,
+                ValueType::Stereo => 2,
+                _ => 0,
+            },
+            wide_registers: usize::from(result_type == ValueType::Sig64),
+            word_registers: usize::from(result_type == ValueType::U64),
+            predicate_registers: usize::from(result_type == ValueType::Bool),
+            state_slots,
+            state_bytes,
         };
         let mut delay_buffer_frames = 0;
         let resources = match self {
             Self::ConstFloat(_) => scalar,
+            Self::ConstBool(_) | Self::ConstU64(_) => for_result(0, 0),
             Self::LiftFloatToSig(_) => audio,
+            Self::LiftFloatToSig64(_) | Self::Wide(_) | Self::PhaseStep(_) | Self::SampleRate => {
+                wide
+            }
+            Self::Narrow(_) | Self::NarrowU64(_) => audio,
+            Self::U64FromFloat(_) | Self::WordBinary { .. } => word,
+            Self::EnsureFinite(_)
+            | Self::Sin(_)
+            | Self::Cos(_)
+            | Self::Exp(_)
+            | Self::Abs(_)
+            | Self::Min(..)
+            | Self::Max(..)
+            | Self::Select { .. }
+            | Self::LazySelect { .. } => for_result(0, 0),
+            Self::Compare { .. } => predicate,
+            Self::Phase(_) => ResourceModel {
+                state_slots: 1,
+                state_bytes: size_of::<f64>(),
+                ..wide
+            },
             Self::Neg(_) | Self::Add(..) | Self::Sub(..) | Self::Mul(..) | Self::Div(..) => {
-                match result_type {
-                    ValueType::Float => scalar,
-                    ValueType::Sig => audio,
-                    ValueType::Stereo => stereo,
-                }
+                for_result(0, 0)
             }
             Self::Sine(_)
             | Self::Phasor(_)
@@ -201,6 +347,9 @@ impl NodeOp {
             Self::Noise { .. } => ResourceModel {
                 scalar_registers: 0,
                 audio_registers: 1,
+                wide_registers: 0,
+                word_registers: 0,
+                predicate_registers: 0,
                 state_slots: 1,
                 state_bytes: 2 * size_of::<u64>(),
             },
@@ -217,13 +366,16 @@ impl NodeOp {
                     ..audio
                 }
             }
-            Self::FeedbackRead { .. } => ResourceModel {
-                scalar_registers: 0,
-                audio_registers: 1,
-                state_slots: 1,
-                state_bytes: size_of::<f32>(),
-            },
-            Self::FeedbackWrite { .. } => audio,
+            Self::FeedbackRead { .. } => {
+                let state_bytes = match result_type {
+                    ValueType::Sig => size_of::<f32>(),
+                    ValueType::Sig64 => size_of::<f64>(),
+                    ValueType::U64 => 2 * size_of::<u64>(),
+                    _ => panic!("verified feedback has a numeric state type"),
+                };
+                for_result(1, state_bytes)
+            }
+            Self::FeedbackWrite { .. } => for_result(0, 0),
         };
         let capability = match self {
             Self::Stereo(..) | Self::Pan(..) => RuntimeCapability::Multichannel,
@@ -250,7 +402,7 @@ pub struct Graph {
 }
 
 pub(crate) fn const_float_value(nodes: &[Node], id: NodeId) -> Option<f64> {
-    let node = nodes.get(id.index())?;
+    let node = nodes.iter().find(|node| node.id == id)?;
     if node.result_type != ValueType::Float {
         return None;
     }

@@ -4,11 +4,11 @@
 > Minimal modules и начальная source stdlib входят в Core 0.1.0 после 6H/7A; package manager, registry и device distribution остаются post-0.1. Это **не задание реализовывать их без отдельного этапа и allowlist**.
 > Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
-- Версия: 0.8
+- Версия: 0.9
 - Дата: 2026-12-12
-- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.17.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution/realtime/optimizer ADR 0024–0029
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.18.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution/realtime/optimizer/typed-migration ADR 0024–0031
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E и 7F завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, borrowing/Arc-owned preallocated Engines, offline `render`, reference CPAL `play` и default baseline optimizer с unoptimized oracle реализованы. Следующий production-этап — 7G по собственной задаче и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E, 7F и 7G завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, borrowing/Arc-owned preallocated Engines, offline `render`, reference CPAL `play`, default baseline optimizer и typed source alternatives реализованы. `gain` принят canonical, остальные candidates retained native по measured budget, RBJ deferred по atomic multi-state. Следующий production-этап — 8A по собственной задаче и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод

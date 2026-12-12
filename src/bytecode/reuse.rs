@@ -117,6 +117,62 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
                 read_operand(&mut lifetimes, *value, index);
                 define_register(&mut lifetimes, *dst, index);
             }
+            Instruction::NarrowToAudio { dst, .. } | Instruction::NarrowWordToAudio { dst, .. } => {
+                define_register(&mut lifetimes, *dst, index);
+            }
+            Instruction::EnsureFiniteAudio { dst, src }
+            | Instruction::UnaryAudioMath { dst, src, .. } => {
+                read_operand(&mut lifetimes, *src, index);
+                define_register(&mut lifetimes, *dst, index);
+            }
+            Instruction::BinaryAudioMath { dst, lhs, rhs, .. } => {
+                read_operand(&mut lifetimes, *lhs, index);
+                read_operand(&mut lifetimes, *rhs, index);
+                define_register(&mut lifetimes, *dst, index);
+            }
+            Instruction::SelectAudio {
+                dst,
+                when_true,
+                when_false,
+                ..
+            } => {
+                read_operand(&mut lifetimes, *when_true, index);
+                read_operand(&mut lifetimes, *when_false, index);
+                define_register(&mut lifetimes, *dst, index);
+            }
+            Instruction::WideFromAudio { src, .. } | Instruction::PhaseStep { freq: src, .. } => {
+                read_operand(&mut lifetimes, *src, index);
+            }
+            Instruction::Phase { freq, .. } => {
+                read_operand(&mut lifetimes, *freq, index);
+            }
+            Instruction::CompareAudio { lhs, rhs, .. } => {
+                read_operand(&mut lifetimes, *lhs, index);
+                read_operand(&mut lifetimes, *rhs, index);
+            }
+            Instruction::ConstWide { .. }
+            | Instruction::ConstWord { .. }
+            | Instruction::ConstPredicate { .. }
+            | Instruction::LiftWide { .. }
+            | Instruction::WordFromScalar { .. }
+            | Instruction::SampleRate { .. }
+            | Instruction::EnsureFiniteWide { .. }
+            | Instruction::UnaryWideMath { .. }
+            | Instruction::BinaryWideMath { .. }
+            | Instruction::SelectWide { .. }
+            | Instruction::SelectWord { .. }
+            | Instruction::NegWide { .. }
+            | Instruction::BinaryWide { .. }
+            | Instruction::NegWord { .. }
+            | Instruction::BinaryWord { .. }
+            | Instruction::WordBinary { .. }
+            | Instruction::CompareWide { .. }
+            | Instruction::CompareWord { .. }
+            | Instruction::FeedbackWideRead { .. }
+            | Instruction::FeedbackWideWrite { .. }
+            | Instruction::FeedbackWordRead { .. }
+            | Instruction::FeedbackWordWrite { .. } => {}
+            Instruction::LazySelect { .. } | Instruction::FusedBlock { .. } => {}
             Instruction::SetOutput { src } => {
                 read_register(&mut lifetimes, *src, index);
             }
@@ -284,6 +340,59 @@ fn remap_instruction(
             value: operand(*value),
             state: *state,
         },
+        Instruction::NarrowToAudio { dst, src } => Instruction::NarrowToAudio {
+            dst: register(*dst),
+            src: *src,
+        },
+        Instruction::NarrowWordToAudio { dst, src } => Instruction::NarrowWordToAudio {
+            dst: register(*dst),
+            src: *src,
+        },
+        Instruction::EnsureFiniteAudio { dst, src } => Instruction::EnsureFiniteAudio {
+            dst: register(*dst),
+            src: operand(*src),
+        },
+        Instruction::UnaryAudioMath { op, dst, src } => Instruction::UnaryAudioMath {
+            op: *op,
+            dst: register(*dst),
+            src: operand(*src),
+        },
+        Instruction::BinaryAudioMath { op, dst, lhs, rhs } => Instruction::BinaryAudioMath {
+            op: *op,
+            dst: register(*dst),
+            lhs: operand(*lhs),
+            rhs: operand(*rhs),
+        },
+        Instruction::SelectAudio {
+            condition,
+            dst,
+            when_true,
+            when_false,
+        } => Instruction::SelectAudio {
+            condition: *condition,
+            dst: register(*dst),
+            when_true: operand(*when_true),
+            when_false: operand(*when_false),
+        },
+        Instruction::WideFromAudio { dst, src } => Instruction::WideFromAudio {
+            dst: *dst,
+            src: operand(*src),
+        },
+        Instruction::Phase { dst, freq, state } => Instruction::Phase {
+            dst: *dst,
+            freq: operand(*freq),
+            state: *state,
+        },
+        Instruction::PhaseStep { dst, freq } => Instruction::PhaseStep {
+            dst: *dst,
+            freq: operand(*freq),
+        },
+        Instruction::CompareAudio { op, dst, lhs, rhs } => Instruction::CompareAudio {
+            op: *op,
+            dst: *dst,
+            lhs: operand(*lhs),
+            rhs: operand(*rhs),
+        },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),
         },
@@ -294,10 +403,19 @@ fn remap_instruction(
             src_left: register(*src_left),
             src_right: register(*src_right),
         },
+        _ => instruction.clone(),
     }
 }
 
 pub(super) fn reuse_audio_registers(bytecode: &mut Bytecode) -> Result<(), BytecodeVerifyError> {
+    if bytecode.instructions.iter().any(|instruction| {
+        matches!(
+            instruction,
+            Instruction::LazySelect { .. } | Instruction::FusedBlock { .. }
+        )
+    }) {
+        return super::verify(bytecode);
+    }
     super::verify(bytecode)?;
     let lifetimes = collect_lifetimes(bytecode);
     let mut allocated = vec![None; bytecode.audio_register_count];

@@ -61,6 +61,21 @@ fn output_origin(program: &CompiledProgram) -> NodeOrigin {
     )
 }
 
+fn count_lifts(bytecode: &linen::bytecode::Bytecode) -> usize {
+    bytecode
+        .instructions
+        .iter()
+        .map(|instruction| match instruction {
+            Instruction::Lift { .. } => 1,
+            Instruction::FusedBlock { instructions, .. } => instructions
+                .iter()
+                .filter(|instruction| matches!(instruction, Instruction::Lift { .. }))
+                .count(),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn render_with_vm(vm: &mut Vm<'_>, program: &CompiledProgram, partitions: &[usize]) -> Vec<f32> {
     let channels = program.bytecode.output.channels();
     let target_values = program.typed.render.render_samples as usize * channels;
@@ -645,15 +660,20 @@ fn spec_5_17_lift_elimination_and_buffer_reuse_have_exact_layout() {
     let both = codegen_with_options(&baseline.ir, origin, CodegenOptions::baseline()).unwrap();
 
     assert_eq!(baseline.bytecode.instructions.len(), 7);
-    assert_eq!(forward.instructions.len(), 5);
-    assert_eq!(reused.instructions.len(), 7);
-    assert_eq!(both.instructions.len(), 5);
+    assert_eq!(forward.instructions.len(), 4);
+    assert_eq!(reused.instructions.len(), 4);
+    assert_eq!(both.instructions.len(), 4);
+    assert!(both.instructions.iter().any(|instruction| matches!(
+        instruction,
+        linen::bytecode::Instruction::FusedBlock { instructions, .. }
+            if instructions.len() == 2
+    )));
     assert_eq!(baseline.bytecode.audio_register_count, 5);
     assert_eq!(forward.audio_register_count, 3);
     assert_eq!(reused.audio_register_count, 4);
     assert_eq!(both.audio_register_count, 3);
     assert_eq!(both.state_count, baseline.bytecode.state_count);
-    assert_eq!(both.debug_origins.as_ref().map(Vec::len), Some(5));
+    assert_eq!(both.debug_origins.as_ref().map(Vec::len), Some(4));
     verify_origins(&both, &outcome.sources).unwrap();
 
     for bytecode in [forward, reused, both] {
@@ -668,29 +688,13 @@ fn spec_5_17_lift_elimination_and_buffer_reuse_have_exact_layout() {
     }
 
     let direct = compile_program("let out = 1; render 1ms;", OptimizationLevel::Baseline);
-    assert_eq!(direct.bytecode.instructions.len(), 3);
-    assert_eq!(
-        direct
-            .bytecode
-            .instructions
-            .iter()
-            .filter(|instruction| matches!(instruction, Instruction::Lift { .. }))
-            .count(),
-        1
-    );
+    assert_eq!(direct.bytecode.instructions.len(), 2);
+    assert_eq!(count_lifts(&direct.bytecode), 1);
     let stereo = compile_program(
         "let out = stereo(1, 2); render 1ms;",
         OptimizationLevel::Baseline,
     );
-    assert_eq!(
-        stereo
-            .bytecode
-            .instructions
-            .iter()
-            .filter(|instruction| matches!(instruction, Instruction::Lift { .. }))
-            .count(),
-        2
-    );
+    assert_eq!(count_lifts(&stereo.bytecode), 2);
     assert_optimized_parity("let out = stereo(1, 2); render 1ms;");
 }
 

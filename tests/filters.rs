@@ -36,6 +36,9 @@ fn spec_5_13_filter_descriptors_and_builtin_shadowing_are_explicit() {
         ResourceModel {
             scalar_registers: 0,
             audio_registers: 1,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 1,
             state_bytes: size_of::<f64>(),
         }
@@ -52,6 +55,9 @@ fn spec_5_13_filter_descriptors_and_builtin_shadowing_are_explicit() {
         ResourceModel {
             scalar_registers: 0,
             audio_registers: 1,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 1,
             state_bytes: 4 * size_of::<f64>(),
         }

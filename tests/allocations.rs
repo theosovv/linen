@@ -196,6 +196,9 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         ],
         scalar_register_count: 2,
         audio_register_count: 6,
+        wide_register_count: 0,
+        word_register_count: 0,
+        predicate_register_count: 0,
         state_count: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
@@ -497,4 +500,52 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
         error_measurement.after - error_measurement.before
     );
     assert_eq!(failing_monitor.stats(), linen::CallbackStats::default());
+}
+
+#[test]
+fn spec_10_1_stage7g_typed_source_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../fixtures/valid/stage-07g-source-migration.ln"),
+    )
+    .unwrap();
+    for (path, source) in [
+        ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
+        (
+            "stdlib/native/mixing.ln",
+            include_str!("../stdlib/native/mixing.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/native/oscillators.ln",
+            include_str!("../stdlib/native/oscillators.ln"),
+        ),
+        ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
+        (
+            "stdlib/native/filters.ln",
+            include_str!("../stdlib/native/filters.ln"),
+        ),
+        ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
+        (
+            "stdlib/native/random.ln",
+            include_str!("../stdlib/native/random.ln"),
+        ),
+    ] {
+        sources.add_module(path, source).unwrap();
+    }
+    let program = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("the stage-7G allocation fixture must compile");
+    let mut vm = create_vm(&program).unwrap();
+    let mut block = vec![0.0; program.config.block_size * program.bytecode.output.channels()];
+    let lengths = [1, 7, 2, 128, 3, 0].map(|frames| frames * 2);
+
+    exercise_vm(&mut vm, &mut block, &lengths).expect("stage-7G warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G typed source", measurement);
 }

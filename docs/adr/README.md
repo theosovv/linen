@@ -50,6 +50,11 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0027 — opaque ExecutableProgram, borrowing Engine и совместимый offline CLI](0027-executable-engine-offline-host.md).
 - [0028 — CPAL reference backend, owned realtime Engine и fail-stop lifecycle](0028-cpal-realtime-owned-engine.md).
 - [0029 — correctness-first baseline optimizer и bitwise observability](0029-correctness-first-baseline-optimizer.md).
+- [0030 — `Sig64`/`U64`, typed math/select и generalized feedback для source DSP](0030-typed-wide-and-word-dsp-execution.md).
+- [0031 — module-per-family source migration, native mirrors и gated deletion](0031-measured-source-dsp-migration.md).
+- [0032 — typed lazy pure regions и generalized fused blocks](0032-typed-lazy-pure-regions-and-fused-blocks.md).
+- [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md).
+- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

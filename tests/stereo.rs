@@ -386,6 +386,9 @@ fn adr_0014_production_pan_matches_reference_and_checks_position() {
         ],
         scalar_register_count: 2,
         audio_register_count: 7,
+        wide_register_count: 0,
+        word_register_count: 0,
+        predicate_register_count: 0,
         state_count: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(5),

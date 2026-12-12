@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     SourceSpan,
-    ir::{CallOrigin, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType},
+    ir::{
+        CallOrigin, CompareOp, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType, WordOp,
+    },
     module::ModuleId,
     sema::{
         BindingId, BuiltinId, FieldId, FunctionId, Type, TypeId, TypedBinding, TypedExpr,
@@ -12,7 +14,7 @@ use crate::{
     syntax::BinaryOp,
 };
 
-use super::{Graph, graph::const_float_value};
+use super::{Graph, IrVerifyError, LazyRegion, graph::const_float_value};
 
 struct ModuleLowering<'a> {
     program: &'a TypedModuleGraph,
@@ -45,6 +47,7 @@ impl LoweredValue {
 
 struct Lowering<'a> {
     nodes: Vec<Node>,
+    next_id: usize,
     roots: Vec<NodeId>,
     bindings: BTreeMap<BindingId, LoweredValue>,
     functions: Vec<&'a TypedFunction>,
@@ -59,7 +62,8 @@ fn push_node(
     result_type: ValueType,
     primary: SourceSpan,
 ) -> NodeId {
-    let id = NodeId::new(lowering.nodes.len());
+    let id = NodeId::new(lowering.next_id);
+    lowering.next_id += 1;
     let origin = NodeOrigin {
         primary,
         inlined_from: lowering.call_stack.iter().rev().copied().collect(),
@@ -232,13 +236,19 @@ fn lower_feedback(
     program: &TypedProgram,
     lowering: &mut Lowering,
 ) -> NodeId {
+    let result_type = match value.ty {
+        Type::Sig => ValueType::Sig,
+        Type::Sig64 => ValueType::Sig64,
+        Type::U64 => ValueType::U64,
+        _ => panic!("checked feedback must have numeric result"),
+    };
     let initial_node = lower_primitive_expr(initial, program, lowering);
     let read = push_node(
         lowering,
         NodeOp::FeedbackRead {
             initial: initial_node,
         },
-        ValueType::Sig,
+        result_type,
         value.span,
     );
     let previous = lowering.bindings.insert(id, LoweredValue::Node(read));
@@ -253,7 +263,7 @@ fn lower_feedback(
             state: read,
             value: body_value,
         },
-        ValueType::Sig,
+        result_type,
         write_origin,
     );
 
@@ -525,7 +535,210 @@ fn lower_builtin(
                 value.span,
             )
         }
-        _ => panic!("unknown builtin ID {}", builtin.index()),
+        _ => lower_stage7g_builtin(value, builtin, arguments, program, lowering),
+    }
+}
+
+pub(crate) fn remap_lazy_region(
+    region: &LazyRegion,
+    remap: &mut dyn FnMut(NodeId) -> Result<NodeId, IrVerifyError>,
+) -> Result<LazyRegion, IrVerifyError> {
+    let mut nodes = Vec::with_capacity(region.nodes.len());
+    for node in &region.nodes {
+        let op = super::optimize::remap_op(&node.op, &mut *remap)?;
+        nodes.push(Node {
+            id: remap(node.id)?,
+            op,
+            result_type: node.result_type,
+            origin: node.origin.clone(),
+        });
+    }
+    Ok(LazyRegion {
+        nodes,
+        output: remap(region.output)?,
+    })
+}
+
+fn lower_lazy_region(
+    expression: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &Lowering,
+    start: usize,
+) -> LazyRegion {
+    let mut nested = Lowering {
+        nodes: Vec::new(),
+        next_id: start,
+        roots: Vec::new(),
+        bindings: lowering.bindings.clone(),
+        functions: lowering.functions.clone(),
+        call_stack: lowering.call_stack.clone(),
+        modules: None,
+        sample_rate: lowering.sample_rate,
+    };
+    let output = lower_expr(expression, program, &mut nested).into_node();
+    LazyRegion {
+        nodes: nested.nodes,
+        output,
+    }
+}
+
+fn lazy_region_len(region: &LazyRegion) -> usize {
+    region.nodes.len()
+        + region
+            .nodes
+            .iter()
+            .map(|node| match &node.op {
+                NodeOp::LazySelect {
+                    when_true,
+                    when_false,
+                    ..
+                } => lazy_region_len(when_true) + lazy_region_len(when_false),
+                _ => 0,
+            })
+            .sum::<usize>()
+}
+
+fn lower_lazy_select(
+    value: &TypedExpr,
+    arguments: &[TypedExpr],
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> NodeId {
+    let result_type = match value.ty {
+        Type::Sig => ValueType::Sig,
+        Type::Sig64 => ValueType::Sig64,
+        Type::U64 => ValueType::U64,
+        _ => panic!("lazy select must have numeric result"),
+    };
+    let condition = lower_primitive_expr(&arguments[0], program, lowering);
+    let start = lowering.next_id;
+    let when_true = lower_lazy_region(&arguments[1], program, lowering, start);
+    let when_false = lower_lazy_region(
+        &arguments[2],
+        program,
+        lowering,
+        start + lazy_region_len(&when_true),
+    );
+    let pure = when_true
+        .nodes
+        .iter()
+        .chain(&when_false.nodes)
+        .all(|node| node.op.optimization_class() == super::OptimizationClass::Pure);
+    if pure {
+        lowering.next_id = start + lazy_region_len(&when_true) + lazy_region_len(&when_false);
+        return push_node(
+            lowering,
+            NodeOp::LazySelect {
+                condition,
+                when_true,
+                when_false,
+            },
+            result_type,
+            value.span,
+        );
+    }
+
+    let when_true = lower_primitive_expr(&arguments[1], program, lowering);
+    let when_false = lower_primitive_expr(&arguments[2], program, lowering);
+    push_node(
+        lowering,
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        },
+        result_type,
+        value.span,
+    )
+}
+
+fn lower_stage7g_builtin(
+    value: &TypedExpr,
+    builtin: BuiltinId,
+    arguments: &[TypedExpr],
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> NodeId {
+    if matches!(
+        builtin,
+        BuiltinId::LAZY_SELECT32 | BuiltinId::LAZY_SELECT64 | BuiltinId::LAZY_SELECT_U64
+    ) {
+        return lower_lazy_select(value, arguments, program, lowering);
+    }
+    let result_type = match value.ty {
+        Type::Sig => ValueType::Sig,
+        Type::Sig64 => ValueType::Sig64,
+        Type::U64 => ValueType::U64,
+        Type::Bool => ValueType::Bool,
+        _ => panic!("stage-7G builtin must have numeric result"),
+    };
+    if builtin == BuiltinId::SAMPLE_RATE {
+        return push_node(lowering, NodeOp::SampleRate, result_type, value.span);
+    }
+
+    let input = |index: usize, lowering: &mut Lowering| {
+        lower_primitive_expr(&arguments[index], program, lowering)
+    };
+    let unary = |op: fn(NodeId) -> NodeOp, lowering: &mut Lowering| {
+        let input = input(0, lowering);
+        push_node(lowering, op(input), result_type, value.span)
+    };
+    match builtin {
+        BuiltinId::WIDE => unary(NodeOp::Wide, lowering),
+        BuiltinId::NARROW => unary(NodeOp::Narrow, lowering),
+        BuiltinId::NARROW_U64 => unary(NodeOp::NarrowU64, lowering),
+        BuiltinId::U64 => unary(NodeOp::U64FromFloat, lowering),
+        BuiltinId::ENSURE_FINITE32 | BuiltinId::ENSURE_FINITE64 => {
+            unary(NodeOp::EnsureFinite, lowering)
+        }
+        BuiltinId::SIN32 | BuiltinId::SIN64 => unary(NodeOp::Sin, lowering),
+        BuiltinId::COS32 | BuiltinId::COS64 => unary(NodeOp::Cos, lowering),
+        BuiltinId::EXP64 => unary(NodeOp::Exp, lowering),
+        BuiltinId::ABS64 => unary(NodeOp::Abs, lowering),
+        BuiltinId::MIN32 | BuiltinId::MIN64 => {
+            let left = input(0, lowering);
+            let right = input(1, lowering);
+            push_node(lowering, NodeOp::Min(left, right), result_type, value.span)
+        }
+        BuiltinId::MAX32 | BuiltinId::MAX64 => {
+            let left = input(0, lowering);
+            let right = input(1, lowering);
+            push_node(lowering, NodeOp::Max(left, right), result_type, value.span)
+        }
+        BuiltinId::PHASE => {
+            let frequency = input(0, lowering);
+            push_node(
+                lowering,
+                NodeOp::Phase(frequency),
+                result_type,
+                arguments[0].span,
+            )
+        }
+        BuiltinId::PHASE_STEP => {
+            let frequency = input(0, lowering);
+            push_node(
+                lowering,
+                NodeOp::PhaseStep(frequency),
+                result_type,
+                arguments[0].span,
+            )
+        }
+        BuiltinId::SELECT32 | BuiltinId::SELECT64 | BuiltinId::SELECT_U64 => {
+            let condition = input(0, lowering);
+            let when_true = input(1, lowering);
+            let when_false = input(2, lowering);
+            push_node(
+                lowering,
+                NodeOp::Select {
+                    condition,
+                    when_true,
+                    when_false,
+                },
+                result_type,
+                value.span,
+            )
+        }
+        _ => panic!("legacy builtin passed to stage-7G lowering"),
     }
 }
 
@@ -685,6 +898,9 @@ fn lower_primitive_expr(
     let ty = match value.ty {
         Type::Float => ValueType::Float,
         Type::Sig => ValueType::Sig,
+        Type::Sig64 => ValueType::Sig64,
+        Type::U64 => ValueType::U64,
+        Type::Bool => ValueType::Bool,
         Type::Stereo => ValueType::Stereo,
         Type::Record(_) | Type::Variant(_) => {
             return lower_structured_expression(value, program, lowering).into_node();
@@ -692,6 +908,18 @@ fn lower_primitive_expr(
     };
 
     match &value.kind {
+        crate::sema::TypedExprKind::Bool(literal) => push_node(
+            lowering,
+            NodeOp::ConstBool(*literal),
+            ValueType::Bool,
+            value.span,
+        ),
+        crate::sema::TypedExprKind::U64(literal) => push_node(
+            lowering,
+            NodeOp::ConstU64(*literal),
+            ValueType::U64,
+            value.span,
+        ),
         crate::sema::TypedExprKind::Number(val) => push_node(
             lowering,
             NodeOp::ConstFloat(*val),
@@ -736,6 +964,40 @@ fn lower_primitive_expr(
                 BinaryOp::Subtract => NodeOp::Sub(left, right),
                 BinaryOp::Multiply => NodeOp::Mul(left, right),
                 BinaryOp::Divide => NodeOp::Div(left, right),
+                BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+                | BinaryOp::EqualEqual
+                | BinaryOp::NotEqual => {
+                    let operator = match operator {
+                        BinaryOp::Less => CompareOp::Less,
+                        BinaryOp::LessEqual => CompareOp::LessEqual,
+                        BinaryOp::Greater => CompareOp::Greater,
+                        BinaryOp::GreaterEqual => CompareOp::GreaterEqual,
+                        BinaryOp::EqualEqual => CompareOp::EqualEqual,
+                        BinaryOp::NotEqual => CompareOp::NotEqual,
+                        _ => panic!("comparison operator was already matched"),
+                    };
+                    NodeOp::Compare {
+                        operator,
+                        left,
+                        right,
+                    }
+                }
+                BinaryOp::Xor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                    let operator = match operator {
+                        BinaryOp::Xor => WordOp::Xor,
+                        BinaryOp::ShiftLeft => WordOp::ShiftLeft,
+                        BinaryOp::ShiftRight => WordOp::ShiftRight,
+                        _ => panic!("word operator was already matched"),
+                    };
+                    NodeOp::WordBinary {
+                        operator,
+                        left,
+                        right,
+                    }
+                }
             };
 
             push_node(lowering, op, ty, value.span)
@@ -752,6 +1014,15 @@ fn lower_primitive_expr(
                 lowering,
                 NodeOp::LiftFloatToSig(inner),
                 ValueType::Sig,
+                typed_expr.span,
+            )
+        }
+        crate::sema::TypedExprKind::LiftFloatToSig64(typed_expr) => {
+            let inner = lower_primitive_expr(typed_expr, program, lowering);
+            push_node(
+                lowering,
+                NodeOp::LiftFloatToSig64(inner),
+                ValueType::Sig64,
                 typed_expr.span,
             )
         }
@@ -794,6 +1065,7 @@ pub fn lower_modules(program: &TypedModuleGraph, sample_rate: u32) -> Graph {
 
     let mut lowering = Lowering {
         nodes: Vec::new(),
+        next_id: 0,
         roots: Vec::new(),
         bindings: BTreeMap::new(),
         functions,
@@ -826,6 +1098,7 @@ pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
     let functions = program.functions().collect();
     let mut lowering = Lowering {
         nodes: Vec::new(),
+        next_id: 0,
         roots: Vec::new(),
         bindings: BTreeMap::new(),
         functions,

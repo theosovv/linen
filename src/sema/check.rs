@@ -246,8 +246,8 @@ pub fn check_modules(
                 Type::Sig => 1,
                 Type::Stereo => 2,
                 Type::Float => unreachable!("output Float receives an explicit mono lift"),
-                Type::Record(_) | Type::Variant(_) => {
-                    unreachable!("structured output is rejected before IR lowering")
+                Type::Sig64 | Type::U64 | Type::Bool | Type::Record(_) | Type::Variant(_) => {
+                    unreachable!("non-audio output is rejected before IR lowering")
                 }
             };
             output = Some(output_id);
@@ -611,8 +611,8 @@ pub fn check_program(
         Type::Sig => 1,
         Type::Stereo => 2,
         Type::Float => unreachable!("output Float receives an explicit mono lift"),
-        Type::Record(_) | Type::Variant(_) => {
-            unreachable!("structured output is rejected before IR lowering")
+        Type::Sig64 | Type::U64 | Type::Bool | Type::Record(_) | Type::Variant(_) => {
+            unreachable!("non-audio output is rejected before IR lowering")
         }
     };
     let render = check_render(&program.render, sample_rate, channels)?;
@@ -668,6 +668,9 @@ fn resolve_type(
     match &annotation.kind {
         TypeName::Float => Ok(Type::Float),
         TypeName::Sig => Ok(Type::Sig),
+        TypeName::Sig64 => Ok(Type::Sig64),
+        TypeName::U64 => Ok(Type::U64),
+        TypeName::Bool => Ok(Type::Bool),
         TypeName::Stereo => Ok(Type::Stereo),
         TypeName::Named(identifier) => resolve_named_type(identifier, scopes, symbols),
     }
@@ -717,7 +720,9 @@ fn check_function(
                 .ty;
             let value = match ty {
                 Type::Float => Some(EvalValue::unknown_float()),
-                Type::Sig | Type::Stereo => Some(EvalValue::runtime()),
+                Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
+                    Some(EvalValue::runtime())
+                }
                 Type::Record(_) | Type::Variant(_) => None,
             };
             generic_values.insert(parameter.id, value);
@@ -841,7 +846,9 @@ fn check_block_contents(
                 context.evaluator,
                 context.values,
             )?,
-            Type::Sig | Type::Stereo => Some(EvalValue::runtime()),
+            Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
+                Some(EvalValue::runtime())
+            }
         };
         let id = context
             .symbols
@@ -1033,6 +1040,16 @@ fn check_expression(
             }
             Ok(expression)
         }
+        ExprKind::Bool(value) => Ok(TypedExpr {
+            kind: TypedExprKind::Bool(*value),
+            ty: Type::Bool,
+            span: expression.span,
+        }),
+        ExprKind::U64(value) => Ok(TypedExpr {
+            kind: TypedExprKind::U64(*value),
+            ty: Type::U64,
+            span: expression.span,
+        }),
         ExprKind::Identifier(identifier) => {
             let id = if identifier.namespace.is_some() {
                 let alias = identifier
@@ -1224,8 +1241,8 @@ fn check_expression(
                 operand, scopes, symbols, constants, functions, evaluator, values,
             )?;
             let ty = operand.ty;
-            if ty == Type::Stereo {
-                return Err(type_mismatch(operand.span, Type::Sig, Type::Stereo, None));
+            if matches!(ty, Type::Stereo | Type::Bool) {
+                return Err(type_mismatch(operand.span, Type::Sig, ty, None));
             }
             if matches!(ty, Type::Record(_) | Type::Variant(_)) {
                 return Err(type_mismatch(operand.span, Type::Sig, ty, None));
@@ -1254,6 +1271,22 @@ fn check_expression(
             let right = check_expression(
                 right, scopes, symbols, constants, functions, evaluator, values,
             )?;
+            if matches!(
+                operator,
+                BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual
+                    | BinaryOp::EqualEqual
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Xor
+                    | BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+            ) || matches!(left.ty, Type::Sig64 | Type::U64 | Type::Bool)
+                || matches!(right.ty, Type::Sig64 | Type::U64 | Type::Bool)
+            {
+                return check_extended_binary(expression, *operator, left, right, constants);
+            }
             if left.ty == Type::Stereo {
                 return Err(type_mismatch(left.span, Type::Sig, Type::Stereo, None));
             }
@@ -1318,6 +1351,7 @@ fn check_expression(
         }
         ExprKind::Feedback {
             name,
+            binder_annotation,
             initial,
             body,
         } => {
@@ -1329,7 +1363,11 @@ fn check_expression(
                 evaluator,
                 values,
             };
-            check_feedback(expression, name, initial, body, context)
+            if let Some(annotation) = binder_annotation {
+                check_extended_feedback(expression, name, annotation, initial, body, context)
+            } else {
+                check_feedback(expression, name, initial, body, context)
+            }
         }
         ExprKind::Constructor { path, fields } => {
             let mut context = CheckContext {
@@ -1842,6 +1880,174 @@ fn check_pattern(
     }
 }
 
+fn check_extended_binary(
+    expression: &Expr,
+    operator: BinaryOp,
+    left: TypedExpr,
+    right: TypedExpr,
+    constants: &Constants,
+) -> Result<TypedExpr, Diagnostic> {
+    let comparison = matches!(
+        operator,
+        BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+            | BinaryOp::EqualEqual
+            | BinaryOp::NotEqual
+    );
+    let word_only = matches!(
+        operator,
+        BinaryOp::Xor | BinaryOp::ShiftLeft | BinaryOp::ShiftRight
+    );
+    let left_span = left.span;
+    let right_span = right.span;
+    let numeric_type = if word_only || left.ty == Type::U64 || right.ty == Type::U64 {
+        Type::U64
+    } else if left.ty == Type::Sig64 || right.ty == Type::Sig64 {
+        Type::Sig64
+    } else if comparison && (left.ty == Type::Sig || right.ty == Type::Sig) {
+        Type::Sig
+    } else {
+        return Err(type_mismatch(left_span, Type::Sig64, left.ty, None));
+    };
+
+    if word_only && (left.ty != Type::U64 || right.ty != Type::U64) {
+        return Err(type_mismatch(right_span, Type::U64, right.ty, None));
+    }
+    if operator == BinaryOp::Divide && numeric_type == Type::U64 {
+        return Err(type_mismatch(right_span, Type::Sig64, Type::U64, None));
+    }
+
+    let left = coerce_to_type(left, numeric_type, None, constants)?;
+    let right = coerce_to_type(right, numeric_type, None, constants)?;
+    let ty = if comparison { Type::Bool } else { numeric_type };
+
+    Ok(TypedExpr {
+        kind: TypedExprKind::Binary {
+            operator,
+            left: Box::new(left),
+            right: Box::new(right),
+        },
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_extended_feedback(
+    expression: &Expr,
+    name: &Identifier,
+    annotation: &TypeAnnotation,
+    initial: &Expr,
+    body: &Expr,
+    mut context: CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let feedback_type = match &annotation.kind {
+        TypeName::Sig => return check_feedback(expression, name, initial, body, context),
+        TypeName::Sig64 => Type::Sig64,
+        TypeName::U64 => Type::U64,
+        _ => {
+            return Err(Diagnostic::error(
+                ErrorCode::TypeMismatch,
+                "feedback binder must have type `Sig`, `Sig64` or `U64`",
+                DiagnosticLabel::new(annotation.span, "this feedback type is not supported"),
+            ));
+        }
+    };
+    let typed_initial = check_expression(
+        initial,
+        context.scopes,
+        context.symbols,
+        context.constants,
+        context.functions,
+        context.evaluator,
+        context.values,
+    )?;
+    match feedback_type {
+        Type::Sig64 => {
+            if typed_initial.ty != Type::Float {
+                return Err(type_mismatch(
+                    initial.span,
+                    Type::Float,
+                    typed_initial.ty,
+                    None,
+                ));
+            }
+            evaluate_during_check(
+                &typed_initial,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?;
+        }
+        Type::U64 => {
+            let static_initial = matches!(
+                &typed_initial.kind,
+                TypedExprKind::U64(_)
+                    | TypedExprKind::BuiltinCall {
+                        builtin: super::BuiltinId::U64,
+                        ..
+                    }
+            );
+            if typed_initial.ty != Type::U64 || !static_initial {
+                return Err(Diagnostic::error(
+                    ErrorCode::TypeMismatch,
+                    "U64 feedback initial must be a static U64 literal or `u64(Float)`",
+                    DiagnosticLabel::new(initial.span, "runtime feedback initial is not allowed"),
+                ));
+            }
+            evaluate_during_check(
+                &typed_initial,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?;
+        }
+        _ => panic!("extended feedback type was already matched"),
+    }
+
+    context.scopes.push_scope();
+    let result = (|| {
+        let id = context
+            .symbols
+            .define(name.name.clone(), feedback_type, name.span);
+        context.scopes.define_value(name.name.clone(), id);
+
+        let ExprKind::Block { bindings, result } = &body.kind else {
+            panic!("feedback parser must produce a block body");
+        };
+        let typed_body = check_block_contents(body, bindings, result, &mut context)?;
+        let body_span = typed_body.span;
+        let TypedExprKind::Block { bindings, result } = typed_body.kind else {
+            panic!("checked feedback body must remain a block");
+        };
+        let result = coerce_to_type(*result, feedback_type, None, context.constants)?;
+        let typed_body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings,
+                result: Box::new(result),
+            },
+            ty: feedback_type,
+            span: body_span,
+        };
+
+        Ok(TypedExpr {
+            kind: TypedExprKind::Feedback {
+                id,
+                name: name.clone(),
+                initial: Box::new(typed_initial),
+                body: Box::new(typed_body),
+            },
+            ty: feedback_type,
+            span: expression.span,
+        })
+    })();
+    context.scopes.pop_scope();
+    result
+}
+
 fn check_feedback(
     expression: &Expr,
     name: &Identifier,
@@ -1938,6 +2144,16 @@ fn apply_declaration_type(
                         ),
                     ));
                 }
+                TypeName::Sig64 | TypeName::U64 | TypeName::Bool => {
+                    return Err(Diagnostic::error(
+                        ErrorCode::TypeMismatch,
+                        "`out` must have type `Sig` or `Stereo`",
+                        DiagnosticLabel::new(
+                            annotation.span,
+                            "use an explicit conversion to `Sig` or `Stereo`",
+                        ),
+                    ));
+                }
                 TypeName::Named(_) => {
                     return Err(Diagnostic::error(
                         ErrorCode::TypeMismatch,
@@ -1957,6 +2173,9 @@ fn apply_declaration_type(
         return match value.ty {
             Type::Float => coerce_to_type(value, Type::Sig, None, constants),
             Type::Sig | Type::Stereo => Ok(value),
+            unsupported @ (Type::Sig64 | Type::U64 | Type::Bool) => {
+                Err(type_mismatch(value.span, Type::Sig, unsupported, None))
+            }
             structured @ (Type::Record(_) | Type::Variant(_)) => {
                 Err(type_mismatch(value.span, Type::Sig, structured, None))
             }
@@ -1975,6 +2194,7 @@ fn coerce_to_type(
     match (expression.ty, expected) {
         (actual, expected) if actual == expected => Ok(expression),
         (Type::Float, Type::Sig) => lift_to_sig(expression, constants),
+        (Type::Float, Type::Sig64) => lift_to_sig64(expression, constants),
         (actual, expected) => Err(type_mismatch(expression.span, expected, actual, secondary)),
     }
 }
@@ -2018,6 +2238,16 @@ fn lift_to_sig(expression: TypedExpr, constants: &Constants) -> Result<TypedExpr
     Ok(TypedExpr {
         kind: TypedExprKind::LiftFloatToSig(Box::new(expression)),
         ty: Type::Sig,
+        span,
+    })
+}
+
+fn lift_to_sig64(expression: TypedExpr, constants: &Constants) -> Result<TypedExpr, Diagnostic> {
+    let _ = evaluate_known(&expression, constants)?;
+    let span = expression.span;
+    Ok(TypedExpr {
+        kind: TypedExprKind::LiftFloatToSig64(Box::new(expression)),
+        ty: Type::Sig64,
         span,
     })
 }
@@ -2108,6 +2338,10 @@ impl ExpansionEvaluator {
                 }
                 Ok(Some(EvalValue::float(*value)))
             }
+            TypedExprKind::Bool(_) | TypedExprKind::U64(_) => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::runtime()))
+            }
             TypedExprKind::Identifier { id, identifier } => {
                 self.charge_node()?;
                 if let Some(value) = values.get(id) {
@@ -2136,14 +2370,16 @@ impl ExpansionEvaluator {
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.evaluate_expression(argument, constants, functions, values)?;
                     let value = value.and_then(|value| value.as_float());
-                    if *builtin == super::BuiltinId::NOISE && index == 0 {
+                    if matches!(*builtin, super::BuiltinId::NOISE | super::BuiltinId::U64)
+                        && index == 0
+                    {
                         noise_seed = value;
                     }
                     if *builtin == super::BuiltinId::DELAY && index == 1 {
                         delay_seconds = value;
                     }
                 }
-                if *builtin == super::BuiltinId::NOISE {
+                if matches!(*builtin, super::BuiltinId::NOISE | super::BuiltinId::U64) {
                     let seed_span = arguments[0].span;
                     validate_noise_seed(seed_span, noise_seed)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seed_span))?;
@@ -2228,6 +2464,17 @@ impl ExpansionEvaluator {
                             BinaryOp::Subtract => left - right,
                             BinaryOp::Multiply => left * right,
                             BinaryOp::Divide => left / right,
+                            BinaryOp::Less
+                            | BinaryOp::LessEqual
+                            | BinaryOp::Greater
+                            | BinaryOp::GreaterEqual
+                            | BinaryOp::EqualEqual
+                            | BinaryOp::NotEqual
+                            | BinaryOp::Xor
+                            | BinaryOp::ShiftLeft
+                            | BinaryOp::ShiftRight => {
+                                panic!("extended binary operators do not produce Float")
+                            }
                         };
                         if !value.is_finite() {
                             return Err(self
@@ -2259,6 +2506,11 @@ impl ExpansionEvaluator {
                 }
                 Ok(Some(EvalValue::runtime()))
             }
+            TypedExprKind::LiftFloatToSig64(inner) => {
+                self.charge_node()?;
+                self.evaluate_expression(inner, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
             TypedExprKind::Feedback {
                 id, initial, body, ..
             } => {
@@ -2266,7 +2518,9 @@ impl ExpansionEvaluator {
                 let initial_span = initial.span;
                 let initial_value =
                     self.evaluate_expression(initial, constants, functions, values)?;
-                if let Some(value) = initial_value.and_then(|value| value.as_float()) {
+                if expression.ty == Type::Sig
+                    && let Some(value) = initial_value.and_then(|value| value.as_float())
+                {
                     let converted = value as f32;
                     if !converted.is_finite() {
                         let diagnostic = invalid_lifted_float(initial_span);

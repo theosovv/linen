@@ -163,6 +163,9 @@ fn spec_4_8_4_polyblep_descriptors_typing_and_builtin_shadowing() {
             ResourceModel {
                 scalar_registers: 0,
                 audio_registers: 1,
+                wide_registers: 0,
+                word_registers: 0,
+                predicate_registers: 0,
                 state_slots: 1,
                 state_bytes: size_of::<f64>(),
             }
@@ -543,6 +546,9 @@ fn adr_0016_scalar_frequency_operand_matches_audio_operand_reference() {
             ],
             scalar_register_count: 1,
             audio_register_count: 2,
+            wide_register_count: 0,
+            word_register_count: 0,
+            predicate_register_count: 0,
             state_count: 1,
             output: OutputLayout::Mono(AudioRegister::new(1)),
             debug_origins: None,

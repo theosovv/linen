@@ -26,6 +26,7 @@ const ERROR_ENGINE_POSITION: usize = 6;
 const ERROR_ENGINE_STATE: usize = 7;
 const ERROR_ENGINE_OUTPUT: usize = 8;
 const ERROR_ENGINE_INDEX_OVERFLOW: usize = 9;
+const ERROR_ENGINE_VALUE: usize = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallbackError {
@@ -123,6 +124,14 @@ impl SharedCallbackState {
                     self.error_sample.store(sample_index, Ordering::Relaxed);
                     ERROR_ENGINE_POSITION
                 }
+                VmRuntimeError::NonFiniteValue {
+                    instruction,
+                    sample_index,
+                } => {
+                    self.error_first.store(instruction, Ordering::Relaxed);
+                    self.error_sample.store(sample_index, Ordering::Relaxed);
+                    ERROR_ENGINE_VALUE
+                }
                 VmRuntimeError::NonFiniteState {
                     instruction,
                     state,
@@ -169,6 +178,10 @@ impl SharedCallbackState {
                 sample_index,
             }),
             ERROR_ENGINE_POSITION => CallbackError::Engine(VmRuntimeError::NonFinitePosition {
+                instruction: first,
+                sample_index,
+            }),
+            ERROR_ENGINE_VALUE => CallbackError::Engine(VmRuntimeError::NonFiniteValue {
                 instruction: first,
                 sample_index,
             }),

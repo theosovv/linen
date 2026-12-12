@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.17.0
+- Версия спецификации: 0.19.0
 - Дата: 2026-12-12
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Этап 7F завершён по спецификации 0.17.0 и ADR 0029: configured baseline optimizer с bitwise optimized/unoptimized parity, pure CSE/folding/compaction, lift elimination и buffer reuse реализован и измерен. Debug/release приёмка 7F — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7G; этапы 7G–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Этап 7F завершён по спецификации 0.17.0 и ADR 0029: configured baseline optimizer с bitwise optimized/unoptimized parity, pure CSE/folding/compaction, lift elimination и buffer reuse реализован и измерен. Debug/release приёмка 7F — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Этап 7G завершён по спецификации 0.18.0 и ADR 0030/0031: typed primitives, source alternatives и measured per-algorithm decisions приняты. `gain` получил canonical source switch; остальные candidates retained native по 5% performance budget, RBJ deferred по atomic multi-state причине. Debug/release приёмка 7G — **489 integration + 11 allocation tests (500 total)**, 0 failed/ignored. Native deletion не выполнялся. Corrective 7G.1 остановлен для аудита: lazy pure regions и fused blocks реализованы как эксперимент, record feedback/RBJ и source-only migration не завершены. Native deletion не выполнялось, functional/performance acceptance не пройден; этапы 8A–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -900,6 +900,118 @@ IR получает paired `FeedbackRead`/`FeedbackWrite`, codegen — две in
 
 Initial сохраняется как `f32`. Нечисловой current при write возвращает `E4001` с primary итогового body expression, call origins и absolute frame index; state не меняется. Read origin — полный feedback expression. Каждый feedback expression и каждое function инстанцирование получают fresh state, shared binding сохраняет одну pair, `reset()` восстанавливает initial. Пара требует один state slot и один `f32`; capability — `Delay`, дополнительные buffers и steady-state allocations отсутствуют. Подробная архитектура — ADR 0008.
 
+### 4.8.7. Typed numeric DSP primitives — этап 7G
+
+Этап 7G расширяет execution kernel общими primitives, необходимыми для максимальной source DSP migration по ADR 0030. Это специфицированный, но ещё не реализованный контракт. Прежние `Float`, `Sig`, `Stereo`, native builtins и их formulas сохраняются на dual phase.
+
+#### Типы и conversions
+
+```text
+Float   graph-construction finite f64
+Sig     per-frame f32
+Sig64   per-frame f64
+U64     per-frame unsigned 64-bit word
+Bool    per-frame predicate
+Stereo  ровно два Sig channels
+```
+
+`Sig64`, `U64` и `Bool` контекстно распознаются в type annotations и не резервируются как keywords. Они допускаются в bindings, functions и structured fields с обычными resolved IDs, sharing и fresh-state rules. `out` принимает только `Sig`/`Stereo`; wide/word/bool output отклоняется `E2100` до lowering. `Bool` не может быть feedback state в 7G.
+
+Implicit conversions ограничиваются `Float → Sig` по прежним checked правилам и exact finite `Float → Sig64`. `Float → U64` отсутствует. `Sig ↔ Sig64`, любые conversions с `U64`/`Bool` и смешанная numeric arithmetic требуют явных operations; неявное narrowing запрещено. Typed AST/IR получают отдельные conversion nodes с исходными spans.
+
+Kernel primitives имеют width-specific names:
+
+```text
+wide(input: Sig): Sig64
+narrow(input: Sig64): Sig
+narrow_u64(input: U64): Sig
+u64(seed: Float): U64
+sample_rate(): Sig64
+ensure_finite32(input: Sig): Sig
+ensure_finite64(input: Sig64): Sig64
+```
+
+`wide` выполняет `f32 → f64`, `narrow` — `f64 → f32`, `narrow_u64` — `u64 → f32` с обычным IEEE/Rust conversion, включая NaN/Inf/overflow там, где они представимы. Эти conversions не добавляют finite check. `sample_rate()` возвращает validated nonzero `u32` rate как `f64`.
+
+`ensure_finite*` возвращает неизменное finite value; NaN/Inf даёт `E4001` с primary полного check call, inner-to-outer origins и absolute zero-based frame. Отдельная check operation позволяет source algorithm завершить все проверки до state write. `u64` принимает только graph-construction finite integer `0..=2^53−1`; `-0` эквивалентен `0`, ошибка domain — `E2107`, а `E2104`/`E2105` сохраняют приоритет.
+
+#### U64 literals и operators
+
+Hex literal состоит из `0x`/`0X` и 1–16 ASCII hex digits и создаёт exact `U64` constant. Empty/malformed/overflow literal получает `E1001` с primary полного непрерывного literal. Decimal U64 literals, другие bases, underscores и unary numeric interpretation через signed value не добавляются; decimal static seeds используют `u64(Float)`.
+
+`Sig64` поддерживает unary `-`, `+`, `-`, `*`, `/` через IEEE `f64` в исходном порядке. `U64` поддерживает unary `-`, `+`, `-`, `*` modulo `2^64`; division отсутствует. `^` — XOR. `<<`/`>>` — wrapping left/logical-right shift с count `rhs & 63`; shift не вызывает panic или host-dependent behavior.
+
+Comparisons `<`, `<=`, `>`, `>=`, `==`, `!=` над одним типом `Sig`, `Sig64` или `U64` возвращают `Bool`. Float comparisons следуют IEEE, включая false ordered comparisons с NaN, `NaN != NaN` и равенство signed zeros. U64 comparisons точные. Static `Float` comparisons и Bool arithmetic не входят в slice.
+
+```text
+select32(condition: Bool, when_true: Sig, when_false: Sig): Sig
+select64(condition: Bool, when_true: Sig64, when_false: Sig64): Sig64
+select_u64(condition: Bool, when_true: U64, when_false: U64): U64
+```
+
+Condition вычисляется первым, branches — слева направо ровно один раз. Обе branches eager: select не пропускает state updates/errors и не меняет topology. `true`/`false` становятся Bool literals. Comparison grammar non-associative; `a < b < c` получает `E1100`. Приоритет от высокого к низкому: существующая additive arithmetic, XOR, shifts, comparisons, pipeline.
+
+#### Math и phase
+
+```text
+sin32(input: Sig): Sig
+cos32(input: Sig): Sig
+min32(a: Sig, b: Sig): Sig
+max32(a: Sig, b: Sig): Sig
+sin64(input: Sig64): Sig64
+cos64(input: Sig64): Sig64
+exp64(input: Sig64): Sig64
+abs64(input: Sig64): Sig64
+min64(a: Sig64, b: Sig64): Sig64
+max64(a: Sig64, b: Sig64): Sig64
+phase(freq: Sig): Sig64
+phase_step(freq: Sig): Sig64
+```
+
+Math вызывает соответствующую `f32`/`f64` Rust operation и сохраняет IEEE result без дополнительного finite check или reassociation. `min`/`max` соответствуют `f32::min/max` и `f64::min/max`. Source algorithm обязан сохранять baseline operation order и final conversion.
+
+`phase` владеет общей recurrence, но не waveform:
+
+```text
+phase_step = f64(frequency) / f64(validated sample_rate)
+output = current f64 phase
+next_phase = (phase + phase_step).rem_euclid(1.0)
+```
+
+Initial/reset — `0.0`, successful update сохраняет `[0,1)`. Output предшествует update, downstream operations frame видят returned current phase. Frequency проверяется до output/update; NaN/Inf возвращает `E4001` с primary frequency expression, absolute frame и неизменной phase. Negative/zero/high frequency и fresh/shared/reset rules совпадают с прежними oscillators. `phase_step` выполняет ту же checked conversion и division без state. ADR 0024 сохраняет `f64` numeric semantics и отдельный PM gate 8B; PM primitive в 7G не создаётся.
+
+#### Typed feedback
+
+```ebnf
+feedback_expr = "feedback", "(", identifier, [ ":", feedback_type ],
+                ",", expr, ")", block_expr ;
+feedback_type = "Sig" | "Sig64" | "U64" ;
+```
+
+Отсутствие аннотации сохраняет прежний `Sig` contract. `Sig64` initial — static finite `Float` с exact widening; `U64` initial — exact U64 literal либо checked static `u64(Float)`. Runtime initial запрещён. Binder и body имеют annotated type, initial хранится для reset отдельно от current state. Каждый expression/call получает fresh one-frame state и general eager roots.
+
+`Sig`/`Sig64` write проверяет finite current до commit; ошибка получает body origin и absolute frame без изменения соответствующего state. `U64` write выполняет defined wrapping state transition. Все states preallocated и reset не выделяет память.
+
+Feedback атомарен на один slot и не создаёт неявную транзакцию группы. Multi-state source filter обязан сначала вычислить output/all next histories, проверить их и final `f32` conversion через `ensure_finite*`, затем выполнить writes. Этот порядок проверяется native/source failed-frame comparisons; arbitrary cross-slot transaction primitive не добавляется.
+
+### 4.8.8. Lazy pure regions и fused execution — corrective 7G.1
+
+`lazy_select32`, `lazy_select64` и `lazy_select_u64` имеют те же типы, что eager `select*`, но вычисляют только выбранную branch. Condition вычисляется первым. Compiler обязан доказать, что каждый node обеих branch regions `Pure` и не имеет eager roots вне selected result; иначе используется обычный eager select.
+
+Lazy regions допускают constants, lifts, arithmetic/conversions и pure math/compare/select. Checked/stateful/mutating operations, `ensure_finite*`, `phase_step`, phase/state/delay/`Pan` запрещены. Pure NaN/Inf arithmetic и overflow conversion допускаются, поскольку не возвращают diagnostic сами по себе. Nested regions проверяются рекурсивно, external inputs immutable, inlining сохраняет sharing/fresh semantics.
+
+`Baseline` дополнительно выполняет typed CSE/forwarding/reuse и объединяет последовательные pure instructions в verified `FusedBlock` с отдельными origins. Checked/stateful/output operations и nested fused blocks не входят в группу. `None` сохраняет прежний artifact. Optimized/unoptimized samples/PCM совпадают bitwise, diagnostic code/kind/SourceId/spans/label order и первый error frame — точно.
+
+### 4.8.9. Flat record feedback — предложение, не реализовано
+
+**Статус:** архитектурное предложение для обсуждения, а не работающий контракт. Незавершённый record feedback был удалён из production-кода после остановки направления.
+
+`feedback` binder MAY иметь nominal flat record type. Каждое поле имеет тип `Sig`, `Sig64` или `U64` и static initial: `Float` для floating fields, exact U64 literal или checked `u64(Float)` для U64. Nested records/variants, runtime initial, Bool/Stereo state запрещены.
+
+Record read возвращает предыдущее field value, write материализует следующее value без commit, единственный `FeedbackGroupCommit` после всех writes атомарно обновляет ordered per-field `StateId` slots внутри compilation-local `StateGroupId`. Output и все next values/final conversions проверяются до commit; ошибка не меняет ни один slot и poison VM до reset. Projection использует materialized write values без повторного read.
+
+Verifier требует ровно один read/write каждого field и один commit с полным ordered field set. Fresh per-call state, independent Engines, preallocation, resource budgets и zero steady-state allocations обязательны. Подробный contract — ADR 0033.
+
 ### 4.9. Единицы измерения
 
 `Hz`, `Seconds`, `Samples` рассматриваются как будущие номинальные типы. Полноценная dimensional analysis в ближайшие этапы не входит. До отдельного ADR пользовательские частоты и время используют `Float`; суффиксы `s` и `ms` разрешены только в `render`, включая отсутствие duration-суффиксов у `delay` на этапе 6.
@@ -1688,7 +1800,7 @@ MIDI, live UI controls, parameter smoothing, events, hot reload и обрабо�
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F. Пустые ADR-заготовки без решения текущего этапа не создаются.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F, ADR 0030 — typed `Sig64`/`U64` execution и generalized feedback 7G, ADR 0031 — module-per-family migration, measured canonical decisions и gated native deletion. Пустые ADR-заготовки без решения текущего этапа не создаются.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1775,23 +1887,36 @@ Alternatives выбираются explicit module paths/aliases. Текущий 
 
 Для последующих этапов Kernel обязан предоставить либо явно обосновать source-level primitives: 8A — sample-accurate gate/event input, envelope segment/time state, checked parameters, retrigger/interruption и per-voice reset; 8C — typed offline events, checked sample positions, explicit tie-order и bounded input; 8D — initialization-time voice capacity, fresh state, deterministic allocation/release/stealing и voice identity; 9A — pass-through probe identity, names/metadata и preallocated diagnostic capture. Source ADSR не может скрывать недостающие runtime semantics через host callbacks, graph rebuild или посемпловый function call. Точные names/signatures принимаются соответствующими этапами.
 
-### 5.14. Dual-implementation migration и alternatives — цель 7G
+### 5.14. Dual-implementation migration и alternatives — этап 7G
 
-Удаление существующего DSP builtin и перенос algorithm в stdlib — отдельные решения. Для каждого migration slice порядок MUST быть следующим:
+Перенос algorithm в stdlib, canonical switch и удаление native — три отдельных решения. Пользователь выбрал максимальную source migration при сохранении numeric/resource/performance contracts. Целевой module layout по ADR 0031:
+
+```text
+stdlib/mixing.ln                 # gain/mix/pan
+stdlib/oscillators.ln            # sine/phasor/naive/PolyBLEP
+stdlib/filters.ln                # one-pole/RBJ lowpass
+stdlib/random.ln                 # SplitMix64
+stdlib/native/{mixing,oscillators,filters,random}.ln
+```
+
+Modules появляются только с реальными implementations. Source/native family exports имеют одинаковые names/signatures; A/B comparison использует разные explicit imports/aliases. `stdlib/native/mixing.ln` является первым механическим baseline wrapper. Embedded CLI registry включает только фактически существующие canonical files и сохраняет ADR 0026 conflict behavior. Prelude остаётся builtin-only; hidden redirects, monkey-patching и import-order semantics запрещены.
+
+Для каждого algorithm порядок MUST быть следующим:
 
 1. зафиксировать observable/native baseline: samples, state transitions, reset, errors, resource use;
 2. добавить `.ln` implementation и явный import;
-3. сравнить native/source на analytic vectors и fixed-seed differential corpus;
-4. проверить partitions, reset, repeated process, event boundaries, nonfinite behavior и voice isolation;
-5. измерить VM-only/render-only performance и allocations;
-6. переключить canonical stdlib/public examples только после numeric и performance acceptance;
-7. удалить native production path лишь отдельной задачей, если он больше не нужен как fallback, target intrinsic или test oracle.
+3. сравнить native/source на analytic vectors и fixed-seed differential corpus с independent expected;
+4. проверить partitions, reset, repeated process, nonfinite behavior, fresh/shared state и debug stripping;
+5. проверить typed verifiers, optimized/unoptimized parity, resources и zero new steady-state allocations;
+6. измерить compile/create, VM-only и offline end-to-end performance native/source с `None` и `Baseline` раздельно;
+7. переключить canonical public examples только после numeric/resource/performance acceptance;
+8. удалить native production path лишь отдельной задачей с пользовательским подтверждением, independent test-only oracle и отдельным compatibility решением.
 
-Big-bang DSP cleanup запрещён. Субъективно похожий звук не доказывает numeric parity. Target-specific optimized implementation проверяется против canonical source/native reference на каждом заявленном target; platform numeric differences входят в явный profile.
+7G разделяется на 7G.0 SDD/harness, 7G.1 typed execution base, 7G.2 oscillators/pan, 7G.3 filters, 7G.4 U64/random и 7G.5 final inventory. U64 не блокирует float migration; 8A–9C не реализуются попутно.
 
-Первый обязательный source slice — простые чистые routing/gain/mix algorithms. Их dual source implementations и native baseline появляются в 7C; 7G выполняет measured migration acceptance и отдельно решает canonical switch. Oscillators/filters/noise переносятся независимо и только при готовности language/numeric primitives. Native и `.ln` paths сосуществуют до acceptance; массовое удаление native DSP не является обязательным условием 0.1.
+Canonical comparison сопоставляет одинаковые optimization modes. До measurements установлен regression budget: zero new steady-state allocations, no delay-memory/logical-state changes, checked typed resources и не более 5% median VM-only/end-to-end regression на representative corpus. 7F no-register-growth сохраняется для optimizer on/off одной implementation; native/source typed register/physical feedback-slot counts могут отличаться и публикуются с resource deltas. Timing methodology — §10.2 и ADR 0031.
 
-Альтернативы выражаются явными modules/imports/aliases, например на уровне концепции `osc.naive`, `osc.polyblep`, `filter.one_pole` или target profile. Глобальный monkey-patching, порядок imports, меняющий semantics чужих modules, и скрытая подмена одноимённого builtin запрещены. Выбор backend implementation MAY быть явной compile-time конфигурацией, но обязан попадать в artifact metadata и verification report.
+После каждого slice фиксируется `migrated`, `retained native` с numeric/performance причиной либо `deferred`. Big-bang cleanup и субъективная похожесть звука не принимаются. Массовое native deletion не требуется для 0.1. Любое удаление unqualified builtins требует сознательного выбора explicit-import compatibility break либо новой source-prelude policy; ADR 0031 не выбирает его заранее.
 
 ### 5.15. Numeric/phase decision gate — обязателен в 7C
 
@@ -1807,7 +1932,7 @@ ADR обязан сравнить минимум:
 
 Выбор обязан определить representation и диапазон phase, conversions, accumulation/wrap, `2π`, sample rate arithmetic, audio output conversion, NaN/Inf policy, reset/retrigger, deterministic profile, analytic tolerances и допустимость platform-specific optimized paths. До этого решения `f32` compatibility и «всё написано на Linen» не имеют приоритета над звуковой корректностью.
 
-Решение 7C — ADR 0024: сохраняются runtime `Sig = f32` и независимая oscillator `f64` phase в периодах `[0, 1)`; ownership phase и oscillator/PM intermediate arithmetic остаются в fused/native Kernel. `Phase`, parameterized numeric types и полный `f64` Sig в 7C не добавляются. Source wrappers допустимы, но source ownership phase recurrence требует нового ADR.
+Решение 7C — ADR 0024: сохраняются runtime `Sig = f32` и независимая oscillator `f64` phase в периодах `[0, 1)`. В 7C ownership phase и oscillator/PM intermediate arithmetic оставался в fused/native Kernel, а source ownership требовал нового ADR. ADR 0030 в 7G разрешает source composition через общие `phase: Sig → Sig64`, typed math и generalized feedback, сохраняя запрет narrowing и exact recurrence. Fused PM numeric boundary 8B не меняется; generic `Signal<T>` по-прежнему не добавляется.
 
 На каждом frame output предшествует update. Runtime frequency сначала проверяется и преобразуется `f32 → f64`, validated `u32` sample rate — точно в `f64`; `phase_step = frequency / sample_rate`, `next_phase = (phase + phase_step).rem_euclid(1.0)`. Sine использует `sin((2.0 * f64::consts::PI) * phase)` и один final `f32` conversion. Fused PM 8B использует `phase_deviation = f64(index) * f64(modulation)` в radians peak phase deviation, `angle = (2.0 * f64::consts::PI) * phase + phase_deviation` и `sin(angle) as f32`; точное имя/signature остаются за PM ADR.
 
@@ -1891,6 +2016,26 @@ Graph construction: GraphValue<NodeId>
 - Подготовительный scaffold может содержать только десять entry-point заглушек, перечисленных в stage/task documents 7B. Старые programs не проходят через них. Все заглушки удаляются до production acceptance.
 
 Подробности и rejected alternatives — ADR 0023. Общие архитектурные инварианты ADR 0004/0007/0012/0022 сохраняются; будущие numeric/Engine/optimizer decisions этим этапом не принимаются.
+
+### 5.19. Typed wide/word execution — этап 7G
+
+ADR 0030 расширяет существующий typed pipeline без generic numeric system и stable bytecode ABI:
+
+- `sema::Type` и IR `ValueType` получают `Sig64`, `U64`, `Bool`; Typed AST явно хранит literals/conversions и typed feedback. `BuiltinId` новых primitives добавляется после существующих IDs, поэтому прежняя descriptor identity сохраняется.
+- `ResourceModel` дополнительно различает `wide_registers`, `word_registers`, `predicate_registers` и фактический typed state. IR `NodeOp` получает constants/conversions/math/compare/select/phase/word operations; существующие arithmetic/feedback variants используют result type для выбора execution representation.
+- Bytecode получает отдельные zero-based `WideRegister` (`f64`), `WordRegister` (`u64`) и `PredicateRegister` (`bool`) index spaces и соответствующие count fields. Старые scalar/audio/output layouts не меняются. Typed operands не допускают неявного mixed-width use.
+- Verifier проверяет диапазоны/инициализацию всех register banks, result/input types, state ownership и ровно один read/write для typed feedback. Повреждённые instructions отклоняются до VM allocations/dispatch; origin verifier сохраняет все новые spans.
+- VM preallocates wide/word/predicate Vec buffers и typed states при создании. `max_vm_memory_bytes` включает Vec headers и `block_size × size_of::<f64/u64/bool>()` payloads новых banks; checked arithmetic/capacity rules и zero steady-state allocations сохраняются. Reset детерминированно очищает registers и восстанавливает initial state.
+- Optimization classification: pure constants/conversions/math/compare/select, checked `ensure_finite*`/`phase_step`, stateful `phase`/feedback read, mutating feedback write. CSE использует typed keys; первый scaffold MAY не добавлять новые pure keys, но не должен классифицировать checked/stateful operation как удаляемую pure. Folding разрешён только exact operation без изменения error order; U64 folding строго wrapping.
+- `None` и `Baseline` сравниваются bitwise по samples/PCM и точно по diagnostics/first error. Native/source exactness определяется ADR 0030, а independent transcendental tolerance остаётся прежним.
+
+Подготовительный scaffold ограничивается четырнадцатью entry-point заглушками из task/stage documents 7G. Старые programs не проходят через них; все заглушки удаляются до production acceptance соответствующих slices.
+
+### 5.20. Source-only execution и explicit-import break — corrective 7G.1
+
+После functional/performance acceptance algorithm-specific builtins `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters удаляются из descriptors/lowering/bytecode/VM/production DSP вместе с public native mirrors. Их old unqualified calls получают обычный `E2102` на callee; source prelude и compiler redirects запрещены. Programs обязаны импортировать canonical source modules явно. Expected SourceIds/spans обновляются при миграции fixtures, breaking change записывается в changelog.
+
+Kernel сохраняет arithmetic/conversions/math, compare/select/lazy select, phase/sample-rate, bounded delay, scalar/record feedback, stereo/output и execution/resource mechanics. Native numeric baselines существуют только в `test-support/reference` и не вызывают production code. Полный migration acceptance и 5% corresponding-mode performance gate обязателен до deletion; если gate не достигнут, public compatibility не меняется и deletion останавливается. Подробности — ADR 0032–0034.
 
 ## 6. Внешние контракты
 
@@ -2193,7 +2338,7 @@ API compatibility и render compatibility не подменяют друг др�
 | Capability/resource | Classification, static bounds, target rejection до execution | Явная feature matrix и независимо посчитанный bound |
 | Modules (7A) | Imports/exports, cycles/missing/duplicates, source order, cross-file origins, aggregate budgets | Эквивалентность artifacts/diagnostics при перестановке supplied sources |
 | Structured graphs (7B) | Nominal types, constructors/fields, nested patterns, exhaustiveness/unreachable, selected-only lowering, eager leaves, module visibility, pattern budgets | Явные AST/IDs/spans, independent coverage vectors, explicit node/root counts и analytic audio |
-| Native/source migration (7G) | Samples, state/reset/errors, resources и performance каждого slice | Analytic/fixed baseline плюс независимый native/source differential |
+| Native/source migration (7G) | Typed primitives, samples/PCM, state/reset/errors, optimizer/resources/performance каждого algorithm | Analytic/fixed baseline, independent `f64`/`u64` recurrence плюс независимый native/source differential |
 | Optimizer (7F) | Optimized/unoptimized, purity/state effects, origins, first-error sample | Differential/property corpus и verifier invariants |
 | Execution/host (7D–7E) | Compile/create/render separation, config rejection, offline/fake-device parity, host errors | Offline Engine или independent reference, не второй вызов того же callback |
 | Events/voices (8A–8D) | ADSR boundaries, tie-order, partitions, reset, voice isolation/stealing | Analytic envelope/PM vectors и fixed event sequences |
@@ -3285,18 +3430,47 @@ Post-review erratum 2026-12-12: исходная запись сохранена
 
 ### Этап 7G — Dual source DSP migration
 
-**Статус:** цель 0.1, не реализован.
+**Статус:** завершён 2026-12-12 по спецификации 0.18.0 и ADR 0030/0031. Debug/release — **489 integration + 11 allocation tests (500 total)**, 0 failed/ignored. Следующий этап — 8A по отдельной задаче.
 
-Выполнить начальную source stdlib migration по §5.14, начиная с простых чистых routing/gain/mix algorithms.
+Выполнить максимальную source stdlib migration по §5.14 через общие typed primitives §4.8.7/§5.19. Начальный slice — routing/gain/mix; затем oscillators/pan, filters и отдельный U64/SplitMix64. Kernel сохраняет только общие arithmetic/conversions/math/compare/select, phase/state/delay/feedback, stereo/output и execution/resource mechanics либо native paths, retained по измеренной причине.
+
+**Slices:**
+
+- 7G.0 — SPEC/ADR, native mirrors, scaffold, independent tests и release harness;
+- 7G.1 — `Sig64`/`Bool`, conversions/math/select/phase и typed `Sig64` feedback;
+- 7G.2 — source/native oscillators и equal-power pan;
+- 7G.3 — source one-pole и RBJ native baseline; атомарная multi-state migration RBJ получила `deferred`;
+- 7G.4 — U64 literals/operators/feedback и source SplitMix64;
+- 7G.5 — per-primitive canonical decisions, accepted public examples и final inventory.
 
 **DoD:**
 
-- native и `.ln` paths сосуществуют до acceptance; differential oracle не вызывает expected из того же implementation;
-- каждый migrated algorithm проходит analytic/differential/reset/partition/nonfinite/resource tests и benchmark;
-- public examples и FM building blocks используют явные stdlib imports без скрытой подмены builtins;
-- alternatives существуют как разные modules/exports и допускают A/B comparison;
-- по итогам каждого slice зафиксировано migrated, retained native по numeric/performance причине или deferred;
-- доказан source stdlib path и честная классификация оставшихся intrinsics; массовое удаление native DSP не требуется.
+- native и `.ln` paths сосуществуют до acceptance; differential oracle не вызывает expected из проверяемой implementation;
+- typed syntax/sema/IR/bytecode/verifiers/VM/resources покрывают ADR 0030, а все четырнадцать preparatory заглушек удалены;
+- каждый algorithm проходит analytic/differential/reset/partition/nonfinite/optimizer/resource/allocation tests и release benchmark;
+- canonical source проходит zero-allocation/delay/logical-state gates и не более 5% median VM-only/end-to-end regression в каждом corresponding optimization mode; typed resource deltas опубликованы;
+- public examples и FM building blocks используют accepted явные stdlib imports; source/native alternatives существуют как разные modules/exports;
+- по итогам каждого slice зафиксировано `migrated`, `retained native` по numeric/performance причине либо `deferred`;
+- полный debug/release/general/compatibility/differential/properties/allocation/static/doctest/rustdoc набор прошёл без placeholders/ignored tests;
+- доказан source stdlib path и честная классификация оставшихся intrinsics; массовое удаление native DSP не требуется и не выполняется без отдельной пользовательской задачи.
+
+Подробный контракт, allowlist, удалённые preparatory stubs и фактическая приёмка: `docs/development/stages/stage-07g-dual-source-dsp-migration.md`; решения: ADR 0030/0031. `gain` — canonical migrated, остальные candidates — retained native по timing, RBJ — deferred по atomic multi-state.
+
+### Corrective 7G.1 — Source execution, record state и native removal
+
+**Статус:** остановлено для аудита; lazy/fused реализован как эксперимент, record feedback/RBJ и native deletion не выполнены.
+
+Реализовать typed CSE/forwarding/reuse, lazy pure regions и verified fused blocks по ADR 0032; flat record feedback с atomic group commit и source RBJ по ADR 0033; затем measured source-only migration и explicit-import breaking change по ADR 0034.
+
+**DoD:**
+
+- lazy regions исполняют только selected pure work, checked/stateful branches сохраняют eager semantics, fused/optimizer output и diagnostics побайтово/точно совместимы с `None`;
+- record feedback проверяет initial/types/group structure и не оставляет частично обновлённое state после ошибки; RBJ совпадает с independent `f64` baseline;
+- corresponding native/source 5% median VM-only/end-to-end gate пройден до deletion;
+- algorithm-specific builtins/native mirrors удалены, old unqualified names получают `E2102`, все fixtures используют явные imports;
+- полный debug/release/general/compatibility/differential/properties/allocation/static/doctest/rustdoc набор прошёл без placeholders/ignored tests, фактические результаты записаны в corrective stage report.
+
+Подробный контракт: `docs/development/stages/stage-07g1-source-execution-and-native-removal.md`.
 
 ### Этап 8A — Gate и ADSR
 
@@ -3461,6 +3635,7 @@ Post-0.1 gates:
 - Structured graphs 7B: `CompileConfig.patterns = PatternLimits { max_analysis_steps = 100_000 }`. Каждый visited source/synthesized pattern-matrix cell расходует один шаг до соответствующей работы/allocation. Ровно N шагов разрешено, следующий возвращает `E2306` на полный match. Ноль допускает analysis без cells и отклоняет первый cell. Pattern matrices не материализуют Cartesian product configurations; recursive type references запрещены, а checked AST depth/node limits ограничивают исходные patterns. Analysis выполняется один раз на checked match; concrete arm selection не перезапускает pattern budget.
 - Engine 7D: `EngineConfig` sample rate совпадает с executable, block size > 0, delay и non-delay VM budgets проверяются до соответствующих allocations по §5.8.1. Текущие structural verifier/VM покрывают все существующие capabilities. Voice/probe limits и combined future resource usage появляются только вместе с реальными features этапов 8–9; placeholder fields не создаются.
 - Realtime 7E: Linen Engine и host-owned callback path не выделяют память в steady-state и выполняют только bounded work; ограничения backend документируются отдельно.
+- Typed DSP 7G: после реализации ADR 0030 `max_vm_memory_bytes` дополнительно ограничивает `wide_register_count × (size_of::<Vec<f64>>() + block_size × size_of::<f64>())`, `word_register_count × (size_of::<Vec<u64>>() + block_size × size_of::<u64>())` и `predicate_register_count × (size_of::<Vec<bool>>() + block_size × size_of::<bool>())`. Checked additions/multiplications и создание всех banks выполняются до соответствующих allocations. Typed state входит в существующий `state_count × size_of::<Option<NodeState>>()`; delay contents остаются отдельным budget. Прежние scalar/audio terms не меняются.
 - Обычный тестовый набор: детерминированные seed и отсутствие сетевых/внешних зависимостей.
 
 ### 10.2. Benchmark methodology
@@ -3487,6 +3662,8 @@ Post-0.1 gates:
 - median и метод повторов.
 
 Сначала измеряется baseline наивной VM. Конкретный performance budget следующего этапа выбирается по baseline. CI на общем shared runner не должен падать из-за небольшого шума времени; строгие performance gates требуют стабильного окружения. Функциональная эквивалентность проверяется отдельно и всегда. Исторические benchmark numbers не выдаются за характеристики нового HEAD без повторного измерения; source/native и offline/realtime результаты не смешиваются.
+
+Для 7G native/source benchmark дополнительно сопоставляет одинаковые `OptimizationLevel` (`None` отдельно, `Baseline` отдельно), публикует typed register/state/resource deltas и использует не менее 3 warmup iterations, 9 measurements и median. Compile, Engine creation, VM-only steady-state и offline end-to-end WAV render разделяются. Timing block `128`, sample rate `48_000`, graph/duration/repetitions и environment записываются в stage report. Canonical gate — не более 5% median VM-only/end-to-end regression в каждом corresponding mode, zero new steady-state allocations и отсутствие delay-memory/logical-state changes. Optimizer on/off одной implementation сохраняет 7F no-register-growth; native/source typed registers/physical feedback slots могут отличаться только в пределах checked VM budget и с явной публикацией deltas. Timing не становится CI assertion.
 
 ## 11. Диагностика и наблюдаемость
 
@@ -3606,18 +3783,38 @@ Post-0.1 gates:
 ## 14. Ближайший практический порядок действий
 
 1. Сохранить исторические отчёты этапов 0–7F и существующие ADR. Их historical verification results не переписываются как current-HEAD results; post-review corrections оформляются датированными addenda/errata, а фактическая текущая приёмка находится в активных current-state documents.
-2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E и 7F завершены.** Следующий и только текущий production-этап — **7G** по отдельной задаче и allowlist. Спецификация 0.17.0 и ADR 0029 фиксируют baseline optimizer, bitwise observability и regression budget. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC. Events, PM, voices и probes остаются последующими этапами.
+2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E, 7F и 7G завершены.** Текущий production-этап — **corrective 7G.1** по отдельной задаче и allowlist. Спецификация 0.19.0 и ADR 0032–0034 фиксируют typed optimizer/lazy pure regions/fused blocks, atomic record feedback и source-only explicit-import breaking change. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC. Events, PM, voices и probes остаются последующими этапами.
 3. [`Backend/ownership spike`](docs/development/tasks/pre-7e-backend-ownership-spike.md) завершён с **go**: exact backend/version, компилирующиеся callback bounds, OwnedEngine/drop order, fake-callback parity и allocation evidence зафиксированы. Production 7E и audible RT-01 завершены отдельной задачей; полный отчёт находится в [`stage 7E`](docs/development/stages/stage-07e-minimal-realtime-output.md).
 4. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → pre-7E backend/ownership spike → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 5. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 6. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
 7. В 7D exact Rust API и compatibility `run` зафиксированы ADR 0027: `render` canonical, `run` — полностью совместимый alias, sample rate связан compile/create match check. Reference audio backend, support matrix и callback ownership приняты после pre-7E spike через ADR 0028 и реализованы в 7E; `play` ограничен документированным reference environment.
-8. 7C завершил numeric gate и добавил только dual pure `gain`/`mix` без native deletion. Oscillator/PM source ownership по-прежнему требует решения, совместимого с ADR 0024. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
+8. 7C завершил numeric gate и добавил dual pure `gain`/`mix` без native deletion. ADR 0030 теперь разрешает source oscillator/filter algorithms через общий `Sig64` phase/math/state layer без изменения ADR 0024 numeric formulas; ADR 0031 назначает module-per-family migration и U64/random slice. Каждый algorithm проходит dual acceptance; source-first не означает big-bang cleanup, а deletion требует отдельного подтверждения.
 9. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity, а также закрыть commit-bound 6H benchmark item.
 10. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
 11. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.19.0 — 2026-12-12
+
+- Изменение: приняты corrective 7G.1 и ADR 0032–0034. Добавлены lazy pure regions, verified fused blocks, typed CSE/forwarding/reuse, flat record feedback с atomic group commit и source-only explicit-import migration.
+- Причина: устранить generalized native/source overhead, безопасно выразить RBJ и удалить algorithm-specific native paths вместо закрепления их в Kernel.
+- Затронутые контракты: §4.8.8–§4.8.9, §5.20, §7, §9 (corrective 7G.1), §10 и §14; optimizer/resource contracts расширяются, `None` сохраняет oracle.
+- Совместимость: optimized/unoptimized output/PCM и diagnostics сохраняются. После functional/performance acceptance old unqualified DSP builtins сознательно удаляются и получают `E2102`; требуется явный stdlib import. Source prelude и hidden redirects отсутствуют. До acceptance public compatibility не меняется.
+- Новые/изменённые тесты: lazy effect proofs/fused layout, typed optimizer, record initial/group/atomicity, RBJ recurrence/failed-frame, explicit imports/removed-name diagnostics, independent test-only baseline, full debug/release/static и paired performance acceptance.
+- Остановка для аудита 2026-12-12: lazy pure regions и verified fused blocks реализованы как эксперимент и проходят migration tests, но 5% performance gate не достигнут. Незавершённый record feedback удалён, RBJ и native deletion не реализованы. Полный debug/release/static набор после cleanup проходит **490 integration + 11 allocation = 501**, 0 failed/ignored. Подход и проблемы: `docs/development/stages/stage-07g1-source-execution-and-native-removal.md`.
+- Связанные ADR: `0032`, `0033`, `0034`; дополняются `0004`, `0005`, `0008`–`0010`, `0017`, `0023`, `0029`–`0031`.
+
+### 0.18.0 — 2026-12-12
+
+- Изменение: детализирован максимальный 7G и приняты ADR 0030/0031. Добавлены специфицированные `Sig64`, `U64`, `Bool`, exact hex literals, width-specific conversions/math, comparisons/eager select, `phase`/`phase_step`/`sample_rate` и typed `Sig64`/`U64` feedback. Назначены typed register banks/verifier/VM budgets, optimizer classification, module-per-family source/native layout, independent slices и measured canonical/deletion policy.
+- Причина: перенести oscillators/pan/filters/SplitMix64 в читаемую `.ln` stdlib без скрытого сужения `f64` phase/filter state, потери failed-frame protection или unsigned stream identity; оставить в Kernel общие primitives вместо algorithm-specific DSP.
+- Затронутые контракты: §4.8.7, §5.10, §5.13–§5.15, §5.19, §7, §9 (7G), §10 и §14; ADR 0024 заменён только в части запрета source composition через отдельный phase/state representation. Numeric formulas прежних DSP, `Sig`, output и PM gate 8B сохраняются.
+- Совместимость: на dual phase прежние valid programs, builtins, samples/PCM и diagnostics сохраняются. Новые types/operations расширяют syntax/type system; `true`/`false` получают новый predicate meaning, hex literals и typed feedback binder становятся валидными. Physical typed resources native/source могут отличаться и публикуются; optimizer no-growth contract сохраняется. Native deletion, unqualified builtin removal и source prelude не разрешены этой редакцией и требуют отдельной compatibility задачи.
+- Новые/изменённые тесты: typed syntax/sema/verifier/VM vectors, independent phase/oscillator/PolyBLEP/pan/filter/SplitMix64 oracles, conversions/nonfinite/multi-state safety, partitions/reset/repeated processes, source/native A-B registry, optimizer/resources/allocations и corresponding-mode release benchmarks. Подготовительный diff может иметь только четырнадцать документированных `todo!` и ожидаемые failures; production acceptance обязан удалить их и пройти полный suite без failures.
+- Production-приёмка 2026-12-12: реализованы typed execution и source oscillator/pan/one-pole/SplitMix64 alternatives; добавлены 16 migration integration tests, один real CLI и один allocation test. Все preparatory stubs удалены. Debug/release — **489 integration + 11 allocation = 500**, 0 failed/ignored; focused/general/static/doctest/rustdoc/diff checks успешны. Release benchmark с 21 repetition/median принял `gain` как canonical migrated; остальные algorithms retained native по 5% budget, RBJ deferred по atomic multi-state. Native deletion не выполнялся, следующий этап — 8A.
+- Связанные ADR: `0030`, `0031`; дополняются `0003`, `0005`–`0009`, `0013`, `0015`–`0017`, `0019`, `0024`–`0026`, `0029`.
 
 ### 0.17.0 — 2026-12-12
 

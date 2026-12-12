@@ -36,8 +36,8 @@ fn analytic_waveforms(builtin_id: BuiltinId) -> [f32; 8] {
 }
 
 #[test]
-fn spec_5_5_stage_5_builtins_have_unique_complete_descriptors() {
-    assert_eq!(BUILTINS.len(), 15);
+fn spec_4_8_7_builtin_descriptors_preserve_unique_complete_inventory() {
+    assert_eq!(BUILTINS.len(), 40);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);
@@ -65,6 +65,9 @@ fn spec_5_5_stage_5_builtins_have_unique_complete_descriptors() {
             ResourceModel {
                 scalar_registers: 0,
                 audio_registers: 1,
+                wide_registers: 0,
+                word_registers: 0,
+                predicate_registers: 0,
                 state_slots: 1,
                 state_bytes: size_of::<f64>(),
             }

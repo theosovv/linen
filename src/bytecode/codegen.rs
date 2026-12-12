@@ -1,9 +1,15 @@
+use std::collections::BTreeMap;
+
 use crate::{
     bytecode::{
-        AudioRegister, BinaryOp, BytecodeVerifyError, Instruction, Operand, OutputLayout,
-        ScalarRegister, StateId,
+        AudioRegister, BinaryOp, BytecodeVerifyError, GroupOperand, Instruction, LazyBlock,
+        MinMaxOp, Operand, OutputLayout, PredicateRegister, ScalarRegister, StateId, UnaryMathOp,
+        WideRegister, WordRegister,
     },
-    ir::{Graph, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value, infer_rates},
+    ir::{
+        Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value,
+        infer_rates,
+    },
 };
 
 use super::Bytecode;
@@ -44,18 +50,33 @@ enum ValueRegisters {
         audio: Option<AudioRegister>,
     },
     Audio(AudioRegister),
+    Wide(WideRegister),
+    Word(WordRegister),
+    Predicate(PredicateRegister),
     Stereo {
         left: AudioRegister,
         right: AudioRegister,
     },
 }
 
+#[derive(Clone, Copy, Default)]
+struct RegisterCounts {
+    scalar: usize,
+    audio: usize,
+    wide: usize,
+    word: usize,
+    predicate: usize,
+}
+
 struct Codegen {
     instructions: Vec<Instruction>,
-    registers: Vec<ValueRegisters>,
+    registers: BTreeMap<NodeId, ValueRegisters>,
     debug_origins: Vec<NodeOrigin>,
     scalar_register_count: usize,
     audio_register_count: usize,
+    wide_register_count: usize,
+    word_register_count: usize,
+    predicate_register_count: usize,
     state_count: usize,
     feedback_states: Vec<Option<StateId>>,
 }
@@ -69,6 +90,24 @@ fn alloc_scalar(codegen: &mut Codegen) -> ScalarRegister {
 fn alloc_audio(codegen: &mut Codegen) -> AudioRegister {
     let register = AudioRegister::new(codegen.audio_register_count);
     codegen.audio_register_count += 1;
+    register
+}
+
+fn alloc_wide(codegen: &mut Codegen) -> WideRegister {
+    let register = WideRegister::new(codegen.wide_register_count);
+    codegen.wide_register_count += 1;
+    register
+}
+
+fn alloc_word(codegen: &mut Codegen) -> WordRegister {
+    let register = WordRegister::new(codegen.word_register_count);
+    codegen.word_register_count += 1;
+    register
+}
+
+fn alloc_predicate(codegen: &mut Codegen) -> PredicateRegister {
+    let register = PredicateRegister::new(codegen.predicate_register_count);
+    codegen.predicate_register_count += 1;
     register
 }
 
@@ -104,11 +143,16 @@ fn audio_operand(registers: ValueRegisters) -> Operand {
     }
 }
 
-fn lift_audio_requirements(graph: &Graph) -> Vec<bool> {
-    let mut required = vec![false; graph.nodes.len()];
+fn lift_audio_requirements(graph: &Graph) -> std::collections::BTreeSet<NodeId> {
+    let mut required = std::collections::BTreeSet::new();
     let mut require = |id: NodeId| {
-        if matches!(graph.nodes[id.index()].op, NodeOp::LiftFloatToSig(_)) {
-            required[id.index()] = true;
+        if graph
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .is_some_and(|node| matches!(node.op, NodeOp::LiftFloatToSig(_)))
+        {
+            required.insert(id);
         }
     };
 
@@ -122,40 +166,63 @@ fn lift_audio_requirements(graph: &Graph) -> Vec<bool> {
             _ => {}
         }
     }
-    if graph.nodes[graph.output.index()].result_type == ValueType::Sig {
+    if graph
+        .nodes
+        .iter()
+        .find(|node| node.id == graph.output)
+        .is_some_and(|node| node.result_type == ValueType::Sig)
+    {
         require(graph.output);
     }
     required
 }
 
-fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -> Bytecode {
+fn generate(
+    graph: &Graph,
+    output_origin: NodeOrigin,
+    options: CodegenOptions,
+    base: RegisterCounts,
+    emit_output: bool,
+    initial_registers: BTreeMap<NodeId, ValueRegisters>,
+) -> (Bytecode, ValueRegisters, BTreeMap<NodeId, ValueRegisters>) {
     let mut codegen = Codegen {
         instructions: Vec::new(),
-        registers: Vec::new(),
+        registers: initial_registers,
         debug_origins: Vec::new(),
-        scalar_register_count: 0,
-        audio_register_count: 0,
+        scalar_register_count: base.scalar,
+        audio_register_count: base.audio,
+        wide_register_count: base.wide,
+        word_register_count: base.word,
+        predicate_register_count: base.predicate,
         state_count: 0,
         feedback_states: vec![None; graph.nodes.len()],
     };
 
+    let has_lazy = graph
+        .nodes
+        .iter()
+        .any(|node| matches!(node.op, NodeOp::LazySelect { .. }));
     let rates = infer_rates(graph);
     let lift_audio = lift_audio_requirements(graph);
 
     for node in &graph.nodes {
         if options.scalar_forwarding
+            && !has_lazy
             && rates[node.id.index()] == Rate::Constant
             && matches!(node.op, NodeOp::LiftFloatToSig(_))
-            && !lift_audio[node.id.index()]
+            && !lift_audio.contains(&node.id)
         {
             let NodeOp::LiftFloatToSig(input) = &node.op else {
                 continue;
             };
-            let scalar = scalar_input(codegen.registers[input.index()]);
-            codegen.registers.push(ValueRegisters::Lift {
-                scalar,
-                audio: None,
-            });
+            let scalar = scalar_input(codegen.registers[input]);
+            codegen.registers.insert(
+                node.id,
+                ValueRegisters::Lift {
+                    scalar,
+                    audio: None,
+                },
+            );
             continue;
         }
 
@@ -168,7 +235,7 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 )
             }
             NodeOp::LiftFloatToSig(input) => {
-                let src = scalar_input(codegen.registers[input.index()]);
+                let src = scalar_input(codegen.registers[input]);
                 let dst = alloc_audio(&mut codegen);
                 let result = if options.scalar_forwarding {
                     ValueRegisters::Lift {
@@ -183,7 +250,7 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
             NodeOp::Neg(input) => {
                 let (instruction, result) = match node.result_type {
                     ValueType::Float => {
-                        let src = scalar_input(codegen.registers[input.index()]);
+                        let src = scalar_input(codegen.registers[input]);
                         let dst = alloc_scalar(&mut codegen);
                         (
                             Instruction::NegScalar { dst, src },
@@ -191,7 +258,7 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                         )
                     }
                     ValueType::Sig => {
-                        let src = audio_input(codegen.registers[input.index()]);
+                        let src = audio_input(codegen.registers[input]);
                         let dst = alloc_audio(&mut codegen);
                         (
                             Instruction::NegAudio { dst, src },
@@ -199,6 +266,11 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                         )
                     }
                     ValueType::Stereo => panic!("verified unary nodes cannot produce Stereo"),
+                    _ => {
+                        let (result, instruction) =
+                            generate_stage7g_node(graph, node, &mut codegen);
+                        (instruction, result)
+                    }
                 };
                 (result, instruction)
             }
@@ -215,8 +287,8 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 };
                 let (instruction, result) = match node.result_type {
                     ValueType::Float => {
-                        let lhs = scalar_input(codegen.registers[left.index()]);
-                        let rhs = scalar_input(codegen.registers[right.index()]);
+                        let lhs = scalar_input(codegen.registers[left]);
+                        let rhs = scalar_input(codegen.registers[right]);
                         let dst = alloc_scalar(&mut codegen);
                         (
                             Instruction::BinaryScalar { op, dst, lhs, rhs },
@@ -224,8 +296,8 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                         )
                     }
                     ValueType::Sig => {
-                        let lhs = codegen.registers[left.index()];
-                        let rhs = codegen.registers[right.index()];
+                        let lhs = codegen.registers[left];
+                        let rhs = codegen.registers[right];
                         let lhs = audio_operand(lhs);
                         let rhs = audio_operand(rhs);
                         let dst = alloc_audio(&mut codegen);
@@ -235,6 +307,11 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                         )
                     }
                     ValueType::Stereo => panic!("verified binary nodes cannot produce Stereo"),
+                    _ => {
+                        let (result, instruction) =
+                            generate_stage7g_node(graph, node, &mut codegen);
+                        (instruction, result)
+                    }
                 };
                 (result, instruction)
             }
@@ -255,7 +332,12 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                     | NodeOp::Triangle(frequency) => *frequency,
                     _ => panic!("matched phase operation"),
                 };
-                let freq = audio_operand(codegen.registers[frequency.index()]);
+                let freq = audio_operand(
+                    *codegen
+                        .registers
+                        .get(&NodeId::new(frequency.index()))
+                        .expect("verified frequency input must have a register"),
+                );
                 let dst = alloc_audio(&mut codegen);
                 let state = alloc_state(&mut codegen);
                 let instruction = match &node.op {
@@ -271,8 +353,8 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 (ValueRegisters::Audio(dst), instruction)
             }
             NodeOp::Stereo(left, right) => {
-                let src_left = audio_input(codegen.registers[left.index()]);
-                let src_right = audio_input(codegen.registers[right.index()]);
+                let src_left = audio_input(codegen.registers[left]);
+                let src_right = audio_input(codegen.registers[right]);
                 let dst_left = alloc_audio(&mut codegen);
                 let dst_right = alloc_audio(&mut codegen);
                 (
@@ -289,8 +371,8 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 )
             }
             NodeOp::Pan(input, position) => {
-                let input = audio_operand(codegen.registers[input.index()]);
-                let position = audio_operand(codegen.registers[position.index()]);
+                let input = audio_operand(codegen.registers[input]);
+                let position = audio_operand(codegen.registers[position]);
                 let dst_left = alloc_audio(&mut codegen);
                 let dst_right = alloc_audio(&mut codegen);
                 (
@@ -319,8 +401,8 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 )
             }
             NodeOp::OnePoleLowpass { input, cutoff } => {
-                let input = audio_operand(codegen.registers[input.index()]);
-                let cutoff = audio_operand(codegen.registers[cutoff.index()]);
+                let input = audio_operand(codegen.registers[input]);
+                let cutoff = audio_operand(codegen.registers[cutoff]);
                 let dst = alloc_audio(&mut codegen);
                 let state = alloc_state(&mut codegen);
                 (
@@ -334,9 +416,9 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 )
             }
             NodeOp::BiquadLowpass { input, cutoff, q } => {
-                let input = audio_operand(codegen.registers[input.index()]);
-                let cutoff = audio_operand(codegen.registers[cutoff.index()]);
-                let q = audio_operand(codegen.registers[q.index()]);
+                let input = audio_operand(codegen.registers[input]);
+                let cutoff = audio_operand(codegen.registers[cutoff]);
+                let q = audio_operand(codegen.registers[q]);
                 let dst = alloc_audio(&mut codegen);
                 let state = alloc_state(&mut codegen);
                 (
@@ -351,7 +433,7 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 )
             }
             NodeOp::Delay { input, frames, .. } => {
-                let input = audio_operand(codegen.registers[input.index()]);
+                let input = audio_operand(codegen.registers[input]);
                 let dst = alloc_audio(&mut codegen);
                 let state = alloc_state(&mut codegen);
                 (
@@ -364,7 +446,7 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                     },
                 )
             }
-            NodeOp::FeedbackRead { initial } => {
+            NodeOp::FeedbackRead { initial } if node.result_type == ValueType::Sig => {
                 let initial = const_float_value(&graph.nodes, *initial)
                     .expect("verified feedback initial must be a constant")
                     as f32;
@@ -380,24 +462,41 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                     },
                 )
             }
-            NodeOp::FeedbackWrite { state, value } => {
+            NodeOp::FeedbackWrite { state, value } if node.result_type == ValueType::Sig => {
                 let state = codegen.feedback_states[state.index()]
                     .expect("verified feedback write must follow its read");
-                let value = audio_operand(codegen.registers[value.index()]);
+                let value = audio_operand(codegen.registers[value]);
                 let dst = alloc_audio(&mut codegen);
                 (
                     ValueRegisters::Audio(dst),
                     Instruction::FeedbackWrite { dst, value, state },
                 )
             }
+            _ => generate_stage7g_node(graph, node, &mut codegen),
         };
 
-        codegen.registers.push(result);
+        codegen.registers.insert(node.id, result);
         codegen.instructions.push(instruction);
         codegen.debug_origins.push(node.origin.clone());
     }
 
-    let (output, output_instruction) = match codegen.registers[graph.output.index()] {
+    let output_value = codegen.registers[&graph.output];
+    if !emit_output {
+        let bytecode = Bytecode {
+            instructions: codegen.instructions,
+            scalar_register_count: codegen.scalar_register_count,
+            audio_register_count: codegen.audio_register_count,
+            wide_register_count: codegen.wide_register_count,
+            word_register_count: codegen.word_register_count,
+            predicate_register_count: codegen.predicate_register_count,
+            state_count: codegen.state_count,
+            output: OutputLayout::Mono(AudioRegister::new(0)),
+            debug_origins: Some(codegen.debug_origins),
+        };
+        return (bytecode, output_value, codegen.registers);
+    }
+
+    let (output, output_instruction) = match output_value {
         value @ (ValueRegisters::Audio(_) | ValueRegisters::Lift { .. }) => {
             let src = audio_input(value);
             let output = alloc_audio(&mut codegen);
@@ -417,24 +516,585 @@ fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -
                 },
             )
         }
-        ValueRegisters::Scalar(_) => panic!("verified output must be audio"),
+        _ => panic!("verified output must be audio"),
     };
 
     codegen.instructions.push(output_instruction);
     codegen.debug_origins.push(output_origin);
 
-    Bytecode {
-        instructions: codegen.instructions,
-        scalar_register_count: codegen.scalar_register_count,
-        audio_register_count: codegen.audio_register_count,
-        state_count: codegen.state_count,
+    (
+        Bytecode {
+            instructions: codegen.instructions,
+            scalar_register_count: codegen.scalar_register_count,
+            audio_register_count: codegen.audio_register_count,
+            wide_register_count: codegen.wide_register_count,
+            word_register_count: codegen.word_register_count,
+            predicate_register_count: codegen.predicate_register_count,
+            state_count: codegen.state_count,
+            output,
+            debug_origins: Some(codegen.debug_origins),
+        },
+        output_value,
+        codegen.registers,
+    )
+}
+
+fn wide_input(registers: ValueRegisters) -> WideRegister {
+    match registers {
+        ValueRegisters::Wide(register) => register,
+        _ => panic!("verified wide input must have a wide register"),
+    }
+}
+
+fn word_input(registers: ValueRegisters) -> WordRegister {
+    match registers {
+        ValueRegisters::Word(register) => register,
+        _ => panic!("verified word input must have a word register"),
+    }
+}
+
+fn predicate_input(registers: ValueRegisters) -> PredicateRegister {
+    match registers {
+        ValueRegisters::Predicate(register) => register,
+        _ => panic!("verified predicate input must have a predicate register"),
+    }
+}
+
+fn const_u64_value(nodes: &[Node], id: NodeId) -> Option<u64> {
+    match &nodes
+        .iter()
+        .find(|node| node.id == id)
+        .expect("word feedback initial belongs to graph")
+        .op
+    {
+        NodeOp::ConstU64(value) => Some(*value),
+        NodeOp::U64FromFloat(seed) => {
+            let value = const_float_value(nodes, *seed)?;
+            (value.is_finite()
+                && (0.0..=9_007_199_254_740_991.0).contains(&value)
+                && value.fract() == 0.0)
+                .then_some(value as u64)
+        }
+        _ => None,
+    }
+}
+
+fn register_counts(codegen: &Codegen) -> RegisterCounts {
+    RegisterCounts {
+        scalar: codegen.scalar_register_count,
+        audio: codegen.audio_register_count,
+        wide: codegen.wide_register_count,
+        word: codegen.word_register_count,
+        predicate: codegen.predicate_register_count,
+    }
+}
+
+fn apply_register_counts(codegen: &mut Codegen, bytecode: &Bytecode) {
+    codegen.scalar_register_count = bytecode.scalar_register_count;
+    codegen.audio_register_count = bytecode.audio_register_count;
+    codegen.wide_register_count = bytecode.wide_register_count;
+    codegen.word_register_count = bytecode.word_register_count;
+    codegen.predicate_register_count = bytecode.predicate_register_count;
+}
+
+fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen) -> LazyBlock {
+    let region_graph = Graph {
+        nodes: region.nodes.clone(),
+        roots: vec![region.output],
+        output: region.output,
+        render_samples: graph.render_samples,
+    };
+    let origin = region.nodes.last().map_or_else(
+        || {
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.id == graph.output)
+                .expect("lazy output belongs to graph")
+                .origin
+                .clone()
+        },
+        |node| node.origin.clone(),
+    );
+    let base = register_counts(codegen);
+    let (bytecode, output_value, registers) = generate(
+        &region_graph,
+        origin,
+        CodegenOptions::none(),
+        base,
+        false,
+        codegen.registers.clone(),
+    );
+    let output = match output_value {
+        ValueRegisters::Audio(register)
+        | ValueRegisters::Lift {
+            audio: Some(register),
+            ..
+        } => GroupOperand::Audio(register),
+        ValueRegisters::Wide(register) => GroupOperand::Wide(register),
+        ValueRegisters::Word(register) => GroupOperand::Word(register),
+        _ => panic!("lazy output must have a materialized numeric register"),
+    };
+    let instructions = bytecode.instructions.clone();
+    let origins = bytecode.debug_origins.clone().unwrap();
+    apply_register_counts(codegen, &bytecode);
+    codegen.registers.extend(registers);
+    LazyBlock {
+        instructions,
+        origins,
         output,
-        debug_origins: Some(codegen.debug_origins),
+    }
+}
+
+fn generate_stage7g_node(
+    graph: &Graph,
+    node: &Node,
+    codegen: &mut Codegen,
+) -> (ValueRegisters, Instruction) {
+    match &node.op {
+        NodeOp::ConstBool(value) => {
+            let dst = alloc_predicate(codegen);
+            (
+                ValueRegisters::Predicate(dst),
+                Instruction::ConstPredicate { dst, value: *value },
+            )
+        }
+        NodeOp::ConstU64(value) => {
+            let dst = alloc_word(codegen);
+            (
+                ValueRegisters::Word(dst),
+                Instruction::ConstWord { dst, value: *value },
+            )
+        }
+        NodeOp::LiftFloatToSig64(input) => {
+            let src = scalar_input(codegen.registers[input]);
+            let dst = alloc_wide(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::LiftWide { dst, src },
+            )
+        }
+        NodeOp::Wide(input) => {
+            let src = audio_operand(codegen.registers[input]);
+            let dst = alloc_wide(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::WideFromAudio { dst, src },
+            )
+        }
+        NodeOp::Narrow(input) => {
+            let src = wide_input(codegen.registers[input]);
+            let dst = alloc_audio(codegen);
+            (
+                ValueRegisters::Audio(dst),
+                Instruction::NarrowToAudio { dst, src },
+            )
+        }
+        NodeOp::NarrowU64(input) => {
+            let src = word_input(codegen.registers[input]);
+            let dst = alloc_audio(codegen);
+            (
+                ValueRegisters::Audio(dst),
+                Instruction::NarrowWordToAudio { dst, src },
+            )
+        }
+        NodeOp::U64FromFloat(seed) => {
+            let src = scalar_input(codegen.registers[seed]);
+            let dst = alloc_word(codegen);
+            (
+                ValueRegisters::Word(dst),
+                Instruction::WordFromScalar { dst, src },
+            )
+        }
+        NodeOp::SampleRate => {
+            let dst = alloc_wide(codegen);
+            (ValueRegisters::Wide(dst), Instruction::SampleRate { dst })
+        }
+        NodeOp::EnsureFinite(input) => match node.result_type {
+            ValueType::Sig64 => {
+                let src = wide_input(codegen.registers[input]);
+                let dst = alloc_wide(codegen);
+                (
+                    ValueRegisters::Wide(dst),
+                    Instruction::EnsureFiniteWide { dst, src },
+                )
+            }
+            ValueType::Sig => {
+                let src = audio_operand(codegen.registers[input]);
+                let dst = alloc_audio(codegen);
+                (
+                    ValueRegisters::Audio(dst),
+                    Instruction::EnsureFiniteAudio { dst, src },
+                )
+            }
+            _ => panic!("verified finite check must have floating result"),
+        },
+        NodeOp::Sin(input) | NodeOp::Cos(input) | NodeOp::Exp(input) | NodeOp::Abs(input) => {
+            let op = match &node.op {
+                NodeOp::Sin(_) => UnaryMathOp::Sin,
+                NodeOp::Cos(_) => UnaryMathOp::Cos,
+                NodeOp::Exp(_) => UnaryMathOp::Exp,
+                NodeOp::Abs(_) => UnaryMathOp::Abs,
+                _ => panic!("unary math operator was already matched"),
+            };
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let src = wide_input(codegen.registers[input]);
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::UnaryWideMath { op, dst, src },
+                    )
+                }
+                ValueType::Sig => {
+                    let src = audio_operand(codegen.registers[input]);
+                    let dst = alloc_audio(codegen);
+                    (
+                        ValueRegisters::Audio(dst),
+                        Instruction::UnaryAudioMath { op, dst, src },
+                    )
+                }
+                _ => panic!("verified math must have floating result"),
+            }
+        }
+        NodeOp::Min(left, right) | NodeOp::Max(left, right) => {
+            let op = if matches!(&node.op, NodeOp::Min(..)) {
+                MinMaxOp::Min
+            } else {
+                MinMaxOp::Max
+            };
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let lhs = wide_input(codegen.registers[left]);
+                    let rhs = wide_input(codegen.registers[right]);
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::BinaryWideMath { op, dst, lhs, rhs },
+                    )
+                }
+                ValueType::Sig => {
+                    let lhs = audio_operand(codegen.registers[left]);
+                    let rhs = audio_operand(codegen.registers[right]);
+                    let dst = alloc_audio(codegen);
+                    (
+                        ValueRegisters::Audio(dst),
+                        Instruction::BinaryAudioMath { op, dst, lhs, rhs },
+                    )
+                }
+                _ => panic!("verified min/max must have floating result"),
+            }
+        }
+        NodeOp::Phase(frequency) => {
+            let freq = audio_operand(
+                *codegen
+                    .registers
+                    .get(&NodeId::new(frequency.index()))
+                    .expect("verified frequency input must have a register"),
+            );
+            let dst = alloc_wide(codegen);
+            let state = alloc_state(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::Phase { dst, freq, state },
+            )
+        }
+        NodeOp::PhaseStep(frequency) => {
+            let freq = audio_operand(
+                *codegen
+                    .registers
+                    .get(&NodeId::new(frequency.index()))
+                    .expect("verified frequency input must have a register"),
+            );
+            let dst = alloc_wide(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::PhaseStep { dst, freq },
+            )
+        }
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            let condition = predicate_input(codegen.registers[condition]);
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let when_true = wide_input(codegen.registers[when_true]);
+                    let when_false = wide_input(codegen.registers[when_false]);
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::SelectWide {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                ValueType::Sig => {
+                    let when_true = audio_operand(codegen.registers[when_true]);
+                    let when_false = audio_operand(codegen.registers[when_false]);
+                    let dst = alloc_audio(codegen);
+                    (
+                        ValueRegisters::Audio(dst),
+                        Instruction::SelectAudio {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                ValueType::U64 => {
+                    let when_true = word_input(codegen.registers[when_true]);
+                    let when_false = word_input(codegen.registers[when_false]);
+                    let dst = alloc_word(codegen);
+                    (
+                        ValueRegisters::Word(dst),
+                        Instruction::SelectWord {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                _ => panic!("verified select must have numeric result"),
+            }
+        }
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            let condition = predicate_input(codegen.registers[condition]);
+            let when_true = generate_lazy_block(graph, when_true, codegen);
+            let when_false = generate_lazy_block(graph, when_false, codegen);
+            match node.result_type {
+                ValueType::Sig => {
+                    let dst = alloc_audio(codegen);
+                    (
+                        ValueRegisters::Audio(dst),
+                        Instruction::LazySelect {
+                            condition,
+                            dst: GroupOperand::Audio(dst),
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                ValueType::Sig64 => {
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::LazySelect {
+                            condition,
+                            dst: GroupOperand::Wide(dst),
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                ValueType::U64 => {
+                    let dst = alloc_word(codegen);
+                    (
+                        ValueRegisters::Word(dst),
+                        Instruction::LazySelect {
+                            condition,
+                            dst: GroupOperand::Word(dst),
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                _ => panic!("lazy select must have numeric result"),
+            }
+        }
+        NodeOp::Compare {
+            operator,
+            left,
+            right,
+        } => {
+            let dst = alloc_predicate(codegen);
+            match codegen.registers[left] {
+                ValueRegisters::Wide(_) => {
+                    let lhs = wide_input(codegen.registers[left]);
+                    let rhs = wide_input(codegen.registers[right]);
+                    (
+                        ValueRegisters::Predicate(dst),
+                        Instruction::CompareWide {
+                            op: *operator,
+                            dst,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+                ValueRegisters::Audio(_) | ValueRegisters::Lift { .. } => {
+                    let lhs = audio_operand(codegen.registers[left]);
+                    let rhs = audio_operand(codegen.registers[right]);
+                    (
+                        ValueRegisters::Predicate(dst),
+                        Instruction::CompareAudio {
+                            op: *operator,
+                            dst,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+                ValueRegisters::Word(_) => {
+                    let lhs = word_input(codegen.registers[left]);
+                    let rhs = word_input(codegen.registers[right]);
+                    (
+                        ValueRegisters::Predicate(dst),
+                        Instruction::CompareWord {
+                            op: *operator,
+                            dst,
+                            lhs,
+                            rhs,
+                        },
+                    )
+                }
+                _ => panic!("verified comparison must have numeric inputs"),
+            }
+        }
+        NodeOp::WordBinary {
+            operator,
+            left,
+            right,
+        } => {
+            let lhs = word_input(codegen.registers[left]);
+            let rhs = word_input(codegen.registers[right]);
+            let dst = alloc_word(codegen);
+            (
+                ValueRegisters::Word(dst),
+                Instruction::WordBinary {
+                    op: *operator,
+                    dst,
+                    lhs,
+                    rhs,
+                },
+            )
+        }
+        NodeOp::Neg(input) => match node.result_type {
+            ValueType::Sig64 => {
+                let src = wide_input(codegen.registers[input]);
+                let dst = alloc_wide(codegen);
+                (ValueRegisters::Wide(dst), Instruction::NegWide { dst, src })
+            }
+            ValueType::U64 => {
+                let src = word_input(codegen.registers[input]);
+                let dst = alloc_word(codegen);
+                (ValueRegisters::Word(dst), Instruction::NegWord { dst, src })
+            }
+            _ => panic!("stage-7G negation must have wide or word result"),
+        },
+        NodeOp::Add(left, right)
+        | NodeOp::Sub(left, right)
+        | NodeOp::Mul(left, right)
+        | NodeOp::Div(left, right) => {
+            let op = match &node.op {
+                NodeOp::Add(..) => BinaryOp::Add,
+                NodeOp::Sub(..) => BinaryOp::Subtract,
+                NodeOp::Mul(..) => BinaryOp::Multiply,
+                NodeOp::Div(..) => BinaryOp::Divide,
+                _ => panic!("binary operator was already matched"),
+            };
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let lhs = wide_input(codegen.registers[left]);
+                    let rhs = wide_input(codegen.registers[right]);
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::BinaryWide { op, dst, lhs, rhs },
+                    )
+                }
+                ValueType::U64 => {
+                    let lhs = word_input(codegen.registers[left]);
+                    let rhs = word_input(codegen.registers[right]);
+                    let dst = alloc_word(codegen);
+                    (
+                        ValueRegisters::Word(dst),
+                        Instruction::BinaryWord { op, dst, lhs, rhs },
+                    )
+                }
+                _ => panic!("stage-7G arithmetic must have wide or word result"),
+            }
+        }
+        NodeOp::FeedbackRead { initial } => {
+            let state = alloc_state(codegen);
+            codegen.feedback_states[node.id.index()] = Some(state);
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let initial = const_float_value(&graph.nodes, *initial)
+                        .expect("verified wide feedback initial must be constant");
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::FeedbackWideRead {
+                            dst,
+                            initial,
+                            state,
+                        },
+                    )
+                }
+                ValueType::U64 => {
+                    let initial = const_u64_value(&graph.nodes, *initial)
+                        .expect("verified word feedback initial must be constant");
+                    let dst = alloc_word(codegen);
+                    (
+                        ValueRegisters::Word(dst),
+                        Instruction::FeedbackWordRead {
+                            dst,
+                            initial,
+                            state,
+                        },
+                    )
+                }
+                _ => panic!("stage-7G feedback must have wide or word result"),
+            }
+        }
+        NodeOp::FeedbackWrite { state, value } => {
+            let state = codegen.feedback_states[state.index()]
+                .expect("verified feedback write must follow its read");
+            match node.result_type {
+                ValueType::Sig64 => {
+                    let value = wide_input(codegen.registers[value]);
+                    let dst = alloc_wide(codegen);
+                    (
+                        ValueRegisters::Wide(dst),
+                        Instruction::FeedbackWideWrite { dst, value, state },
+                    )
+                }
+                ValueType::U64 => {
+                    let value = word_input(codegen.registers[value]);
+                    let dst = alloc_word(codegen);
+                    (
+                        ValueRegisters::Word(dst),
+                        Instruction::FeedbackWordWrite { dst, value, state },
+                    )
+                }
+                _ => panic!("stage-7G feedback must have wide or word result"),
+            }
+        }
+        _ => panic!("stage-7G codegen received a legacy operation"),
     }
 }
 
 pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
-    generate(graph, output_origin, CodegenOptions::none())
+    generate(
+        graph,
+        output_origin,
+        CodegenOptions::none(),
+        RegisterCounts::default(),
+        true,
+        BTreeMap::new(),
+    )
+    .0
 }
 
 pub fn codegen_with_options(
@@ -442,10 +1102,21 @@ pub fn codegen_with_options(
     output_origin: NodeOrigin,
     options: CodegenOptions,
 ) -> Result<Bytecode, BytecodeVerifyError> {
-    let mut bytecode = generate(graph, output_origin, options);
+    let mut bytecode = generate(
+        graph,
+        output_origin,
+        options,
+        RegisterCounts::default(),
+        true,
+        BTreeMap::new(),
+    )
+    .0;
     super::verify(&bytecode)?;
     if options.buffer_reuse {
         super::reuse::reuse_audio_registers(&mut bytecode)?;
+    }
+    if options.scalar_forwarding || options.buffer_reuse {
+        super::fuse::fuse_pure_blocks(&mut bytecode)?;
     }
     super::verify(&bytecode)?;
     Ok(bytecode)

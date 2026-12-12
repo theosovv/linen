@@ -558,6 +558,22 @@ impl<'tokens> Parser<'tokens> {
     fn parse_expr(&mut self) -> Result<Expr, Diagnostic> {
         let start_span = self.span_here();
         let expression = self.parse_additive()?;
+        if matches!(
+            self.peek().map(|token| &token.kind),
+            Some(
+                TokenKind::Less
+                    | TokenKind::LessEqual
+                    | TokenKind::Greater
+                    | TokenKind::GreaterEqual
+                    | TokenKind::EqualEqual
+                    | TokenKind::NotEqual
+                    | TokenKind::Xor
+                    | TokenKind::ShiftLeft
+                    | TokenKind::ShiftRight
+            )
+        ) {
+            return self.parse_extended_binary_expression(expression, start_span);
+        }
 
         if matches!(
             self.peek().map(|token| &token.kind),
@@ -629,6 +645,122 @@ impl<'tokens> Parser<'tokens> {
         }
 
         Ok(left)
+    }
+
+    fn parse_extended_binary_expression(
+        &mut self,
+        left: Expr,
+        start_span: SourceSpan,
+    ) -> Result<Expr, Diagnostic> {
+        let left = self.parse_shift_tail(left, start_span)?;
+        let operator = match self.peek().map(|token| &token.kind) {
+            Some(TokenKind::Less) => BinaryOp::Less,
+            Some(TokenKind::LessEqual) => BinaryOp::LessEqual,
+            Some(TokenKind::Greater) => BinaryOp::Greater,
+            Some(TokenKind::GreaterEqual) => BinaryOp::GreaterEqual,
+            Some(TokenKind::EqualEqual) => BinaryOp::EqualEqual,
+            Some(TokenKind::NotEqual) => BinaryOp::NotEqual,
+            _ => return Ok(left),
+        };
+        let operator_span = self.advance().expect("comparison was checked").span;
+        if left.depth() >= self.config.max_depth {
+            return Err(self.structural_depth_error(operator_span));
+        }
+        let right = self.parse_shift_expression()?;
+        let span = self.span_between(left.span, right.span)?;
+        let result = self.make_expr_with_depth_span(
+            ExprKind::Binary {
+                operator,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+            span,
+            start_span,
+            operator_span,
+        )?;
+        if matches!(
+            self.peek().map(|token| &token.kind),
+            Some(
+                TokenKind::Less
+                    | TokenKind::LessEqual
+                    | TokenKind::Greater
+                    | TokenKind::GreaterEqual
+                    | TokenKind::EqualEqual
+                    | TokenKind::NotEqual
+            )
+        ) {
+            return Err(self.unexpected_token(
+                self.peek(),
+                Some("a non-associative comparison; add explicit parentheses"),
+            ));
+        }
+        Ok(result)
+    }
+
+    fn parse_shift_expression(&mut self) -> Result<Expr, Diagnostic> {
+        let start_span = self.span_here();
+        let left = self.parse_additive()?;
+        self.parse_shift_tail(left, start_span)
+    }
+
+    fn parse_shift_tail(&mut self, left: Expr, start_span: SourceSpan) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_xor_tail(left, start_span)?;
+        loop {
+            let operator = match self.peek().map(|token| &token.kind) {
+                Some(TokenKind::ShiftLeft) => BinaryOp::ShiftLeft,
+                Some(TokenKind::ShiftRight) => BinaryOp::ShiftRight,
+                _ => break,
+            };
+            let operator_span = self.advance().expect("shift was checked").span;
+            if expr.depth() >= self.config.max_depth {
+                return Err(self.structural_depth_error(operator_span));
+            }
+            let right = self.parse_xor_expression()?;
+            let span = self.span_between(expr.span, right.span)?;
+            expr = self.make_expr_with_depth_span(
+                ExprKind::Binary {
+                    operator,
+                    left: Box::new(expr),
+                    right: Box::new(right),
+                },
+                span,
+                start_span,
+                operator_span,
+            )?;
+        }
+        Ok(expr)
+    }
+
+    fn parse_xor_expression(&mut self) -> Result<Expr, Diagnostic> {
+        let start_span = self.span_here();
+        let left = self.parse_additive()?;
+        self.parse_xor_tail(left, start_span)
+    }
+
+    fn parse_xor_tail(
+        &mut self,
+        mut expr: Expr,
+        start_span: SourceSpan,
+    ) -> Result<Expr, Diagnostic> {
+        while matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Xor)) {
+            let operator_span = self.expect(TokenKind::Xor)?.span;
+            if expr.depth() >= self.config.max_depth {
+                return Err(self.structural_depth_error(operator_span));
+            }
+            let right = self.parse_additive()?;
+            let span = self.span_between(expr.span, right.span)?;
+            expr = self.make_expr_with_depth_span(
+                ExprKind::Binary {
+                    operator: BinaryOp::Xor,
+                    left: Box::new(expr),
+                    right: Box::new(right),
+                },
+                span,
+                start_span,
+                operator_span,
+            )?;
+        }
+        Ok(expr)
     }
 
     fn parse_additive(&mut self) -> Result<Expr, Diagnostic> {
@@ -1003,11 +1135,17 @@ impl<'tokens> Parser<'tokens> {
         if matches!(&token.kind, TokenKind::Identifier(_)) {
             let name = self.expect_name()?;
             let span = name.span;
-            if name.namespace.is_none() && name.name == "Stereo" {
-                return Ok(Some(TypeAnnotation {
-                    kind: TypeName::Stereo,
-                    span,
-                }));
+            if name.namespace.is_none() {
+                let kind = match name.name.as_str() {
+                    "Stereo" => Some(TypeName::Stereo),
+                    "Sig64" => Some(TypeName::Sig64),
+                    "U64" => Some(TypeName::U64),
+                    "Bool" => Some(TypeName::Bool),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    return Ok(Some(TypeAnnotation { kind, span }));
+                }
             }
             return Ok(Some(TypeAnnotation {
                 kind: TypeName::Named(name),
@@ -1095,6 +1233,13 @@ impl<'tokens> Parser<'tokens> {
                 self.advance();
                 self.make_expr(ExprKind::Number(value), span, span)
             }
+            TokenKind::U64Literal(value) => {
+                let value = *value;
+                let span = token.span;
+                self.advance();
+                self.make_expr(ExprKind::U64(value), span, span)
+            }
+            TokenKind::True | TokenKind::False => self.parse_bool_literal(),
             TokenKind::Identifier(_) => {
                 let identifier = self.expect_name()?;
                 if self.allow_constructor
@@ -1114,6 +1259,17 @@ impl<'tokens> Parser<'tokens> {
             TokenKind::Match => self.parse_match_expression(),
             _ => Err(self.unexpected_token(Some(token), Some("an expression"))),
         }
+    }
+
+    fn parse_bool_literal(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.advance().expect("a boolean literal was checked");
+        let value = match token.kind {
+            TokenKind::True => true,
+            TokenKind::False => false,
+            _ => panic!("boolean literal was already matched"),
+        };
+        let span = token.span;
+        self.make_expr(ExprKind::Bool(value), span, span)
     }
 
     fn parse_constructor(&mut self, path: Identifier) -> Result<Expr, Diagnostic> {
@@ -1322,6 +1478,12 @@ impl<'tokens> Parser<'tokens> {
         let keyword = self.expect(TokenKind::Feedback)?;
         let opening = self.expect(TokenKind::LeftParen)?;
         let name = self.expect_identifier()?;
+        let binder_annotation =
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Colon)) {
+                Some(self.parse_feedback_binder_annotation()?)
+            } else {
+                None
+            };
 
         self.expect(TokenKind::Comma)?;
 
@@ -1334,12 +1496,19 @@ impl<'tokens> Parser<'tokens> {
         self.make_expr(
             ExprKind::Feedback {
                 name,
+                binder_annotation,
                 initial: Box::new(initial),
                 body: Box::new(body),
             },
             span,
             keyword.span,
         )
+    }
+
+    fn parse_feedback_binder_annotation(&mut self) -> Result<TypeAnnotation, Diagnostic> {
+        Ok(self
+            .parse_annotation()?
+            .expect("a feedback binder colon was checked"))
     }
 
     fn parse_block_expr(&mut self) -> Result<Expr, Diagnostic> {

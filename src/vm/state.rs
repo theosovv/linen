@@ -1,6 +1,6 @@
 use crate::dsp::{
-    BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phasor, Saw, SawPolyblep, Sine, Square,
-    SquarePolyblep, Triangle,
+    BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phase, Phasor, Saw, SawPolyblep, Sine,
+    Square, SquarePolyblep, Triangle, WideFeedback, WordFeedback,
 };
 
 #[derive(Debug)]
@@ -17,6 +17,9 @@ pub(crate) enum NodeState {
     BiquadLowpass(BiquadLowpass),
     Delay(Delay),
     Feedback(Feedback),
+    Phase(Phase),
+    WideFeedback(WideFeedback),
+    WordFeedback(WordFeedback),
 }
 
 impl NodeState {
@@ -34,6 +37,9 @@ impl NodeState {
             Self::BiquadLowpass(state) => state.reset(),
             Self::Delay(state) => state.reset(),
             Self::Feedback(state) => state.reset(),
+            Self::Phase(state) => state.reset(),
+            Self::WideFeedback(state) => state.reset(),
+            Self::WordFeedback(state) => state.reset(),
         }
     }
 }

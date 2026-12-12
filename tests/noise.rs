@@ -90,6 +90,9 @@ fn adr_0015_noise_descriptor_and_random_stream_id_are_explicit() {
         ResourceModel {
             scalar_registers: 0,
             audio_registers: 1,
+            wide_registers: 0,
+            word_registers: 0,
+            predicate_registers: 0,
             state_slots: 1,
             state_bytes: 2 * size_of::<u64>(),
         }

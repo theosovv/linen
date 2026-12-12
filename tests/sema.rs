@@ -55,7 +55,10 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
             assert_expression_spans(left, sources);
             assert_expression_spans(right, sources);
         }
-        TypedExprKind::Group(inner) | TypedExprKind::LiftFloatToSig(inner) => {
+        TypedExprKind::Bool(_) | TypedExprKind::U64(_) => {}
+        TypedExprKind::Group(inner)
+        | TypedExprKind::LiftFloatToSig(inner)
+        | TypedExprKind::LiftFloatToSig64(inner) => {
             assert_expression_spans(inner, sources);
         }
         TypedExprKind::Block { bindings, result } => {
@@ -128,8 +131,8 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 }
 
 #[test]
-fn spec_5_5_sine_has_a_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 15);
+fn spec_4_8_7_sine_retains_complete_static_builtin_descriptor() {
+    assert_eq!(BUILTINS.len(), 40);
     let descriptor = builtin_descriptor(BuiltinId::SINE).expect("sine must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::SINE);

@@ -1,0 +1,5 @@
+export let one_pole_lowpass = (input: Sig, cutoff: Sig): Sig =>
+  one_pole_lowpass(input, cutoff);
+
+export let biquad_lowpass = (input: Sig, cutoff: Sig, q: Sig): Sig =>
+  biquad_lowpass(input, cutoff, q);

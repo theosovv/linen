@@ -61,7 +61,7 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
     assert_eq!(expression.span.source(), source);
 
     match &expression.kind {
-        ExprKind::Number(_) => {}
+        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::U64(_) => {}
         ExprKind::Identifier(identifier) => assert_eq!(identifier.span.source(), source),
         ExprKind::Call { callee, arguments } => {
             assert_eq!(callee.span.source(), source);
@@ -85,6 +85,7 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
             name,
             initial,
             body,
+            ..
         } => {
             assert_eq!(name.span.source(), source);
             assert_expression_source(initial, source);
@@ -325,9 +326,9 @@ fn spec_4_3_missing_and_duplicate_out_have_stable_spans() {
 fn spec_4_3_top_level_expressions_and_durations_outside_render_are_rejected() {
     assert_parse_error("1;", ErrorCode::UnexpectedToken, span(0, 1));
     assert_parse_error(
-        "let out = true; render 1s;",
+        "let out = event; render 1s;",
         ErrorCode::UnexpectedToken,
-        span(10, 14),
+        span(10, 15),
     );
     assert_parse_error(
         "let out = 1s; render 1s;",

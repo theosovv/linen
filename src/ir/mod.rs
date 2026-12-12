@@ -5,8 +5,8 @@ mod verify;
 
 pub(crate) use graph::const_float_value;
 pub use graph::{
-    CallOrigin, Graph, Node, NodeDescriptor, NodeId, NodeOp, NodeOrigin, OptimizationClass,
-    RandomStreamId, ValueType,
+    CallOrigin, CompareOp, Graph, LazyRegion, Node, NodeDescriptor, NodeId, NodeOp, NodeOrigin,
+    OptimizationClass, RandomStreamId, ValueType, WordOp,
 };
 pub use lower::{lower, lower_modules};
 pub use optimize::{

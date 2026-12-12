@@ -477,8 +477,31 @@ fn read_input(path: &Path, max_source_bytes: usize) -> Result<(String, String), 
 }
 
 const STDLIB_NAMESPACE: &str = "stdlib/";
-const STDLIB_MIXING_PATH: &str = "stdlib/mixing.ln";
-const STDLIB_MIXING_SOURCE: &str = include_str!("../stdlib/mixing.ln");
+const STDLIB_MODULES: &[(&str, &str)] = &[
+    ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
+    (
+        "stdlib/native/mixing.ln",
+        include_str!("../stdlib/native/mixing.ln"),
+    ),
+    (
+        "stdlib/oscillators.ln",
+        include_str!("../stdlib/oscillators.ln"),
+    ),
+    (
+        "stdlib/native/oscillators.ln",
+        include_str!("../stdlib/native/oscillators.ln"),
+    ),
+    ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
+    (
+        "stdlib/native/filters.ln",
+        include_str!("../stdlib/native/filters.ln"),
+    ),
+    ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
+    (
+        "stdlib/native/random.ln",
+        include_str!("../stdlib/native/random.ln"),
+    ),
+];
 
 struct FsModuleProvider {
     root: PathBuf,
@@ -518,11 +541,13 @@ impl FsModuleProvider {
         logical: &ModulePath,
     ) -> Result<Option<String>, ModuleProviderError> {
         let path = root.join(logical.as_str());
+        let embedded = STDLIB_MODULES
+            .iter()
+            .find_map(|(path, source)| (logical.as_str() == *path).then_some(*source));
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok((logical.as_str() == STDLIB_MIXING_PATH)
-                    .then(|| STDLIB_MIXING_SOURCE.to_owned()));
+                return Ok(embedded.map(str::to_owned));
             }
             Err(error) => {
                 return Err(ModuleProviderError::new(format!(
@@ -531,9 +556,8 @@ impl FsModuleProvider {
                 )));
             }
         };
-        let embedded = match logical.as_str() {
-            STDLIB_MIXING_PATH => STDLIB_MIXING_SOURCE,
-            _ => return Err(Self::stdlib_conflict(&path, logical)),
+        let Some(embedded) = embedded else {
+            return Err(Self::stdlib_conflict(&path, logical));
         };
         if !metadata.file_type().is_file() {
             return Err(Self::stdlib_conflict(&path, logical));

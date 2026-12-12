@@ -170,3 +170,32 @@
 - [x] FFT/WAV/MIDI/audio/VST/GUI остаются host/analysis concerns.
 
 Initial `gain`/`mix` acceptance и фактические debug/release counts зафиксированы в `stages/stage-07c-kernel-numeric-stdlib.md`.
+
+
+## 6. Результат migration 7G — 2026-12-12
+
+ADR 0030/0031 и SPEC 0.18.0 добавили typed `Sig64`/`U64`/`Bool`, width-specific math/conversions/select, phase и typed feedback. Фактический builtin inventory вырос с 15 до 37 descriptors: прежние IDs сохранены, общие numeric primitives добавлены после `DELAY`.
+
+Source modules `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln` и `stdlib/random.ln` реальны и имеют explicit native mirrors. Ниже `migrated` означает canonical source для новых public examples, а не удаление native. `retained native` сохраняет source alternative и native baseline. Таблица соответствует 21-repetition median benchmark на конечном working tree; positive percentages — source regression.
+
+| Primitive | Dual implementation | Решение и причина |
+|---|---|---|
+| `gain` | Source/native идентичны по primitive ops/resources/samples/PCM | **migrated**: VM −7.718%/+0.507%, end-to-end −9.292%/−0.610% для `None`/`Baseline` |
+| `mix` | Source/native bitwise; source alternative доступен | **retained native**: `None` VM 0.000%, end-to-end +6.747% > 5%; `Baseline` проходит (−14.836%/−12.209%) |
+| `pan` | Source/native bitwise | **retained native**: +292.250%/+202.273% VM и +207.361%/+146.064% end-to-end |
+| `sine` | Source/native bitwise по `f64` phase | **retained native**: +52.941%/+33.843% VM и +47.635%/+50.184% end-to-end |
+| `phasor` | Source/native bitwise | **retained native**: +6.338%/+17.535% VM и +7.247%/+11.905% end-to-end |
+| `saw` | Source/native bitwise | **retained native**: +142.412%/+188.995% VM и +111.856%/+125.444% end-to-end |
+| `square` | Source/native bitwise | **retained native**: +175.472%/+221.494% VM и +138.070%/+143.024% end-to-end |
+| `triangle` | Source/native bitwise | **retained native**: +342.806%/+335.745% VM и +244.286%/+278.489% end-to-end |
+| `saw_polyblep` | Source/native bitwise на correction boundaries | **retained native**: +1096.763%/+1109.883% VM и +814.814%/+910.381% end-to-end |
+| `square_polyblep` | Source/native bitwise, включая shifted rounding | **retained native**: +2009.788%/+2332.184% VM и +1708.402%/+1688.600% end-to-end |
+| `one_pole_lowpass` | Source/native bitwise impulse/endpoints и failed-frame reset | **retained native**: +494.786%/+575.000% VM и +414.432%/+470.483% end-to-end |
+| `biquad_lowpass` | Native baseline и mirror проверены | **deferred**: текущий single-slot typed feedback не даёт атомарного commit четырёх `f64` histories; unsafe source composition не добавляется |
+| `noise` | Source/native exact SplitMix64 streams/reset | **retained native**: +1061.909%/+918.122% VM и +643.939%/+641.983% end-to-end |
+| `stereo`, `delay`, output | Существующие Kernel contracts сохранены | **Kernel**: channel layout и bounded preallocated storage не являются source algorithm candidates |
+| Arithmetic/lift/output | Сохранены и дополнены typed banks | **Kernel**: general execution/numeric mechanics, не algorithm-specific migration |
+
+Compile и Engine creation измерялись отдельно от VM-only и `CompiledProgram → Engine → WAV`: source compile median составил 54.616–251.709 µs, native 7.123–11.874 µs; source create 2.374–10.686 µs, native 1.188–2.375 µs. Полный CSV с per-algorithm compile/create/resource counts воспроизводится `LINEN_MIGRATION_BENCH=1 cargo bench --bench migration --locked`.
+
+Все source alternatives сохраняют explicit A/B imports и independent acceptance. Native production paths, descriptors и old unqualified programs не удалены. RBJ может быть пересмотрен только после отдельного atomic multi-state contract либо оставлен native по этой причине.

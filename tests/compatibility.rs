@@ -219,7 +219,12 @@ fn spec_5_8_renderer_returns_vm_creation_errors_before_writing() {
         .expect("the default config is valid")
         .result
         .expect("the source must compile");
-    program.bytecode.instructions[1] = linen::bytecode::Instruction::Lift {
+    let Some(linen::bytecode::Instruction::FusedBlock { instructions, .. }) =
+        program.bytecode.instructions.first_mut()
+    else {
+        panic!("the baseline constant program must contain a fused block");
+    };
+    instructions[1] = linen::bytecode::Instruction::Lift {
         dst: linen::bytecode::AudioRegister::new(0),
         src: linen::bytecode::ScalarRegister::new(9),
     };

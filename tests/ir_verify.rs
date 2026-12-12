@@ -334,12 +334,18 @@ fn spec_9_every_ir_op_has_explicit_capability_and_resource_metadata() {
     let scalar = ResourceModel {
         scalar_registers: 1,
         audio_registers: 0,
+        wide_registers: 0,
+        word_registers: 0,
+        predicate_registers: 0,
         state_slots: 0,
         state_bytes: 0,
     };
     let audio = ResourceModel {
         scalar_registers: 0,
         audio_registers: 1,
+        wide_registers: 0,
+        word_registers: 0,
+        predicate_registers: 0,
         state_slots: 0,
         state_bytes: 0,
     };
