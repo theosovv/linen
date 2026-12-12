@@ -6,6 +6,10 @@
 
 ### Added
 
+- Production-реализация 7E по ADR 0028: pinned CPAL 0.18.2/Ctrl+C 3.5.4, Arc-backed `OwnedEngine`, общий bounded realtime callback, exact f32/rate/channel negotiation и continuous `linen play` до Ctrl+C. Fake-device/offline parity, reset/independent instances, fail-stop `E4001`, host `E4006`, xrun/fatal reporting и pause/drop cleanup реализованы. Добавлены 9 realtime + 4 CLI integration tests и 1 allocation test. Debug и release проходят по **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Audible RT-01 подтверждён пользователем на Linux/ALSA; release callback benchmark и его working-tree limitation записаны в stage report. Этап 7E завершён 2026-12-12; следующий — 7F.
+
+- Спецификация 0.16.0 и ADR 0028 для 7E: pinned CPAL 0.18.2/Ctrl+C 3.5.4, Arc-backed `OwnedEngine`, общий bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fail-stop/xrun/error/cleanup/report contracts и `E4006`. Pre-7E spike воспроизвёл borrowing `E0521` и подтвердил фактические CPAL bounds/device/drop; production и полная приёмка записываются отдельно после фактического выполнения.
+
 - Production-реализация 7D по ADR 0027: opaque `ExecutableProgram`, `EngineConfig`, borrowing preallocated `Engine`, single/module/provider executable compile и explicit `render_offline` работают через общий VM path. Canonical `linen render` и полностью совместимый `run` сохраняют WAV/diagnostics/atomic output; legacy `render` также использует Engine. Добавлены 10 Engine, 3 CLI, 1 reference PCM и 1 generated property test, а также separate compile/create/render allocation test. Debug и release проходят по **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Этап 7D завершён 2026-12-11; следующий — 7E.
 
 - Спецификация 0.15.0 и ADR 0027 для 7D: opaque `ExecutableProgram`, borrowing preallocated `Engine`, `EngineConfig` с compile-time sample-rate binding и creation-time match check, explicit offline Engine host и canonical `linen render`. Существующий `run` сохраняется как полностью совместимый alias без warning; низкоуровневые `CompiledProgram`/VM APIs остаются нестабильными test/compatibility seams. Production-приёмка записана отдельной записью выше после полного debug/release DoD.
@@ -128,6 +132,8 @@
 
 ### Completed
 
+- Этап 7E завершён 2026-12-12 по спецификации 0.16.0 и ADR 0028. Backend/ownership spike дал go; OwnedEngine, CPAL realtime callback/host и `play` до Ctrl+C реализованы. Fake/offline parity, repeated allocations, source errors, xrun/fatal cleanup, audible RT-01 и callback benchmark приняты. Debug/release по **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Следующий этап — 7F.
+
 - Post-review pre-7E corrective завершён 2026-12-12 по спецификации 0.15.1. Исправлены partially-known nested match и provider/budget ordering; добавлены восемь integration regressions и две minimal fixtures. Debug/release по **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Production 7E предшествует отдельная backend/ownership spike-задача.
 
 - Этап 7D завершён 2026-12-11 по спецификации 0.15.0 и ADR 0027. `ExecutableProgram`/`Engine`, offline host, canonical `render` и совместимый `run` реализованы; independent reference, partitions/reset, config/resources, real CLI и separate allocations проверены. Debug/release по **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий этап — 7E.
@@ -154,6 +160,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.16.0/ADR 0028 добавляет `linen play`, Arc-backed OwnedEngine, reference realtime host APIs и `E4006`. Прежние `.ln` programs, diagnostics, samples, WAV bytes и `check`/`render`/`run` behavior сохраняются; help расширен командой play. Borrowing Engine/direct VM APIs остаются, а realtime path разделяет тот же dispatch. Pinned CPAL/Ctrl+C добавлены как host dependencies; stable bytecode, resampling/channel conversion и future-stage APIs не добавлены.
 
 - Спецификация 0.15.0/ADR 0027 добавляет `linen render` и сохраняет `run` как alias с прежними flags, stdout/stderr, diagnostics, exit codes и atomic WAV. Прежние source programs, samples и PCM bytes не меняются; help/usage text расширен новой командой. Нестабильный Rust facade расширен executable/Engine APIs, а низкоуровневые `CompiledProgram`/direct VM tests сохранены. Sample-rate mismatch получает typed error без re-lowering; stable bytecode ABI, realtime backend и future-stage APIs не добавлены.
 

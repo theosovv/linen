@@ -12,6 +12,11 @@ categories = ["compilers", "multimedia::audio"]
 publish = false
 
 [dependencies]
+cpal = "=0.18.2"
+ctrlc = "=3.5.4"
+
+[dev-dependencies]
+cpal = { version = "=0.18.2", features = ["custom"] }
 
 [lints.rust]
 unsafe_code = "deny"

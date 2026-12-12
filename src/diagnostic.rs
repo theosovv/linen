@@ -75,11 +75,12 @@ pub enum ErrorCode {
     RenderLimitExceeded,
     DelayMemoryLimit,
     VmMemoryLimit,
+    RealtimeHost,
     FileIo,
 }
 
 impl ErrorCode {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::UnknownCharacter,
         Self::InvalidNumberOrDuration,
         Self::SourceLimit,
@@ -123,6 +124,7 @@ impl ErrorCode {
         Self::RenderLimitExceeded,
         Self::DelayMemoryLimit,
         Self::VmMemoryLimit,
+        Self::RealtimeHost,
         Self::FileIo,
     ];
 
@@ -171,6 +173,7 @@ impl ErrorCode {
             Self::RenderLimitExceeded => "E4003",
             Self::DelayMemoryLimit => "E4004",
             Self::VmMemoryLimit => "E4005",
+            Self::RealtimeHost => "E4006",
             Self::FileIo => "E5000",
         }
     }

@@ -141,14 +141,7 @@ pub fn render_offline<W: io::Write>(
     check_offline_limit(program, max_output_seconds).map_err(RenderError::Diagnostic)?;
     let render = &program.typed.render;
 
-    let output_span = program
-        .typed
-        .bindings()
-        .into_iter()
-        .find(|binding| binding.id == program.typed.output)
-        .expect("a compiled program must have its output binding")
-        .value
-        .span;
+    let output_span = output_span(program);
     let channels = match program.bytecode.output {
         OutputLayout::Mono(_) => 1_u16,
         OutputLayout::Stereo { .. } => 2_u16,
@@ -223,6 +216,27 @@ enum InvalidParameter {
     OscillatorFrequency,
     PanPosition,
     NodeState,
+}
+
+fn output_span(program: &CompiledProgram) -> SourceSpan {
+    program
+        .typed
+        .bindings()
+        .into_iter()
+        .find(|binding| binding.id == program.typed.output)
+        .expect("a compiled program must have its output binding")
+        .value
+        .span
+}
+
+pub fn runtime_error_diagnostic(
+    program: &CompiledProgram,
+    error: VmRuntimeError,
+) -> Result<Diagnostic, RenderError> {
+    match map_vm_runtime_error(program, error, output_span(program)) {
+        RenderError::Diagnostic(diagnostic) => Ok(diagnostic),
+        other => Err(other),
+    }
 }
 
 fn map_vm_runtime_error(

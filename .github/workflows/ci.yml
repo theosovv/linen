@@ -24,6 +24,9 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup show
 
+      - name: Install ALSA development files
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Check formatting
         run: cargo fmt --check
 

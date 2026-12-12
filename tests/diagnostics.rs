@@ -155,6 +155,7 @@ fn error_codes_match_the_specification_and_are_unique() {
         (ErrorCode::RenderLimitExceeded, "E4003"),
         (ErrorCode::DelayMemoryLimit, "E4004"),
         (ErrorCode::VmMemoryLimit, "E4005"),
+        (ErrorCode::RealtimeHost, "E4006"),
         (ErrorCode::FileIo, "E5000"),
     ];
 

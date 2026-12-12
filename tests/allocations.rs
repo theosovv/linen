@@ -4,14 +4,15 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Barrier, Mutex, MutexGuard};
+use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 
 use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileError, Engine, EngineConfig, EngineRuntimeError, ErrorCode, RenderConfig,
-    compile, compile_executable, compile_modules, compile_with_config, create_vm,
+    CompileConfig, CompileError, Engine, EngineConfig, EngineRuntimeError, ErrorCode,
+    RealtimeCallback, RenderConfig, compile, compile_executable, compile_modules,
+    compile_with_config, create_vm,
 };
 
 struct CountingAllocator;
@@ -410,4 +411,90 @@ fn spec_10_1_stage7d_compile_create_and_engine_render_are_measured_separately() 
             requested: 44_100,
         })
     ));
+}
+
+#[test]
+fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separate() {
+    let _guard = test_lock();
+    let program = Arc::new(
+        compile_executable(
+            "let out = stereo(sine(480) * 0.5, 0.25); render 1ms;",
+            RenderConfig::default(),
+        )
+        .unwrap()
+        .result
+        .expect("the realtime allocation fixture must compile"),
+    );
+    let create_measurement = measure(|| RealtimeCallback::new(&program, EngineConfig::default()));
+    let create_allocations = create_measurement.after - create_measurement.before;
+    assert!(
+        create_allocations > 0,
+        "OwnedEngine and monitor creation must allocate before steady state: before={}, after={}",
+        create_measurement.before,
+        create_measurement.after
+    );
+    let (mut callback, monitor) = create_measurement
+        .result
+        .expect("the realtime callback must be created");
+    let mut block = vec![7.0; 512];
+    let mut exercise = || {
+        for frames in [0_usize, 1, 7, 2, 128, 3, 256] {
+            callback.render_output(&mut block[..frames * 2]);
+        }
+        callback.reset();
+    };
+    exercise();
+    let render_measurement = measure(&mut exercise);
+    assert_eq!(
+        render_measurement.after,
+        render_measurement.before,
+        "steady-state realtime callback allocated: before={}, after={}, delta={}",
+        render_measurement.before,
+        render_measurement.after,
+        render_measurement.after - render_measurement.before
+    );
+    drop(exercise);
+
+    let xrun_measurement = measure(|| {
+        monitor.record_stream_error(cpal::Error::new(cpal::ErrorKind::Xrun));
+    });
+    assert_eq!(xrun_measurement.after, xrun_measurement.before);
+    assert_eq!(monitor.stats().xruns, 1);
+    assert_eq!(monitor.stats().underruns, 1);
+
+    let fatal_measurement = measure(|| {
+        monitor.record_stream_error(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+    });
+    assert_eq!(fatal_measurement.after, fatal_measurement.before);
+    assert!(monitor.has_fatal_stream_error());
+    assert!(monitor.take_stream_error().is_some());
+
+    let failing = Arc::new(
+        compile_executable(
+            "let out = sine(480) / 0; render 1ms;",
+            RenderConfig::default(),
+        )
+        .unwrap()
+        .result
+        .expect("the failing realtime fixture must compile"),
+    );
+    let (mut failing, failing_monitor) =
+        RealtimeCallback::new(&failing, EngineConfig::default()).unwrap();
+    let mut output = [7.0; 3];
+    failing.render_output(&mut output);
+    failing.reset();
+    let error_measurement = measure(|| {
+        failing.render_output(&mut output);
+        failing.render_output(&mut output);
+        failing.reset();
+    });
+    assert_eq!(
+        error_measurement.after,
+        error_measurement.before,
+        "realtime error/retry/reset allocated: before={}, after={}, delta={}",
+        error_measurement.before,
+        error_measurement.after,
+        error_measurement.after - error_measurement.before
+    );
+    assert_eq!(failing_monitor.stats(), linen::CallbackStats::default());
 }

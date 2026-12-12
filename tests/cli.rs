@@ -69,6 +69,7 @@ fn help_flags_print_help() {
         assert!(stdout(&output).contains("  linen check <input.ln>"));
         assert!(stdout(&output).contains("  linen render <input.ln> --output <output.wav>"));
         assert!(stdout(&output).contains("  linen run <input.ln> --output <output.wav>"));
+        assert!(stdout(&output).contains("  linen play <input.ln>"));
         assert!(stderr(&output).is_empty());
     }
 }
@@ -95,7 +96,7 @@ fn unsupported_arguments_are_a_usage_error() {
     assert!(stdout(&output).is_empty());
     assert!(
         stderr(&output).starts_with(
-            "error: expected --help, --version, check <input.ln>, or render/run <input.ln> --output <output.wav>\n"
+            "error: expected --help, --version, check <input.ln>, render/run <input.ln> --output <output.wav>, or play <input.ln>\n"
         )
     );
 }
@@ -1135,4 +1136,81 @@ fn spec_6_2_stage7d_render_limit_precedes_engine_memory_errors() {
         assert!(!wav_path.exists(), "{command}");
         assert_no_temporary_files(&source);
     }
+}
+
+#[test]
+fn spec_6_1_stage7e_play_validates_arguments_before_io() {
+    let cases: &[&[&str]] = &[
+        &["play"],
+        &["play", "first.ln", "second.ln"],
+        &["play", "input.ln", "--sample-rate"],
+        &["play", "input.ln", "--block-size"],
+        &[
+            "play",
+            "input.ln",
+            "--sample-rate",
+            "48000",
+            "--sample-rate",
+            "44100",
+        ],
+        &[
+            "play",
+            "input.ln",
+            "--block-size",
+            "128",
+            "--block-size",
+            "256",
+        ],
+        &["play", "input.ln", "--force"],
+    ];
+    for arguments in cases {
+        let output = run(arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(stdout(&output).is_empty(), "{arguments:?}");
+        assert!(stderr(&output).starts_with("error:"), "{arguments:?}");
+        assert!(!stderr(&output).contains("E5000"), "{arguments:?}");
+    }
+}
+
+#[test]
+fn spec_6_1_stage7e_play_numeric_options_use_e4000() {
+    for (option, value) in [
+        ("--sample-rate", "invalid"),
+        ("--sample-rate", "7999"),
+        ("--sample-rate", "384001"),
+        ("--block-size", "invalid"),
+        ("--block-size", "0"),
+    ] {
+        let output = run(&["play", "missing.ln", option, value]);
+        assert_eq!(output.status.code(), Some(2), "{option} {value}");
+        assert!(stdout(&output).is_empty());
+        assert!(stderr(&output).contains("error[E4000]"), "{option} {value}");
+        assert!(!stderr(&output).contains("E5000"), "{option} {value}");
+    }
+}
+
+#[test]
+fn spec_5_8_2_stage7e_play_compiles_before_device_access() {
+    let source = TempSource::new("play-invalid", "let out = missing(1); render 1ms;");
+    let output = run(&["play", source.path().to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("error[E2102]"));
+    assert!(stderr(&output).contains("play-invalid.ln:1:11"));
+    assert!(!stderr(&output).contains("E4006"));
+}
+
+#[test]
+fn spec_5_8_2_stage7e_play_rejects_unrepresentable_device_block_before_stream() {
+    let source = TempSource::new("play-block", "let out = 0; render 1ms;");
+    let output = run(&[
+        "play",
+        source.path().to_str().unwrap(),
+        "--block-size",
+        "4294967296",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("error[E4006]"));
+    assert!(stderr(&output).contains("unsupported realtime output configuration"));
 }
