@@ -3,7 +3,10 @@ use linen::bytecode::{
     ScalarRegister, StateId, codegen, verify, verify_origins,
 };
 use linen::ir::NodeOrigin;
-use linen::{RenderConfig, SourceMap, SourceSpan, compile};
+use linen::{
+    CompileConfig, OptimizationLevel, RenderConfig, SourceMap, SourceSpan, compile,
+    compile_with_config,
+};
 
 fn context() -> (SourceMap, SourceSpan) {
     let mut sources = SourceMap::new();
@@ -82,8 +85,13 @@ fn sine_program(span: SourceSpan) -> Bytecode {
 
 #[test]
 fn adr_0005_codegen_has_explicit_register_state_output_and_origin_layout() {
-    let outcome = compile(
+    let outcome = compile_with_config(
+        "input.ln",
         "let out = sine(480) * 0.1; render 1ms;",
+        CompileConfig {
+            optimization: OptimizationLevel::None,
+            ..CompileConfig::default()
+        },
         RenderConfig::default(),
     )
     .expect("the default config is valid");

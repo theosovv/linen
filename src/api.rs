@@ -15,6 +15,29 @@ use crate::{
     vm::{Vm, VmConfig, VmCreateError},
 };
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OptimizationLevel {
+    None,
+    #[default]
+    Baseline,
+}
+
+impl OptimizationLevel {
+    fn ir_config(self) -> ir::IrOptimizationConfig {
+        match self {
+            Self::None => ir::IrOptimizationConfig::none(),
+            Self::Baseline => ir::IrOptimizationConfig::baseline(),
+        }
+    }
+
+    fn codegen_options(self) -> bytecode::CodegenOptions {
+        match self {
+            Self::None => bytecode::CodegenOptions::none(),
+            Self::Baseline => bytecode::CodegenOptions::baseline(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompileConfig {
     pub max_source_bytes: usize,
@@ -22,6 +45,7 @@ pub struct CompileConfig {
     pub functions: FunctionLimits,
     pub modules: ModuleLimits,
     pub patterns: PatternLimits,
+    pub optimization: OptimizationLevel,
 }
 
 impl Default for CompileConfig {
@@ -32,6 +56,7 @@ impl Default for CompileConfig {
             functions: FunctionLimits::default(),
             modules: ModuleLimits::default(),
             patterns: PatternLimits::default(),
+            optimization: OptimizationLevel::default(),
         }
     }
 }
@@ -359,7 +384,14 @@ impl CompileSession {
                     let graph = ir::lower(&typed, render_config.sample_rate);
                     ir::verify(&graph, &self.sources)?;
                     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
-                    let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
+                    let graph =
+                        ir::optimize(&graph, &self.sources, self.config.optimization.ir_config())?;
+                    ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
+                    let bytecode = bytecode::codegen_with_options(
+                        &graph,
+                        ir::NodeOrigin::new(output_origin),
+                        self.config.optimization.codegen_options(),
+                    )?;
                     bytecode::verify(&bytecode)?;
                     bytecode::verify_origins(&bytecode, &self.sources)?;
 
@@ -439,7 +471,17 @@ fn compile_typed_modules(
     let graph = ir::lower_modules(typed_graph, render_config.sample_rate);
     ir::verify(&graph, &session.sources)?;
     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
-    let bytecode = bytecode::codegen(&graph, ir::NodeOrigin::new(output_origin));
+    let graph = ir::optimize(
+        &graph,
+        &session.sources,
+        session.config.optimization.ir_config(),
+    )?;
+    ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
+    let bytecode = bytecode::codegen_with_options(
+        &graph,
+        ir::NodeOrigin::new(output_origin),
+        session.config.optimization.codegen_options(),
+    )?;
     bytecode::verify(&bytecode)?;
     bytecode::verify_origins(&bytecode, &session.sources)?;
 

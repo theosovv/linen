@@ -1,0 +1,347 @@
+use std::collections::BTreeMap;
+
+use crate::{
+    SourceMap,
+    ir::{Graph, IrVerifyError, Node, NodeId, NodeOp, OptimizationClass, ValueType},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrOptimizationConfig {
+    pub constant_folding: bool,
+    pub common_subexpression_elimination: bool,
+}
+
+impl IrOptimizationConfig {
+    pub const fn none() -> Self {
+        Self {
+            constant_folding: false,
+            common_subexpression_elimination: false,
+        }
+    }
+
+    pub const fn baseline() -> Self {
+        Self {
+            constant_folding: true,
+            common_subexpression_elimination: true,
+        }
+    }
+}
+
+impl Default for IrOptimizationConfig {
+    fn default() -> Self {
+        Self::baseline()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rate {
+    Constant,
+    Audio,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum PureKey {
+    ConstFloat(u64),
+    Lift(ValueType, NodeId),
+    Neg(ValueType, NodeId),
+    Add(ValueType, NodeId, NodeId),
+    Sub(ValueType, NodeId, NodeId),
+    Mul(ValueType, NodeId, NodeId),
+    Div(ValueType, NodeId, NodeId),
+    Stereo(ValueType, NodeId, NodeId),
+}
+
+fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
+    match op {
+        NodeOp::ConstFloat(_) => {}
+        NodeOp::LiftFloatToSig(input)
+        | NodeOp::Neg(input)
+        | NodeOp::Sine(input)
+        | NodeOp::Phasor(input)
+        | NodeOp::Saw(input)
+        | NodeOp::Square(input)
+        | NodeOp::SawPolyblep(input)
+        | NodeOp::SquarePolyblep(input)
+        | NodeOp::Triangle(input)
+        | NodeOp::FeedbackRead { initial: input } => visit(*input),
+        NodeOp::Add(left, right)
+        | NodeOp::Sub(left, right)
+        | NodeOp::Mul(left, right)
+        | NodeOp::Div(left, right)
+        | NodeOp::Stereo(left, right)
+        | NodeOp::Pan(left, right)
+        | NodeOp::OnePoleLowpass {
+            input: left,
+            cutoff: right,
+        }
+        | NodeOp::FeedbackWrite {
+            state: left,
+            value: right,
+        } => {
+            visit(*left);
+            visit(*right);
+        }
+        NodeOp::BiquadLowpass { input, cutoff, q } => {
+            visit(*input);
+            visit(*cutoff);
+            visit(*q);
+        }
+        NodeOp::Noise { seed, .. } => visit(*seed),
+        NodeOp::Delay { input, seconds, .. } => {
+            visit(*input);
+            visit(*seconds);
+        }
+    }
+}
+
+fn remap_op(
+    op: &NodeOp,
+    mut remap: impl FnMut(NodeId) -> Result<NodeId, IrVerifyError>,
+) -> Result<NodeOp, IrVerifyError> {
+    let remapped = match op {
+        NodeOp::ConstFloat(value) => NodeOp::ConstFloat(*value),
+        NodeOp::LiftFloatToSig(input) => NodeOp::LiftFloatToSig(remap(*input)?),
+        NodeOp::Neg(input) => NodeOp::Neg(remap(*input)?),
+        NodeOp::Add(left, right) => NodeOp::Add(remap(*left)?, remap(*right)?),
+        NodeOp::Sub(left, right) => NodeOp::Sub(remap(*left)?, remap(*right)?),
+        NodeOp::Mul(left, right) => NodeOp::Mul(remap(*left)?, remap(*right)?),
+        NodeOp::Div(left, right) => NodeOp::Div(remap(*left)?, remap(*right)?),
+        NodeOp::Sine(input) => NodeOp::Sine(remap(*input)?),
+        NodeOp::Phasor(input) => NodeOp::Phasor(remap(*input)?),
+        NodeOp::Saw(input) => NodeOp::Saw(remap(*input)?),
+        NodeOp::Square(input) => NodeOp::Square(remap(*input)?),
+        NodeOp::SawPolyblep(input) => NodeOp::SawPolyblep(remap(*input)?),
+        NodeOp::SquarePolyblep(input) => NodeOp::SquarePolyblep(remap(*input)?),
+        NodeOp::Triangle(input) => NodeOp::Triangle(remap(*input)?),
+        NodeOp::Stereo(left, right) => NodeOp::Stereo(remap(*left)?, remap(*right)?),
+        NodeOp::Pan(input, position) => NodeOp::Pan(remap(*input)?, remap(*position)?),
+        NodeOp::Noise { seed, stream } => NodeOp::Noise {
+            seed: remap(*seed)?,
+            stream: *stream,
+        },
+        NodeOp::OnePoleLowpass { input, cutoff } => NodeOp::OnePoleLowpass {
+            input: remap(*input)?,
+            cutoff: remap(*cutoff)?,
+        },
+        NodeOp::BiquadLowpass { input, cutoff, q } => NodeOp::BiquadLowpass {
+            input: remap(*input)?,
+            cutoff: remap(*cutoff)?,
+            q: remap(*q)?,
+        },
+        NodeOp::Delay {
+            input,
+            seconds,
+            seconds_span,
+            frames,
+        } => NodeOp::Delay {
+            input: remap(*input)?,
+            seconds: remap(*seconds)?,
+            seconds_span: *seconds_span,
+            frames: *frames,
+        },
+        NodeOp::FeedbackRead { initial } => NodeOp::FeedbackRead {
+            initial: remap(*initial)?,
+        },
+        NodeOp::FeedbackWrite { state, value } => NodeOp::FeedbackWrite {
+            state: remap(*state)?,
+            value: remap(*value)?,
+        },
+    };
+    Ok(remapped)
+}
+
+fn compact(graph: Graph) -> Result<Graph, IrVerifyError> {
+    let mut reachable = vec![false; graph.nodes.len()];
+    for &root in &graph.roots {
+        reachable[root.index()] = true;
+    }
+    for node in graph.nodes.iter().rev() {
+        if reachable[node.id.index()] {
+            for_each_input(&node.op, |input| reachable[input.index()] = true);
+        }
+    }
+    for node in &graph.nodes {
+        if !reachable[node.id.index()] && node.op.optimization_class() != OptimizationClass::Pure {
+            return Err(IrVerifyError::UnreachableNode(node.id));
+        }
+    }
+
+    let mut replacements = vec![None; graph.nodes.len()];
+    let mut nodes = Vec::new();
+    for node in &graph.nodes {
+        if !reachable[node.id.index()] {
+            continue;
+        }
+        let id = NodeId::new(nodes.len());
+        replacements[node.id.index()] = Some(id);
+        let op = remap_op(&node.op, |input| {
+            replacements[input.index()].ok_or(IrVerifyError::UnknownInput {
+                node: node.id,
+                input,
+            })
+        })?;
+        nodes.push(Node {
+            id,
+            op,
+            result_type: node.result_type,
+            origin: node.origin.clone(),
+        });
+    }
+
+    let mut roots = Vec::with_capacity(graph.roots.len());
+    for (root_index, root) in graph.roots.into_iter().enumerate() {
+        roots.push(
+            replacements[root.index()].ok_or(IrVerifyError::UnknownRoot { root_index, root })?,
+        );
+    }
+    let output =
+        replacements[graph.output.index()].ok_or(IrVerifyError::UnknownOutput(graph.output))?;
+
+    Ok(Graph {
+        nodes,
+        roots,
+        output,
+        render_samples: graph.render_samples,
+    })
+}
+
+fn constant_input(nodes: &[Node], id: NodeId) -> Option<f64> {
+    match &nodes[id.index()].op {
+        NodeOp::ConstFloat(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn folded_value(nodes: &[Node], node: &Node) -> Option<f64> {
+    if node.result_type != ValueType::Float {
+        return None;
+    }
+    let value = match &node.op {
+        NodeOp::Neg(input) => -constant_input(nodes, *input)?,
+        NodeOp::Add(left, right) => constant_input(nodes, *left)? + constant_input(nodes, *right)?,
+        NodeOp::Sub(left, right) => constant_input(nodes, *left)? - constant_input(nodes, *right)?,
+        NodeOp::Mul(left, right) => constant_input(nodes, *left)? * constant_input(nodes, *right)?,
+        NodeOp::Div(left, right) => constant_input(nodes, *left)? / constant_input(nodes, *right)?,
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+fn fold_constants(mut graph: Graph) -> Result<Graph, IrVerifyError> {
+    for index in 0..graph.nodes.len() {
+        let value = folded_value(&graph.nodes, &graph.nodes[index]);
+        if let Some(value) = value {
+            graph.nodes[index].op = NodeOp::ConstFloat(value);
+        }
+    }
+    compact(graph)
+}
+
+fn pure_key(node: &Node, replacements: &[NodeId]) -> Option<PureKey> {
+    let input = |id: NodeId| replacements[id.index()];
+    let ty = node.result_type;
+    match &node.op {
+        NodeOp::ConstFloat(value) => Some(PureKey::ConstFloat(value.to_bits())),
+        NodeOp::LiftFloatToSig(input_id) => Some(PureKey::Lift(ty, input(*input_id))),
+        NodeOp::Neg(input_id) => Some(PureKey::Neg(ty, input(*input_id))),
+        NodeOp::Add(left, right) => Some(PureKey::Add(ty, input(*left), input(*right))),
+        NodeOp::Sub(left, right) => Some(PureKey::Sub(ty, input(*left), input(*right))),
+        NodeOp::Mul(left, right) => Some(PureKey::Mul(ty, input(*left), input(*right))),
+        NodeOp::Div(left, right) => Some(PureKey::Div(ty, input(*left), input(*right))),
+        NodeOp::Stereo(left, right) => Some(PureKey::Stereo(ty, input(*left), input(*right))),
+        _ => None,
+    }
+}
+
+fn eliminate_common_subexpressions(graph: Graph) -> Result<Graph, IrVerifyError> {
+    let mut representatives = BTreeMap::new();
+    let mut replacements: Vec<_> = graph.nodes.iter().map(|node| node.id).collect();
+
+    for node in &graph.nodes {
+        let Some(key) = pure_key(node, &replacements) else {
+            continue;
+        };
+        if let Some(representative) = representatives.get(&key) {
+            replacements[node.id.index()] = *representative;
+        } else {
+            representatives.insert(key, node.id);
+        }
+    }
+
+    let mut nodes = Vec::new();
+    for node in &graph.nodes {
+        let op = remap_op(&node.op, |input| Ok(replacements[input.index()]))?;
+        nodes.push(Node { op, ..node.clone() });
+    }
+    let roots = graph
+        .roots
+        .iter()
+        .map(|root| replacements[root.index()])
+        .collect();
+    let output = replacements[graph.output.index()];
+
+    compact(Graph {
+        nodes,
+        roots,
+        output,
+        render_samples: graph.render_samples,
+    })
+}
+
+pub fn optimize(
+    graph: &Graph,
+    sources: &SourceMap,
+    config: IrOptimizationConfig,
+) -> Result<Graph, IrVerifyError> {
+    super::verify(graph, sources)?;
+    let mut optimized = graph.clone();
+    if config.constant_folding {
+        optimized = fold_constants(optimized)?;
+        super::verify(&optimized, sources)?;
+    }
+    if config.common_subexpression_elimination {
+        optimized = eliminate_common_subexpressions(optimized)?;
+        super::verify(&optimized, sources)?;
+    }
+    Ok(optimized)
+}
+
+pub fn constant_fold(graph: &Graph, sources: &SourceMap) -> Result<Graph, IrVerifyError> {
+    optimize(
+        graph,
+        sources,
+        IrOptimizationConfig {
+            constant_folding: true,
+            common_subexpression_elimination: false,
+        },
+    )
+}
+
+pub fn common_subexpression_elimination(
+    graph: &Graph,
+    sources: &SourceMap,
+) -> Result<Graph, IrVerifyError> {
+    optimize(
+        graph,
+        sources,
+        IrOptimizationConfig {
+            constant_folding: false,
+            common_subexpression_elimination: true,
+        },
+    )
+}
+
+pub fn infer_rates(graph: &Graph) -> Vec<Rate> {
+    let mut rates = Vec::with_capacity(graph.nodes.len());
+    for node in &graph.nodes {
+        let rate = match (&node.op, node.result_type) {
+            (_, ValueType::Float) => Rate::Constant,
+            (NodeOp::LiftFloatToSig(input), _) if rates[input.index()] == Rate::Constant => {
+                Rate::Constant
+            }
+            _ => Rate::Audio,
+        };
+        rates.push(rate);
+    }
+    rates
+}

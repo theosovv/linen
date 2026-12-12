@@ -1,15 +1,48 @@
 use crate::{
     bytecode::{
-        AudioRegister, BinaryOp, Instruction, Operand, OutputLayout, ScalarRegister, StateId,
+        AudioRegister, BinaryOp, BytecodeVerifyError, Instruction, Operand, OutputLayout,
+        ScalarRegister, StateId,
     },
-    ir::{Graph, NodeOp, NodeOrigin, ValueType, const_float_value},
+    ir::{Graph, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value, infer_rates},
 };
 
 use super::Bytecode;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CodegenOptions {
+    pub scalar_forwarding: bool,
+    pub buffer_reuse: bool,
+}
+
+impl CodegenOptions {
+    pub const fn none() -> Self {
+        Self {
+            scalar_forwarding: false,
+            buffer_reuse: false,
+        }
+    }
+
+    pub const fn baseline() -> Self {
+        Self {
+            scalar_forwarding: true,
+            buffer_reuse: true,
+        }
+    }
+}
+
+impl Default for CodegenOptions {
+    fn default() -> Self {
+        Self::baseline()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ValueRegisters {
     Scalar(ScalarRegister),
+    Lift {
+        scalar: ScalarRegister,
+        audio: Option<AudioRegister>,
+    },
     Audio(AudioRegister),
     Stereo {
         left: AudioRegister,
@@ -55,15 +88,47 @@ fn scalar_input(registers: ValueRegisters) -> ScalarRegister {
 fn audio_input(registers: ValueRegisters) -> AudioRegister {
     match registers {
         ValueRegisters::Audio(register) => register,
-        _ => panic!("verified audio input must have an audio register"),
+        ValueRegisters::Lift {
+            audio: Some(register),
+            ..
+        } => register,
+        _ => panic!("verified audio input must have a materialized audio register"),
     }
 }
 
 fn audio_operand(registers: ValueRegisters) -> Operand {
-    Operand::Audio(audio_input(registers))
+    match registers {
+        ValueRegisters::Lift { scalar, .. } => Operand::Scalar(scalar),
+        ValueRegisters::Audio(register) => Operand::Audio(register),
+        _ => panic!("verified audio operand must have scalar or audio representation"),
+    }
 }
 
-pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
+fn lift_audio_requirements(graph: &Graph) -> Vec<bool> {
+    let mut required = vec![false; graph.nodes.len()];
+    let mut require = |id: NodeId| {
+        if matches!(graph.nodes[id.index()].op, NodeOp::LiftFloatToSig(_)) {
+            required[id.index()] = true;
+        }
+    };
+
+    for node in &graph.nodes {
+        match &node.op {
+            NodeOp::Neg(input) if node.result_type == ValueType::Sig => require(*input),
+            NodeOp::Stereo(left, right) => {
+                require(*left);
+                require(*right);
+            }
+            _ => {}
+        }
+    }
+    if graph.nodes[graph.output.index()].result_type == ValueType::Sig {
+        require(graph.output);
+    }
+    required
+}
+
+fn generate(graph: &Graph, output_origin: NodeOrigin, options: CodegenOptions) -> Bytecode {
     let mut codegen = Codegen {
         instructions: Vec::new(),
         registers: Vec::new(),
@@ -74,7 +139,26 @@ pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
         feedback_states: vec![None; graph.nodes.len()],
     };
 
+    let rates = infer_rates(graph);
+    let lift_audio = lift_audio_requirements(graph);
+
     for node in &graph.nodes {
+        if options.scalar_forwarding
+            && rates[node.id.index()] == Rate::Constant
+            && matches!(node.op, NodeOp::LiftFloatToSig(_))
+            && !lift_audio[node.id.index()]
+        {
+            let NodeOp::LiftFloatToSig(input) = &node.op else {
+                continue;
+            };
+            let scalar = scalar_input(codegen.registers[input.index()]);
+            codegen.registers.push(ValueRegisters::Lift {
+                scalar,
+                audio: None,
+            });
+            continue;
+        }
+
         let (result, instruction) = match &node.op {
             NodeOp::ConstFloat(value) => {
                 let dst = alloc_scalar(&mut codegen);
@@ -86,7 +170,15 @@ pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
             NodeOp::LiftFloatToSig(input) => {
                 let src = scalar_input(codegen.registers[input.index()]);
                 let dst = alloc_audio(&mut codegen);
-                (ValueRegisters::Audio(dst), Instruction::Lift { dst, src })
+                let result = if options.scalar_forwarding {
+                    ValueRegisters::Lift {
+                        scalar: src,
+                        audio: Some(dst),
+                    }
+                } else {
+                    ValueRegisters::Audio(dst)
+                };
+                (result, Instruction::Lift { dst, src })
             }
             NodeOp::Neg(input) => {
                 let (instruction, result) = match node.result_type {
@@ -306,7 +398,8 @@ pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
     }
 
     let (output, output_instruction) = match codegen.registers[graph.output.index()] {
-        ValueRegisters::Audio(src) => {
+        value @ (ValueRegisters::Audio(_) | ValueRegisters::Lift { .. }) => {
+            let src = audio_input(value);
             let output = alloc_audio(&mut codegen);
             (OutputLayout::Mono(output), Instruction::SetOutput { src })
         }
@@ -338,4 +431,22 @@ pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
         output,
         debug_origins: Some(codegen.debug_origins),
     }
+}
+
+pub fn codegen(graph: &Graph, output_origin: NodeOrigin) -> Bytecode {
+    generate(graph, output_origin, CodegenOptions::none())
+}
+
+pub fn codegen_with_options(
+    graph: &Graph,
+    output_origin: NodeOrigin,
+    options: CodegenOptions,
+) -> Result<Bytecode, BytecodeVerifyError> {
+    let mut bytecode = generate(graph, output_origin, options);
+    super::verify(&bytecode)?;
+    if options.buffer_reuse {
+        super::reuse::reuse_audio_registers(&mut bytecode)?;
+    }
+    super::verify(&bytecode)?;
+    Ok(bytecode)
 }

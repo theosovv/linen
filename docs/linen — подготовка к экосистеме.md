@@ -5,10 +5,10 @@
 > Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
 - Версия: 0.8
-- Дата: 2026-12-11
-- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.16.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution/realtime ADR 0024–0028
+- Дата: 2026-12-12
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.17.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution/realtime/optimizer ADR 0024–0029
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective и 7E завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, borrowing/Arc-owned preallocated Engines, offline `render` и reference CPAL `play` реализованы. Следующий production-этап — 7F по собственной задаче и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E и 7F завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, borrowing/Arc-owned preallocated Engines, offline `render`, reference CPAL `play` и default baseline optimizer с unoptimized oracle реализованы. Следующий production-этап — 7G по собственной задаче и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
@@ -716,7 +716,7 @@ native baseline → .ln implementation + explicit import
 → optional native deletion отдельной задачей
 ```
 
-Baseline optimizer 7F предшествует массовой migration. Native optimized/target implementations допускаются для доказанных bottlenecks и проверяются против canonical reference. FFT, WAV, MIDI, audio devices, VST и GUI принадлежат analysis/host слою, а не становятся `.ln` stdlib ради dogfooding.
+Baseline optimizer 7F реализован по ADR 0029 и предшествует массовой migration: default `Baseline`, явный `None` oracle, bitwise optimized/unoptimized parity и measured regression budget сохраняются. Native optimized/target implementations допускаются для доказанных bottlenecks и проверяются против canonical reference. FFT, WAV, MIDI, audio devices, VST и GUI принадлежат analysis/host слою, а не становятся `.ln` stdlib ради dogfooding.
 
 Не следует разделять compiler и stdlib на множество репозиториев на старте. Stdlib MAY жить в том же репозитории, но concrete layout и naming определяются 7C, без empty placeholder modules в документационной миграции.
 

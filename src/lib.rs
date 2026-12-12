@@ -38,10 +38,10 @@ pub mod vm;
 
 pub use api::{
     CheckOutcome, CompileConfig, CompileError, CompileOutcome, CompileSession, ModuleCheckOutcome,
-    ModuleCompileError, ModuleCompileOutcome, ModuleError, SessionError, check, check_modules,
-    check_modules_with, check_with_config, compile, compile_executable, compile_executable_modules,
-    compile_executable_modules_with, compile_executable_with_config, compile_modules,
-    compile_modules_with, compile_with_config, create_vm,
+    ModuleCompileError, ModuleCompileOutcome, ModuleError, OptimizationLevel, SessionError, check,
+    check_modules, check_modules_with, check_with_config, compile, compile_executable,
+    compile_executable_modules, compile_executable_modules_with, compile_executable_with_config,
+    compile_modules, compile_modules_with, compile_with_config, create_vm,
 };
 pub use diagnostic::{
     Diagnostic, DiagnosticLabel, DiagnosticRenderError, ErrorCode, Severity, render_diagnostic,

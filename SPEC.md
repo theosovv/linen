@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.16.0
+- Версия спецификации: 0.17.0
 - Дата: 2026-12-12
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7F; этапы 7F–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Этап 7F завершён по спецификации 0.17.0 и ADR 0029: configured baseline optimizer с bitwise optimized/unoptimized parity, pure CSE/folding/compaction, lift elimination и buffer reuse реализован и измерен. Debug/release приёмка 7F — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7G; этапы 7G–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -154,7 +154,7 @@ linen run beep.ln --output beep.wav
 
 Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests. Последующий аудит выявил пробелы stack/resource safety, нестабильность process-wide allocation suite, небуферизованную PCM16-запись и неявный VM post-error contract. Они не отменяют завершение этапа 6, но обязательны для corrective stage 6H до этапа 7A.
 
-Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. Этап 7B добавил nominal records/variants и exhaustive erased `match`. Этап 7C принял numeric/Kernel inventory, добавил явно импортируемый `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native builtins сохранены. Corrective 7C.1 добавил root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` для differing/local unknown conflicts. Этап 7D добавил opaque `ExecutableProgram`, preallocated borrowing `Engine`, checked execution config, explicit offline Engine host и `linen render` с совместимым `run` alias. Этап 7E добавил Arc-backed `OwnedEngine`, CPAL reference output, общий bounded callback и continuous `linen play` до Ctrl+C по ADR 0028. `inspect`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
+Этап 7A добавил пользовательские multi-file programs, imports/exports и deterministic module loading. Этап 7B добавил nominal records/variants и exhaustive erased `match`. Этап 7C принял numeric/Kernel inventory, добавил явно импортируемый `stdlib/mixing.ln` с dual `gain`/`mix` и source-order builtin shadowing; native builtins сохранены. Corrective 7C.1 добавил root-relative `stdlib/**`, embedded canonical CLI provider и `E2204` для differing/local unknown conflicts. Этап 7D добавил opaque `ExecutableProgram`, preallocated borrowing `Engine`, checked execution config, explicit offline Engine host и `linen render` с совместимым `run` alias. Этап 7E добавил Arc-backed `OwnedEngine`, CPAL reference output, общий bounded callback и continuous `linen play` до Ctrl+C по ADR 0028. Этап 7F добавил default `Baseline` optimizer с `OptimizationLevel::None` oracle, finite scalar folding, pure CSE/compaction, constant-rate lift elimination и checked audio-register reuse; optimized/unoptimized samples/PCM/diagnostics сохраняют зафиксированный bitwise/exact contract. `inspect`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы.
 
 ### 2.2. Цель 0.1: завершённый Linen Core
 
@@ -1271,11 +1271,13 @@ linen/
 │   │   ├── mod.rs
 │   │   ├── graph.rs
 │   │   ├── lower.rs
+│   │   ├── optimize.rs             # configured baseline IR transforms (7F)
 │   │   └── verify.rs
 │   ├── bytecode/
 │   │   ├── mod.rs
 │   │   ├── instruction.rs
 │   │   ├── codegen.rs
+│   │   ├── reuse.rs                # audio buffer lifetime allocation (7F)
 │   │   └── verify.rs
 │   ├── vm/
 │   │   ├── mod.rs
@@ -1449,8 +1451,8 @@ NodeOp (этапы 3–6)
 - входы binary IR operation имеют одинаковый тип, совпадающий с результатом: mixed arithmetic уже содержит явные `LiftFloatToSig` nodes. `Stereo` не участвует в arithmetic/unary ops. Scalar arithmetic остаётся `f64`, audio channels — `f32`;
 - `roots` содержит value каждого top-level binding в declaration order, включая bindings, не используемые в `out`. Начиная с этапа 4 он также содержит value каждого user-call аргумента и каждого local `let` в момент eager-вычисления; внутренние roots предшествуют root enclosing binding. Это сохраняет вычисление и runtime-error ordering даже неиспользуемых parameters/locals. Несколько roots могут содержать один `NodeId` как sharing. Для structured values 7B вместо одного container root добавляются все primitive leaves в source depth-first order; match scrutinee и field receiver являются дополнительными eager-границами по §4.6. Type declarations, unit variants и empty containers не создают root;
 - `output` — value binding `out`, обязан входить в `roots` и иметь тип `Sig` или `Stereo`; `render_samples` копируется из Typed AST и означает frames. Structured `out` отклоняется sema до IR;
-- все узлы достижимы хотя бы из одного root. Unreachable nodes будущих passes требуют отдельного контракта; dead-node elimination отсутствует;
-- lowering обрабатывает declarations, arguments и operands слева направо. Identifier reference повторно использует `NodeId` resolved binding; `Group` прозрачен. User call инстанцирует тело по ADR 0007: args до входа в функцию, locals в исходном порядке, fresh body/state nodes на каждый вызов. Arithmetic sugar этапа 5 сохраняет one-time args и sharing. Feedback lowering создаёт read до body и write после body по ADR 0008. CSE, constant folding, reordering и другие optimizations не выполняются;
+- все узлы verified graph достижимы хотя бы из одного root. Unreachable pure nodes, созданные transform, удаляются compaction до следующей проверки; effectful unreachable node является internal optimizer invariant error;
+- lowering обрабатывает declarations, arguments и operands слева направо. Identifier reference повторно использует `NodeId` resolved binding; `Group` прозрачен. User call инстанцирует тело по ADR 0007: args до входа в функцию, locals в исходном порядке, fresh body/state nodes на каждый вызов. Arithmetic sugar этапа 5 сохраняет one-time args и sharing. Feedback lowering создаёт read до body и write после body по ADR 0008. Сам lowering не выполняет CSE, constant folding или reordering; configured optimizer применяет отдельные verified passes по §5.17;
 - после оптимизирующего pass в будущем ID могут измениться;
 - каждый исходный IR-узел имеет валидный primary `SourceSpan`; origin не влияет на звук. Без inlining `inlined_from` пуст. При inlining chain упорядочен от внутреннего к внешнему вызову, каждый `CallOrigin` содержит resolved `FunctionId` и полный call span;
 - аргументы получают origin своего call-site/outer context, но не frame вызываемой ими функции. Shared/captured nodes не переписывают origin;
@@ -1510,9 +1512,9 @@ SetStereoOutput src_left, src_right
 Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 ```
 
-Физический layout закреплён ADR 0005, 0008, 0014 и 0017 и не является stable ABI. Codegen выделяет scalar register на scalar node, один audio register на mono audio node и пару на stereo node в canonical order. Oscillator/noise/filter/delay nodes получают последовательные уникальные `StateId`; каждая feedback read/write pair получает один общий `StateId`, связанный с `FeedbackRead` node identity. Dedicated output layout получает один или два registers. Ровно одна финальная `SetOutput`/`SetStereoOutput` копирует каналы в dedicated output registers; другие instructions не пишут в них. Buffer reuse и optimizations отсутствуют.
+Физический layout закреплён ADR 0005, 0008, 0014, 0017 и 0029 и не является stable ABI. Unoptimized codegen выделяет scalar register на scalar node, один audio register на mono audio node и пару на stereo node в canonical order. Oscillator/noise/filter/delay nodes получают последовательные уникальные `StateId`; каждая feedback read/write pair получает один общий `StateId`, связанный с `FeedbackRead` node identity. Dedicated output layout получает один или два registers. Ровно одна финальная `SetOutput`/`SetStereoOutput` копирует каналы в dedicated output registers; другие instructions не пишут в них. `Baseline` может удалять materialized lifts и переиспользовать ordinary audio registers по §5.17 без изменения state/output semantics.
 
-Обычный codegen сохраняет explicit lifts и использует audio operands для signal arithmetic и oscillator/pan/filter/delay/feedback inputs. Verifier и VM также допускают scalar `Operand` у mono audio operations; scalar path и signal path обязаны согласовываться в пределах численного допуска. Скалярные вычисления используют `f64`, audio channels — `f32`; dynamic division сохраняет IEEE 754. `Noise` не получает runtime operand: checked stream ID переносится из IR. `Delay` переносит checked positive frames, но не читает seconds во время render.
+Unoptimized codegen сохраняет explicit lifts и использует audio operands для signal arithmetic и oscillator/pan/filter/delay/feedback inputs. Verifier и VM также допускают scalar `Operand` у mono audio operations; scalar path и signal path при baseline forwarding обязаны совпадать bitwise. `Baseline` передаёт eligible lifted constants как scalar operands и материализует lift только для audio-only consumers/output. Скалярные вычисления используют `f64`, audio channels — `f32`; dynamic division сохраняет IEEE 754. `Noise` не получает runtime operand: checked stream ID переносится из IR. `Delay` переносит checked positive frames, но не читает seconds во время render.
 
 `debug_origins = Some` содержит ровно один валидный `NodeOrigin` на instruction. Codegen получает origin полного out value для финальной output instruction отдельно от output node, поэтому oscillator/pan origin не подменяет полный out span. `None` обозначает compact bytecode. Stripping debug info не меняет instructions, state/register/channel/delay layout или звук. Bytecode не считается стабильным ABI; любой сохраняемый формат, если появится отдельной задачей, имеет явную bytecode/VM version.
 
@@ -1533,7 +1535,7 @@ Operand       Scalar(ScalarRegister) | Audio(AudioRegister)
 - `VmConfig` содержит validated `sample_rate`, `block_size`, `max_delay_buffer_bytes` и `max_vm_memory_bytes`; block size является maximum frames и включает обязательные размеры `1`, `3`, `64`, `128`, `256`; нулевой delay budget разрешён;
 - audio register содержит буфер максимальной frame length, выбранной при создании VM; все buffers/registers/state выделяются при создании, arithmetic overflow, Vec capacity limits, общий non-delay VM budget по §10.1 и total delay budget проверяются до verifier metadata и runtime allocations;
 - `render_into(&mut [f32])` принимает mono samples либо interleaved stereo по ADR 0014. Пустой блок — no-op; odd stereo slice и превышение `block_size × channels` — typed error до dispatch;
-- для каждого frame instructions исполняются в Vec order, затем VM переходит к следующему frame. Scalar instructions повторяются на каждом frame без отдельной оптимизации. Это сохраняет fail-fast порядок reference и делает первый runtime diagnostic независимым от block partition;
+- для каждого frame instructions исполняются в Vec order, затем VM переходит к следующему frame. Scalar instructions, оставшиеся после finite compile-time folding, повторяются на каждом frame без отдельного runtime scheduler. Это сохраняет fail-fast порядок reference и делает первый runtime diagnostic независимым от block partition;
 - состояние узла индексируется отдельным `StateId`, а не `NodeId` или номером инструкции; feedback read/write намеренно разделяют один проверенный ID;
 - каждый phase oscillator вызывает свой production DSP transition на каждом frame. Nonfinite frequency возвращает structured VM error с instruction/state/absolute frame index и не меняет phase ошибочного oscillator;
 - `Pan` аналогично сообщает nonfinite position с origin instruction и frame index. `Noise` продвигает explicit SplitMix64 stream один раз на frame;
@@ -1573,7 +1575,7 @@ render(program, config, Write)
 - source-level outcome владеет `SourceMap` вместе с `Result`, чтобы returned AST/diagnostic не оставались без источника. Compile outcome также сохраняет `SymbolStorage` для returned resolved IDs. Session-based caller удерживает сам session и передаёт только её IDs. Result из outcome разрешается через карту того же outcome или её идентичную копию;
 - compile outcome различает source `Diagnostic` и structured internal IR/bytecode verifier errors. Первые сохраняют source exit `1`; вторые являются compiler bugs и дают CLI exit `3`, не подменяются пользовательской diagnostic или panic. Точные Rust-сигнатуры нестабильны;
 - `SourceId` является map-local индексом. Независимые `SourceMap` могут выдавать равные ID, поэтому передача ID в другую session/outcome находится вне контракта API. Lookup, session и renderer проверяют наличие индекса, а не происхождение ID. Unknown `SourceId` означает отсутствующий в данной карте индекс и возвращает typed session/render error, а не diagnostic с неразрешимым span; foreign same-index ID не обязан обнаруживаться;
-- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens), `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`, с 7A `ModuleLimits { max_modules: 128, max_depth: 32 }` и с 7B `PatternLimits { max_analysis_steps: 100_000 }`. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
+- `CompileSession` владеет `SourceMap`, `CompileConfig` и `SymbolStorage`. `CompileConfig` содержит `max_source_bytes`, parser limits (depth/nodes/tokens), `FunctionLimits { max_call_depth: 128, max_expanded_nodes: 10_000 }`, с 7A `ModuleLimits { max_modules: 128, max_depth: 32 }`, с 7B `PatternLimits { max_analysis_steps: 100_000 }` и с 7F `OptimizationLevel`; default optimization — `Baseline`, а `None` сохраняет unoptimized differential oracle. Source limit применяется до полного `SourceMap` allocation, token limit — во время lexing. Diagnostics возвращаются явно через `Result` при fail-fast либо через явный sink после появления recovery;
 - Multi-source `check_modules`/`compile_modules` получают один `ModuleSourceSet` с явным entry и supplied in-memory sources. Их outcomes владеют той же SourceMap/SymbolStorage, что и returned graph/diagnostics. Loader начинается только с entry, игнорирует unreachable supplied files и не выполняет I/O; filesystem provider является отдельной host boundary;
 - `compile` получает явный `RenderConfig` для sample-rate-dependent проверок и сохраняет его в compiled program. Source-free `RenderConfigError` отличается от source `Diagnostic`; protective max-seconds применяется только перед render;
 - parser и последующие стадии получают уже загруженный текст/`SourceId` и не открывают файлы;
@@ -1686,7 +1688,7 @@ MIDI, live UI controls, parameter smoothing, events, hot reload и обрабо�
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E. Пустые ADR-заготовки без решения текущего этапа не создаются.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F. Пустые ADR-заготовки без решения текущего этапа не создаются.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -1836,19 +1838,31 @@ Diamond imports не создают неявное глобальное сост
 
 Package versions, remote registry, lockfile, build scripts, conditional compilation и stable package ABI НЕ входят в минимальный этап. Подготовительный scaffold был заменён production-реализацией; фактический полный DoD зафиксирован в §9 и stage document 7A.
 
-### 5.17. Baseline optimizer — цель 7F
+### 5.17. Baseline optimizer — этап 7F
 
-В 0.1 нужен не максимально оптимизирующий compiler, а небольшой correctness-first набор преобразований, который делает композиционный `.ln` DSP практичным:
+В 0.1 нужен не максимально оптимизирующий compiler, а небольшой correctness-first набор преобразований, который делает композиционный `.ln` DSP практичным. Этап реализует отдельные slices:
 
-- constant folding/hoisting только при сохранении numeric/error semantics;
-- dead-node elimination с учёт observable probes/output и state effects;
-- CSE только для доказанно чистых computations; stateful calls и fresh per-call state нельзя объединять;
-- buffer lifetime analysis/reuse без aliasing, меняющего observable results;
-- rate inference и lift elimination/fusion — только отдельными обоснованными slices.
+- finite scalar constant folding/compile-time hoisting с исходным порядком каждой `f64` operation;
+- dead-node elimination как compaction вновь unreachable pure nodes с сохранением всех eager roots/output и state effects;
+- CSE только доказанно чистых computations; stateful calls, `Pan` runtime check и fresh per-call state нельзя объединять;
+- buffer lifetime analysis/reuse без same-instruction aliasing и с отдельными dedicated outputs;
+- minimal constant-rate inference для explicit `Float`/lift, scalar forwarding и lift elimination через существующие typed operands.
 
-Каждое преобразование MUST иметь verifier invariants, optimized/unoptimized differential corpus, partition/reset tests и benchmark. Optimizer не должен превращать `NaN` в другой diagnostic, менять sample index первой ошибки, сливать независимые oscillator/filter states или удалять probe только потому, что main output от него не зависит.
+`CompileConfig.optimization` имеет `OptimizationLevel::{None, Baseline}`; default — `Baseline`. `None` сохраняет unoptimized graph/codegen как differential oracle. Прямые lowering/codegen entry points остаются низкоуровневыми test seams, а configured single/module/executable compile применяет выбранный режим.
 
-Transforms внедряются маленькими independently verified slices, а не списком ради полноты. Отсутствие измеримой пользы является причиной не включать transform. SIMD, JIT и полный loop/vector optimizer не входят в baseline.
+Каждый lowered `NodeOp` классифицируется как `Pure`, `Checked`, `Stateful` или `StateMutation`. Только `Pure` участвует в CSE/compaction. Phase oscillators, noise, filters, delay и feedback read являются `Stateful`, feedback write — `StateMutation`, `Pan` — `Checked`; независимые состояния не сливаются даже при одинаковых аргументах или seeds.
+
+Scalar folding заменяет operation на `ConstFloat` только при finite результате, сохраняет signed zero и не выполняет reassociation. Audio arithmetic не сворачивается и не переводится в `f64`. CSE использует deterministic typed keys и bitwise constant identity, сохраняет первый canonical representative и его origin. Число/порядок roots не меняются; source binding не считается dead только потому, что main output от него не зависит.
+
+Constant-rate slice не вводит general control-rate scheduler. Scalar forwarding выполняет тот же `f64 → f32` cast у consumer, что и исходный `Lift`; audio-only `NegAudio`, `MakeStereo` и output получают materialized lift. Buffer reuse строит deterministic `[definition, last_read]` intervals для sample-major instruction order, запрещает dst/src alias в одной instruction, сохраняет различные stereo destinations и не переиспользует dedicated output registers.
+
+Каждое преобразование MUST иметь verifier invariants, optimized/unoptimized differential corpus, partition/reset/nonfinite tests и benchmark. Verifier запускается до и после каждого pass. Optimizer не должен превращать `NaN` в другой diagnostic, менять SourceId/spans/label order или sample index первой ошибки, сливать независимые oscillator/filter/delay/feedback states или удалять будущий observable probe только потому, что main output от него не зависит.
+
+Optimized/unoptimized mono/stereo samples и PCM/WAV bytes на одинаковых sources/config/partitions сравниваются bitwise; reset и random streams повторяются точно. Diagnostic code/kind, SourceId, primary/secondary spans и порядок labels совпадают, первый error frame сохраняется. `NodeId`, instruction/register/state indices могут меняться и не являются observable identity. Существующий audio tolerance применяется к independent transcendental/reference comparisons, но не к optimized/unoptimized парам.
+
+Transforms внедряются маленькими independently verified slices. Измеримая польза — уменьшение nodes/instructions/registers либо воспроизводимое timing improvement; отсутствие пользы является причиной не включать transform в `Baseline`. Benchmark отдельно измеряет compile/create, VM-only steady-state и offline end-to-end на representative stdlib/DSP graphs. Regression budget до 7G: zero new steady-state allocations, отсутствие роста state/delay/audio-register resources и не более 5% median VM-only/end-to-end regression на representative corpus.
+
+SIMD, JIT, AOT, полный loop/vector optimizer, reassociation, audio constant folding и general control-rate execution не входят в baseline. Подробности и rejected alternatives — ADR 0029.
 
 ### 5.18. Structured graph construction — этап 7B
 
@@ -2358,7 +2372,7 @@ Native и `.ln` implementations не могут быть единственны�
 - block partition не меняет результат;
 - verifier принимает все программы, созданные корректным codegen;
 - verifier отклоняет однузначно повреждённые ID, типы и циклы;
-- optimization сохраняет output в пределах доказанного допуска;
+- optimization сохраняет output согласно numeric contract соответствующего pass; baseline 7F требует bitwise optimized/unoptimized parity;
 - sample count не зависит от block size.
 
 Свойства не должны быть тавтологиями вида `production(x) == production(x)` или expected, полученным через проверяемую функцию.
@@ -3252,19 +3266,22 @@ Post-review erratum 2026-12-12: исходная запись сохранена
 
 ### Этап 7F — Baseline optimizer
 
-**Статус:** цель 0.1, не реализован.
+**Статус:** завершён 2026-12-12 по спецификации 0.17.0 и ADR 0029. Все configured transforms, generated/nonfinite/verifier/resource/allocation checks и release benchmarks приняты. Debug/release — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Следующий этап — 7G по отдельной задаче.
 
-Реализовать отдельные correctness-first slices по §5.17 до массовой source DSP migration.
+Реализовать configured correctness-first slices по §5.17 до массовой source DSP migration: finite scalar folding/compile-time hoisting, pure CSE с safe compaction, minimal constant-rate scalar forwarding/lift elimination и audio-buffer lifetime reuse. `CompileConfig::default()` использует `Baseline`; `OptimizationLevel::None` сохраняет unoptimized oracle.
 
 **DoD:**
 
-- определён numeric/observability contract optimized vs unoptimized: где требуется bitwise equality, а где разрешён заданный tolerance;
-- все stateful/fresh-call operations классифицированы по purity и observable effects;
-- IR/bytecode verifiers принимают только корректные transformed artifacts; origins и first-error sample сохраняются;
-- property/differential tests сравнивают optimized/unoptimized на generated graphs, partitions, reset и nonfinite inputs;
-- benchmarks показывают VM-only и end-to-end effects на representative stdlib/DSP graphs;
-- regression budget задан до migration;
-- transforms без измеримой пользы не включаются.
+- определён numeric/observability contract optimized vs unoptimized: samples/PCM bitwise на одном target/config, diagnostic code/kind/SourceId/spans/label order и первый error frame точно; внутренние IDs могут перенумеровываться;
+- все stateful/fresh-call operations классифицированы как `Pure`/`Checked`/`Stateful`/`StateMutation`; только pure computations участвуют в CSE/compaction;
+- IR/bytecode verifiers до/после каждого pass принимают только корректные transformed artifacts; origins, eager roots, delay budget и first-error sample сохраняются;
+- property/differential tests сравнивают optimized/unoptimized на generated graphs, required/variable partitions, reset/poison/debug stripping и nonfinite inputs;
+- benchmarks разделяют compile/create, VM-only и offline end-to-end effects на representative stdlib/DSP graphs и фиксируют resource deltas;
+- regression budget задан до migration: zero new steady-state allocations, no state/delay/register growth и не более 5% median VM-only/end-to-end regression;
+- transforms без измеримого уменьшения nodes/instructions/registers или воспроизводимого timing improvement не включаются;
+- отсутствуют placeholders/ignored tests; полный debug/release/general/compatibility/static/doctest/rustdoc набор прошёл, фактические результаты записаны в stage report.
+
+Подробный контракт, allowlist и приёмка: `docs/development/stages/stage-07f-baseline-optimizer.md`; решение: ADR 0029.
 
 ### Этап 7G — Dual source DSP migration
 
@@ -3588,8 +3605,8 @@ Post-0.1 gates:
 
 ## 14. Ближайший практический порядок действий
 
-1. Сохранить исторические отчёты этапов 0–7E и существующие ADR. Их historical verification results не переписываются как current-HEAD results; post-review corrections оформляются датированными addenda/errata, а фактическая текущая приёмка находится в активных current-state documents.
-2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective и 7E завершены.** Следующий и только текущий production-этап — **7F**; он требует отдельной задачи и allowlist. Спецификация 0.16.0 и ADR 0028 фиксируют принятый realtime contract. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC. Events, PM, voices и probes остаются последующими этапами.
+1. Сохранить исторические отчёты этапов 0–7F и существующие ADR. Их historical verification results не переписываются как current-HEAD results; post-review corrections оформляются датированными addenda/errata, а фактическая текущая приёмка находится в активных current-state documents.
+2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E и 7F завершены.** Следующий и только текущий production-этап — **7G** по отдельной задаче и allowlist. Спецификация 0.17.0 и ADR 0029 фиксируют baseline optimizer, bitwise observability и regression budget. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC. Events, PM, voices и probes остаются последующими этапами.
 3. [`Backend/ownership spike`](docs/development/tasks/pre-7e-backend-ownership-spike.md) завершён с **go**: exact backend/version, компилирующиеся callback bounds, OwnedEngine/drop order, fake-callback parity и allocation evidence зафиксированы. Production 7E и audible RT-01 завершены отдельной задачей; полный отчёт находится в [`stage 7E`](docs/development/stages/stage-07e-minimal-realtime-output.md).
 4. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → pre-7E backend/ownership spike → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 5. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
@@ -3601,6 +3618,16 @@ Post-0.1 gates:
 11. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.17.0 — 2026-12-12
+
+- Изменение: детализирован 7F и принят ADR 0029. Добавлены `OptimizationLevel::{None, Baseline}` с `Baseline` по умолчанию, finite scalar folding/compile-time hoisting, pure CSE/compaction, minimal constant-rate scalar forwarding/lift elimination и checked audio-register lifetime reuse. Зафиксированы effects classification, verifier boundaries, benchmark separation и regression budget.
+- Причина: уменьшить стоимость композиционного source DSP до 7G без потери eager/stateful/diagnostic semantics.
+- Затронутые контракты: §5.6–§5.8, §5.17, §7 и §9 (7F). Нестабильные compile config/IR/bytecode layouts расширяются; VM instruction set, source language, DSP equations и CLI arguments сохраняются.
+- Совместимость: прежние valid programs обязаны сохранять sample bits, PCM/WAV bytes, diagnostic code/SourceId/spans/label order и первый runtime error frame. `None` сохраняет прежний unoptimized artifact path. Node/instruction/register/state numeric IDs остаются нестабильными; stable serialized ABI не добавляется.
+- Новые/изменённые тесты: explicit transform vectors, purity/fresh-state negative controls, optimized/unoptimized generated corpus, partitions/reset/poison/debug stripping, source-aware nonfinite errors, verifier/resource/allocation checks и release benchmarks. Фактические результаты фиксируются после прогонов.
+- Production-приёмка 2026-12-12: реализованы configured folding/hoisting, pure CSE/compaction, constant-rate lift elimination и verified register reuse; `Baseline` используется по умолчанию, `None` сохраняет oracle. Добавлены 14 integration tests, три fixtures и отдельный six-mode benchmark. Debug/release — **467 integration + 9 allocation = 476**, 0 failed/ignored; focused/general/static/doctest/rustdoc/diff checks успешны. На итоговом working-tree benchmark полный Baseline улучшил VM-only median на 33.2%/21.9% и end-to-end на 30.3%/12.1% для stdlib/DSP graphs при bitwise samples/WAV и нулевых новых steady-state allocations. Этап 7F завершён, следующий — 7G.
+- Связанные ADR: `0029`; дополняются `0004`, `0005`, `0007`, `0009`, `0019`, `0021`, `0027`.
 
 ### 0.16.0 — 2026-12-12
 

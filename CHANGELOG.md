@@ -6,6 +6,10 @@
 
 ### Added
 
+- Production-реализация 7F по ADR 0029: default `Baseline` и явный `OptimizationLevel::None` oracle, finite scalar folding/hoisting, deterministic pure CSE/compaction, constant-rate scalar forwarding/lift elimination и checked audio-register lifetime reuse. Optimized/unoptimized samples/PCM и source diagnostics сохраняют bitwise/exact contract. Добавлены 14 integration tests, три fixtures и six-mode release benchmark. Debug и release проходят по **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Этап 7F завершён 2026-12-12; следующий — 7G.
+
+- Спецификация 0.17.0 и ADR 0029 для 7F: configured `OptimizationLevel::{None, Baseline}` с `Baseline` по умолчанию, finite scalar folding/compile-time hoisting, pure CSE и safe compaction, minimal constant-rate analysis, scalar forwarding/lift elimination и checked audio-buffer lifetime reuse. Optimized/unoptimized samples, PCM и source diagnostics должны совпадать bitwise/exact; eager roots и fresh state сохраняются. Production-приёмка фиксируется отдельно после фактического выполнения.
+
 - Production-реализация 7E по ADR 0028: pinned CPAL 0.18.2/Ctrl+C 3.5.4, Arc-backed `OwnedEngine`, общий bounded realtime callback, exact f32/rate/channel negotiation и continuous `linen play` до Ctrl+C. Fake-device/offline parity, reset/independent instances, fail-stop `E4001`, host `E4006`, xrun/fatal reporting и pause/drop cleanup реализованы. Добавлены 9 realtime + 4 CLI integration tests и 1 allocation test. Debug и release проходят по **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Audible RT-01 подтверждён пользователем на Linux/ALSA; release callback benchmark и его working-tree limitation записаны в stage report. Этап 7E завершён 2026-12-12; следующий — 7F.
 
 - Спецификация 0.16.0 и ADR 0028 для 7E: pinned CPAL 0.18.2/Ctrl+C 3.5.4, Arc-backed `OwnedEngine`, общий bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fail-stop/xrun/error/cleanup/report contracts и `E4006`. Pre-7E spike воспроизвёл borrowing `E0521` и подтвердил фактические CPAL bounds/device/drop; production и полная приёмка записываются отдельно после фактического выполнения.
@@ -132,6 +136,8 @@
 
 ### Completed
 
+- Этап 7F завершён 2026-12-12 по спецификации 0.17.0 и ADR 0029. Default baseline optimizer, unoptimized oracle, folding/CSE/compaction/lift/register-reuse passes, bitwise differential/generated corpus, nonfinite/origin/resource/allocation checks и release benchmarks приняты. Debug/release по **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Следующий этап — 7G.
+
 - Этап 7E завершён 2026-12-12 по спецификации 0.16.0 и ADR 0028. Backend/ownership spike дал go; OwnedEngine, CPAL realtime callback/host и `play` до Ctrl+C реализованы. Fake/offline parity, repeated allocations, source errors, xrun/fatal cleanup, audible RT-01 и callback benchmark приняты. Debug/release по **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Следующий этап — 7F.
 
 - Post-review pre-7E corrective завершён 2026-12-12 по спецификации 0.15.1. Исправлены partially-known nested match и provider/budget ordering; добавлены восемь integration regressions и две minimal fixtures. Debug/release по **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Production 7E предшествует отдельная backend/ownership spike-задача.
@@ -160,6 +166,8 @@
 - Этап 1A завершён по спецификации 0.2.1: SourceMap/SourceSpan, session/facade, source-aware diagnostics, CLI logical names, reserved words и determinism прошли узкие и общие проверки.
 
 ### Compatibility
+
+- Спецификация 0.17.0/ADR 0029 добавляет `OptimizationLevel` в нестабильный `CompileConfig` и включает `Baseline` по умолчанию. `None` сохраняет прежний unoptimized artifact path. Прежние valid `.ln` programs сохраняют sample bits, PCM/WAV bytes, diagnostic code/SourceId/spans/label order, первый error frame и poison/reset behavior. Node/instruction/register/state numeric IDs остаются нестабильными; две test assertions теперь проверяют stable error identity вместо hardcoded instruction number, а прежний ADR 0005 layout test явно использует `None`. CLI flags, VM instruction set, DSP formulas и stable serialization не меняются.
 
 - Спецификация 0.16.0/ADR 0028 добавляет `linen play`, Arc-backed OwnedEngine, reference realtime host APIs и `E4006`. Прежние `.ln` programs, diagnostics, samples, WAV bytes и `check`/`render`/`run` behavior сохраняются; help расширен командой play. Borrowing Engine/direct VM APIs остаются, а realtime path разделяет тот же dispatch. Pinned CPAL/Ctrl+C добавлены как host dependencies; stable bytecode, resampling/channel conversion и future-stage APIs не добавлены.
 

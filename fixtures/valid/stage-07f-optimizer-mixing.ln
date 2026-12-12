@@ -1,0 +1,9 @@
+use "stdlib/mixing.ln" as mixing;
+
+let carrier = sine(480);
+let second = sine(240);
+let first_mix = mixing.mix(carrier, second, 0.5);
+let repeated_mix = mixing.mix(carrier, second, 0.5);
+let combined = first_mix + repeated_mix;
+let out = mixing.gain(combined, 0.1);
+render 20ms;
