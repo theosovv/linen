@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, and **7D** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV`, including the explicitly imported embedded source stdlib and canonical offline `render`. The next stage is **7E**, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, and the post-review **pre-7E corrective** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV`, including the explicitly imported embedded source stdlib and canonical offline `render`. The next production stage is **7E**, preceded by a separate backend/ownership spike, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -61,7 +61,7 @@ The stage-6 acceptance report recorded **297 integration tests + 3 allocation te
 
 ## Reliability baseline after 6H
 
-Corrective **6H is complete**:
+Corrective **6H implementation is complete**:
 
 1. Structural AST height, including binary/pipeline chains, is limited to 128 levels with `E1102`; debug/release subprocess regressions cover compiler traversals and drop.
 2. The allocation harness isolates the measured thread, warms the complete path, and includes same-thread and parallel controls. All five allocation tests passed five default, five serial, and five isolated repetitions each. This supports the measured VM scenarios, not an unbounded guarantee for arbitrary future hosts.
@@ -69,7 +69,7 @@ Corrective **6H is complete**:
 4. Source bytes, tokens, AST nodes/depth, aggregate non-delay VM memory, and delay contents have explicit checked budgets and diagnostics.
 5. A dispatch error poisons the VM until `reset()`; pre-dispatch block validation does not. Reset restores the documented initial state.
 
-The local debug and release suites each passed **316 integration + 5 allocation tests** with no ignored tests. The 6H report contains the actual WAV/VM benchmark environment and measurements. Windows/macOS CI and full parser/compiler fuzzing remain separate release-foundation tasks; neither is claimed here.
+The historical local debug and release suites each passed **316 integration + 5 allocation tests** with no ignored tests. The 6H report contains the documented working-tree WAV/VM benchmark environment and measurements. Commit-bound after-benchmark evidence remains an open release-blocking Core 0.1 RC item; those numbers are not current-HEAD performance evidence. Windows/macOS CI and full parser/compiler fuzzing remain separate release-foundation tasks; neither is claimed here.
 
 The 7A debug and release suites each passed **348 integration + 5 allocation tests** with no ignored tests. This includes synthetic module-graph coverage and real CLI check/run, repeated-process, WAV, missing-module, host-I/O, and atomic-error scenarios.
 
@@ -79,9 +79,11 @@ The 7C debug and release suites each passed **410 integration + 7 allocation tes
 
 The corrective 7C.1 debug and release suites each passed **416 integration + 7 allocation tests (423 total)** with no ignored tests. This adds root-relative stdlib imports, the embedded canonical CLI provider, arbitrary-entry-root and exact-PCM checks, identical-file acceptance, and `E2204` conflicts for differing/local unknown stdlib sources.
 
-The 7D debug and release suites each passed **431 integration + 8 allocation tests (439 total)** with no failed or ignored tests. This includes executable/Engine creation, config/resource boundaries, independent Engines, poison/reset, generated partitions, independent reference PCM, real `render`/`run` compatibility, and separate compile/create/steady-state allocation measurements.
+The historical 7D acceptance recorded **431 integration + 8 allocation tests (439 total)**. Its dated erratum documents the actual audited debug result of **432 integration + 8 allocation tests (440 total)** and the cause: four CLI tests were added, while the original report counted three. Executable/Engine creation, config/resource boundaries, independent Engines, poison/reset, generated partitions, independent reference PCM, real `render`/`run` compatibility, and separate allocation measurements remain covered.
 
-Not implemented yet: `play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+The post-review pre-7E corrective debug and release suites each passed **440 integration + 8 allocation tests (448 total)** with no failed or ignored tests. It preserves known constraints in partially-known nested matches and rejects new over-budget dependencies before provider reads. See the [corrective report](docs/development/stages/stage-pre-7e-corrective.md).
+
+The [backend/ownership spike](docs/development/tasks/pre-7e-backend-ownership-spike.md) is a separate go/no-go task before production 7E. Not implemented yet: `play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 

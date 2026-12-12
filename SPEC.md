@@ -3,8 +3,8 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.15.0
-- Дата: 2026-12-11
+- Версия спецификации: 0.15.1
+- Дата: 2026-12-12
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
 - Расширение файлов: `.ln`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Debug/release приёмка 7D — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7E; этапы 7E–9C остаются целями 0.1
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Debug/release приёмка corrective — **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Следующий и только текущий production-этап — 7E после отдельного backend/ownership spike; этапы 7E–9C остаются целями 0.1
 
 ## 0. Как читать документ
 
@@ -577,6 +577,7 @@ field_pattern    = identifier, [ ":", pattern ] ;
 - На каждой существующей eager-границе top-level/local binding и user-call argument roots содержат все primitive leaves structured value в source evaluation order, рекурсивно depth-first. Unit/empty structured value не добавляет root. Для обычного `Float`/`Sig`/`Stereo` прежний root не меняется.
 - Match scrutinee и field-access receiver являются дополнительными eager-границами: все их primitive leaves получают roots до selected arm/projection, чтобы unused fields не исчезали из runtime error semantics. Pattern bindings не добавляют roots. Повторная ссылка на уже shared leaves MAY создавать duplicate roots по аналогии с существующими eager argument roots, но не дублирует nodes/state.
 - Во время generic function checking с неизвестным structured parameter проверяются все потенциально достижимые arms; значения `DependsOnParameters` не являются ошибкой. При concrete evaluation обходится только selected arm. `FunctionLimits` продолжает ограничивать expanded expression visits, включая structured expressions и потенциально достижимые arms при generic checking.
+- При частично известном structured значении сопоставление pattern с фактическим значением имеет три результата: `Match`, доказанный `Mismatch` либо `Unknown` из-за неизвестного вложенного поля. При argument-dependent evaluation тело пропускается только для доказанного `Mismatch`; `Match` и `Unknown` остаются потенциально достижимыми и проверяются в source order. Известные constructor/field constraints сохраняются при каждом сопоставлении, включая binding arms. Если любая более ранняя arm остаётся `Unknown`, последующий `Match` не выбирается как единственный результат. Arm-local values/bindings изолированы, а общий function expansion budget не сбрасывается между arms. Source-independent checks всех arms при definition этим правилом не ослабляются.
 - Новых IR/bytecode/VM operations для records, variants, tags, field access или `match` нет. Existing verifiers обязаны принимать получившийся primitive DAG; все nodes остаются достижимыми из roots, origins и inner-to-outer call chains сохраняются.
 
 Core 0.1.0 MUST содержать compile-time reference fixture, где record описывает operator/parameter configuration, variant выбирает минимум две FM topologies и `match` строит static graph. Обязательный 7B fixture использует ordinary `Operator`/`Algorithm` declarations и различает `Stack`/`Parallel` routing через существующие oscillators/arithmetic. Он проверяет только static structured construction, не утверждает PM semantics и не заменяет будущие FM-01/FM-02. Одинаковый variant/config даёт тот же verified graph semantics, а runtime signals не меняют topology. Специальные compiler types или keywords `FmOperator`/`FmAlgorithm` не добавляются.
@@ -2032,6 +2033,7 @@ Module diagnostics 7A детерминированы и source-aware:
 
 - `E1003` — quoted module path от opening quote до последнего содержимого перед LF/CRLF либо до EOF; closing quote отсутствует в span. Пустой незакрытый literal имеет span opening quote;
 - `E1105`/`E1106` — quoted import literal, который требует превысить aggregate module count/depth. Если `max_modules = 0` отклоняет entry, primary — пустой span в offset 0 entry source. Entry имеет depth 0 и входит в count;
+- Для новой canonical dependency module count и затем depth проверяются до `provider.read_module`. Исчерпанный budget возвращает соответственно `E1105`/`E1106` на import literal с приоритетом над missing/provider error; provider не вызывается, source bytes не загружаются и не расходуют aggregate source budget. Cached canonical module повторно не расходует count и не вызывает provider, но сохраняет cycle/depth checks для текущего import edge. Entry `max_modules = 0` сохраняет отдельное поведение с empty entry span. При доступных budgets missing source остаётся `E2201`, а provider failure сохраняет host/provider error;
 - aggregate `E1002` использует UTF-8-safe prefix текущего over-limit module и существующее empty-prefix-end правило; aggregate `E1104` — первый token сверх оставшегося budget, aggregate `E1103` — начало declaration/expression сверх оставшегося budget. Import declaration считается одним AST node, export modifier отдельным node не является;
 - `E2200`/`E2201` — полный quoted import path literal, включая quotes. Некорректный entry logical path является typed source-set/host configuration error до source compilation; source diagnostic с фиктивным span не создаётся;
 - `E2204` — source-free host/configuration diagnostic конфликта differing local file/directory/symlink с reserved embedded stdlib namespace CLI; primary span не создаётся, CLI возвращает exit `2`. Unknown stdlib path без conflict сохраняет source-aware `E2201`;
@@ -3172,6 +3174,8 @@ Transitional Rust-сигнатуры могут уточняться челов�
 
 **Статус:** завершён 2026-12-11 по спецификации 0.15.0 и ADR 0027. Executable/Engine/offline host, canonical `render`, совместимый `run`, independent reference/WAV/partition/reset/config и separate allocation acceptance реализованы. Debug/release — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий этап — 7E по отдельной задаче.
 
+Post-review erratum 2026-12-12: исходная запись сохранена, но независимый debug-запуск audited HEAD дал **432 integration + 8 allocation = 440**; 7D добавил четыре CLI tests вместо посчитанных трёх. Текущая приёмка после post-review fixes находится в [`pre-7E corrective report`](docs/development/stages/stage-pre-7e-corrective.md).
+
 Ввести opaque validated executable handle и preallocated Engine lifecycle по §5.8.1. Проверка execution config/resources происходит до allocations/start. Event input не имитируется до 8C.
 
 **Production:**
@@ -3203,6 +3207,8 @@ Transitional Rust-сигнатуры могут уточняться челов�
 ### Этап 7E — Minimal realtime output
 
 **Статус:** цель 0.1, не реализован.
+
+До production implementation отдельная задача [`pre-7e-backend-ownership-spike.md`](docs/development/tasks/pre-7e-backend-ownership-spike.md) обязана доказать компилирующимся harness фактические backend callback bounds и безопасную ownership/lifetime/drop-order схему для `ExecutableProgram`/`Engine`. Она выбирает backend через новый detailed ADR, проверяет fake-callback/offline parity и даёт go/no-go для начала 7E. Сам по себе spike не начинает и не завершает production 7E; audible RT-01 остаётся приёмкой 7E.
 
 Выбрать один reference desktop backend через отдельный ADR и dependency/toolchain задачу. `linen play` компилирует и проверяет программу до stream start, создаёт Engine и передаёт blocks в audio callback по §5.8.2.
 
@@ -3344,6 +3350,7 @@ Release candidate обязан содержать минимум два зако
 Core 0.1.0 готов только когда:
 
 - [ ] 6H завершён полностью.
+- [ ] Commit-bound BUF-001/VM-only after-benchmark подтверждён на зафиксированном release tree с окружением, repetitions/median и WAV compatibility; числа из uncommitted 6H working tree не используются как release evidence.
 - [ ] Этапы 7A–7G, 8A–8D и 9A–9C имеют собственные stage docs и фактическую приёмку.
 - [ ] Modules обеспечивают deterministic multi-file loading, aggregate budgets и cross-file origins; package registry не добавлен попутно.
 - [ ] DSP inventory и numeric phase ADR приняты; каждый оставшийся native primitive имеет явное обоснование слоя.
@@ -3553,18 +3560,28 @@ Post-0.1 gates:
 
 ## 14. Ближайший практический порядок действий
 
-1. Сохранить исторические отчёты этапов 0–7D и существующие ADR. Их historical verification results не переписываются как current-HEAD results; фактическая текущая приёмка находится в активных current-state documents.
-2. **6H, 7A, 7B, 7C, corrective 7C.1 и 7D завершены.** Следующий и только текущий production-этап — **7E**; он требует отдельной задачи и allowlist. Спецификация 0.15.0 и ADR 0027 реализованы и приняты. Realtime backend, events, PM, voices и probes остаются последующими этапами.
-3. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
-4. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
-5. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
-6. В 7D exact Rust API и compatibility `run` зафиксированы ADR 0027: `render` canonical, `run` — полностью совместимый alias, sample rate связан compile/create match check. В 7E отдельно выбираются reference audio backend и support matrix; нельзя объявлять `play` работающим до его реализации.
-7. 7C завершил numeric gate и добавил только dual pure `gain`/`mix` без native deletion. Oscillator/PM source ownership по-прежнему требует решения, совместимого с ADR 0024. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
-8. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity.
-9. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
-10. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
+1. Сохранить исторические отчёты этапов 0–7D и существующие ADR. Их historical verification results не переписываются как current-HEAD results; post-review corrections оформляются датированными addenda/errata, а фактическая текущая приёмка находится в активных current-state documents.
+2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D и post-review pre-7E corrective завершены.** Следующий и только текущий production-этап — **7E**; он требует отдельной задачи и allowlist. Спецификация 0.15.1 учитывает post-review corrections, а ADR 0027 сохраняет offline ownership contract. Commit-bound 6H after-benchmark остаётся открытым release-blocking пунктом Core 0.1 RC. Realtime backend, events, PM, voices и probes остаются последующими этапами.
+3. До production 7E выполнить отдельную [`backend/ownership spike-задачу`](docs/development/tasks/pre-7e-backend-ownership-spike.md): exact backend/version, компилирующиеся callback bounds, ownership/drop order, fake-callback parity и go/no-go. Spike не отмечает 7E начатым или завершённым; audible RT-01 остаётся приёмкой 7E.
+4. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → pre-7E backend/ownership spike → 7E → 7F → 7G → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
+5. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
+6. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
+7. В 7D exact Rust API и compatibility `run` зафиксированы ADR 0027: `render` canonical, `run` — полностью совместимый alias, sample rate связан compile/create match check. Reference audio backend, support matrix и необходимое callback ownership изменение выбираются после pre-7E spike через отдельный ADR; нельзя объявлять `play` работающим до его реализации.
+8. 7C завершил numeric gate и добавил только dual pure `gain`/`mix` без native deletion. Oscillator/PM source ownership по-прежнему требует решения, совместимого с ADR 0024. В 7G каждый slice проходит dual-implementation acceptance; source-first не означает big-bang cleanup.
+9. До 0.1 RC подготовить FM-01/FM-02 и RT-01 с independent oracles, modules/stdlib, optimized/unoptimized, probes off/on и offline/fake-device parity, а также закрыть commit-bound 6H benchmark item.
+10. После Core 0.1.0 первым product consumer становится two-operator FM Lab. Standalone, MIDI, VST3 и hardware развиваются поверх того же Engine, а не через параллельные runtime semantics.
+11. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.15.1 — 2026-12-12
+
+- Изменение: post-review pre-7E corrective уточняет evaluation частично известных nested matches и приоритет module count/depth budgets перед provider read. Добавлена отдельная backend/ownership spike-задача перед production 7E. Commit-bound 6H benchmark явно оставлен в Core 0.1 release checklist.
+- Причина: устранить ложный `E2107` из доказанно недостижимой arm, не выполнять provider I/O для over-budget dependency и различить завершённую 6H implementation и открытое release evidence.
+- Затронутые контракты: §4.6, §6.2, §9 (7E и Core 0.1 DoD), §14. Pattern-matrix analysis, IR/bytecode/VM instruction set, DSP и WAV numeric semantics не меняются. Backend и ownership решение заранее не принимаются.
+- Совместимость: прежние valid programs и WAV сохраняются. Ложный argument-dependent `E2107` в недостижимой partially-known arm исчезает; новая over-budget dependency получает `E1105`/`E1106` до provider read вместо competing `E2201`/provider error. Reachable argument-dependent errors и ordinary missing/provider diagnostics сохраняются.
+- Новые/изменённые тесты: nested partial-known PCM/state/diagnostics, deeper constructors, binding/wildcard и reachable-error controls; provider count/depth exact/over, missing/I/O priority, repeated/diamond/cycle/entry controls. Итоговые debug/release totals и allocation modes фиксируются после фактических прогонов в [`pre-7E corrective report`](docs/development/stages/stage-pre-7e-corrective.md).
+- Связанные ADR: уточняются существующие `0022`, `0023`, `0027`; новый backend/ownership ADR является результатом отдельного spike, а не этого corrective.
 
 ### 0.15.0 — 2026-12-11
 

@@ -91,3 +91,8 @@ git diff --check
 - Все focused checks, полный debug/release corpus, fmt/clippy/doctest/rustdoc и diff checks прошли. Каждый full profile — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored.
 - Placeholders и `todo!`/`unimplemented!` отсутствуют. Preexisting production defects не обнаружены.
 - Ограничения: fixed executable sample rate, continuous Engine stream, нестабильный Rust API, отсутствие timing benchmarks и всех future 7E+ features. Полный фактический отчёт находится в основном stage document.
+
+
+## Post-review erratum — 2026-12-12
+
+Исходный отчёт выше сохранён как историческая запись. В действительности 7D добавил 16 integration tests: 10 Engine, 4 CLI, 1 reference PCM и 1 generated property. Независимый debug-запуск audited HEAD дал 432 integration + 8 allocation = 440 вместо записанных 431 + 8 = 439. Подробности и текущая приёмка находятся в [`../stages/stage-07d-executable-engine-offline-host.md`](../stages/stage-07d-executable-engine-offline-host.md) и [`../stages/stage-pre-7e-corrective.md`](../stages/stage-pre-7e-corrective.md).

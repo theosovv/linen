@@ -2342,7 +2342,8 @@ impl ExpansionEvaluator {
             TypedExprKind::Match { scrutinee, arms } => {
                 let value = self.evaluate_expression(scrutinee, constants, functions, values)?;
                 let Some(value) = value else {
-                    return self.evaluate_unknown_match_arms(arms, constants, functions, values);
+                    return self
+                        .evaluate_unknown_match_arms(arms, None, constants, functions, values);
                 };
 
                 for arm in arms {
@@ -2357,8 +2358,13 @@ impl ExpansionEvaluator {
                         EvalPatternMatch::Mismatch => restore_eval_values(values, saved),
                         EvalPatternMatch::Unknown => {
                             restore_eval_values(values, saved);
-                            return self
-                                .evaluate_unknown_match_arms(arms, constants, functions, values);
+                            return self.evaluate_unknown_match_arms(
+                                arms,
+                                Some(&value),
+                                constants,
+                                functions,
+                                values,
+                            );
                         }
                     }
                 }
@@ -2371,14 +2377,18 @@ impl ExpansionEvaluator {
     fn evaluate_unknown_match_arms(
         &mut self,
         arms: &[TypedMatchArm],
+        value: Option<&EvalValue>,
         constants: &Constants,
         functions: &[TypedFunction],
         values: &mut Values,
     ) -> Result<Option<EvalValue>, Diagnostic> {
         for arm in arms {
             let mut saved = Vec::new();
-            let matched = bind_eval_pattern(&arm.pattern, None, values, &mut saved);
-            debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+            let matched = bind_eval_pattern(&arm.pattern, value, values, &mut saved);
+            if matched == EvalPatternMatch::Mismatch {
+                restore_eval_values(values, saved);
+                continue;
+            }
             let result = self.evaluate_expression(&arm.body, constants, functions, values);
             restore_eval_values(values, saved);
             result?;
