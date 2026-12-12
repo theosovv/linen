@@ -2,7 +2,7 @@
 
 Здесь фиксируются обоснованные будущие улучшения, которые не входят в уже назначенный production-этап. Запись не является разрешением на реализацию: для работы нужна отдельная задача с allowlist, а изменение контрактов сначала получает `SPEC.md`/ADR по обычному процессу.
 
-Обязательные результаты аудита baseline были назначены corrective stage 6H и завершены. Фактические проверки, benchmark numbers и оставшиеся SHOULD-задачи находятся в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
+Обязательные технические результаты аудита baseline были назначены corrective stage 6H и реализованы. Фактические проверки, исторические working-tree benchmark numbers и оставшиеся SHOULD-задачи находятся в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md). Commit-bound after-benchmark остаётся открытым release-blocking пунктом Core 0.1 RC и не считается current-HEAD performance evidence.
 
 ## Завершено в 6H
 
@@ -13,13 +13,13 @@
 | BUF-001 — buffered PCM16 writer | Реализовано; WAV hash и before/after measurements подтверждены | 6H.3 |
 | Source/token/structural/audio resource budgets | Реализованы checked limits и `E1002`/`E1104`/`E4005` | 6H.4 |
 | VM post-error contract | Реализован poison до `reset()` с regressions | 6H.5 |
-| Release/platform/fuzz/docs/benchmark verification | Release/docs/benchmarks выполнены; platform CI и полноценный fuzzing остаются отдельными SHOULD | 6H.6 |
+| Release/platform/fuzz/docs/benchmark verification | Release/docs и working-tree measurements выполнены; commit-bound after-benchmark остаётся release item Core 0.1 RC; platform CI и полноценный fuzzing остаются отдельными SHOULD | 6H.6 |
 
 Подробные contracts, test matrix, DoD и фактические результаты находятся в stage 6H и `SPEC.md`.
 
 ## BUF-001. Буферизация PCM16-записи при рендере
 
-- Статус: завершён в 6H.3; buffered library renderer и явный flush реализованы, совместимость WAV и новые measurements записаны в stage report.
+- Статус: завершён в 6H.3; buffered library renderer и явный flush реализованы, совместимость WAV и working-tree measurements записаны в stage report. Commit-bound after-benchmark остаётся открытым release item Core 0.1 RC.
 - Источник: benchmark baseline этапа 3 от 2026-11-21 в [`stages/stage-03-ir-bytecode-vm.md`](stages/stage-03-ir-bytecode-vm.md).
 - Программа для повторного измерения: `fixtures/valid/stage-03-benchmark.ln`.
 

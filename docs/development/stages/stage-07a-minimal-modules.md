@@ -156,3 +156,10 @@ git diff --check
 - Финальный aggregate: **348 integration + 5 allocation tests = 353; 353 passed, 0 failed, 0 ignored** в debug и отдельно в release. Все прежние tests проходят без ослабления expected.
 - `cargo test --all-targets --locked`, `cargo test --all-targets --release --locked`, `cargo fmt --check`, clippy `-D warnings`, doctest (1 passed), rustdoc `-D warnings` и `git diff --check` успешны. Real CLI повторные процессы с block sizes 128/1 производят идентичные 140-byte PCM16 WAV для 48-frame fixture.
 - Все пункты §9 выполнены. Этап 7A завершён; следующий production-этап — 7B по отдельной задаче и allowlist.
+
+
+## 14. Post-review correction — 2026-12-12
+
+Независимый audit после 7D подтвердил, что для новой canonical dependency provider вызывался до module count/depth checks. Over-budget missing dependency могла получить `E2201` вместо `E1105`/`E1106` и выполняла provider read.
+
+Исправление выполнено отдельным pre-7E corrective по `SPEC.md` 0.15.1: новые dependencies проверяют count затем depth до provider, а cached/cycle/entry behavior сохраняется. Добавлены recording-provider regressions для exact/over boundaries, missing/I/O priority, repeated/diamond/cycle и entry cases. Это изменение не входило в исходную acceptance 7A; результаты §13 сохранены как исторические. Фактическая приёмка находится в [`stage-pre-7e-corrective.md`](stage-pre-7e-corrective.md).

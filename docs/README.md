@@ -16,7 +16,9 @@
 - [Завершённый этап 7B](development/stages/stage-07b-structured-graph-construction.md) — nominal records/variants и graph-construction `match`.
 - [Завершённый этап 7C](development/stages/stage-07c-kernel-numeric-stdlib.md) и [DSP inventory](development/dsp-inventory.md) — numeric/Kernel/stdlib decisions и реальный `mixing` slice.
 - [Завершённый corrective 7C.1](development/stages/stage-07c1-canonical-stdlib-provider.md) — root-relative stdlib и embedded canonical CLI provider.
-- [Завершённый этап 7D](development/stages/stage-07d-executable-engine-offline-host.md) — opaque executable, preallocated Engine и offline `render`; следующий этап — 7E.
+- [Завершённый этап 7D](development/stages/stage-07d-executable-engine-offline-host.md) — opaque executable, preallocated Engine и offline `render`, включая post-review count erratum.
+- [Post-review pre-7E corrective](development/stages/stage-pre-7e-corrective.md) — partially-known nested match, provider/budget ordering и фактическая текущая приёмка.
+- [Pre-7E backend/ownership spike](development/tasks/pre-7e-backend-ownership-spike.md) — отдельная подготовительная задача и go/no-go перед production 7E.
 - [Backlog](development/backlog.md) — отложенные улучшения вне уже назначенных этапов.
 
 Завершённые stage documents и принятые ADR являются историческими записями. Они не переписываются под новое видение задним числом; актуальный статус находится в `SPEC.md` и development README.

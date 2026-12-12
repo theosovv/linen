@@ -1,0 +1,15 @@
+type Inner = | X | Y;
+type Outer = | A { inner: Inner } | B;
+
+let choose = (outer: Outer, seed: Float): Sig =>
+  match outer {
+    | A { inner: X } => 0,
+    | A { inner: Y } => 1,
+    | B => noise(seed),
+  };
+
+let wrap = (inner: Inner): Sig =>
+  choose(A { inner: inner }, -1);
+
+let out = wrap(X);
+render 1ms;

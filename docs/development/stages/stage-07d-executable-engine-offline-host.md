@@ -143,3 +143,12 @@ git diff --check
 - `play`, realtime backend, events, voices, PM, probes, inspection и 7G migration остаются отдельными этапами. Stable serialized bytecode ABI не создан.
 
 Все пункты §8 выполнены. Этап 7D завершён; следующий и только текущий production-этап — 7E по отдельной задаче и allowlist.
+
+
+## 11. Post-review erratum — 2026-12-12
+
+Исходные acceptance records выше не переписываются. Независимый debug-запуск на audited commit `95fdb031ecc88b5ed7ace1e15581d846df038a9f` дал **432 integration + 8 allocation tests = 440**, 0 failed/ignored, тогда как §10 записал 431 + 8 = 439 для debug и release.
+
+Расхождение объясняется counting error в отчёте: 7D добавил четыре CLI tests, включая `spec_6_2_stage7d_render_limit_precedes_engine_memory_errors`, а §10 и связанный task report посчитали три. Таким образом было добавлено 16 integration tests к baseline 416, а `tests/cli.rs` содержал 44 tests вместо записанных 43. Это документационная ошибка в totals; audited tests прошли.
+
+Последующие nested-match и provider/budget corrections не входили в исходную 7D acceptance. Их фактические debug/release результаты и текущие totals находятся в [`stage-pre-7e-corrective.md`](stage-pre-7e-corrective.md).

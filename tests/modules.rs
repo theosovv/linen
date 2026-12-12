@@ -2,8 +2,8 @@ mod common;
 
 use linen::ir::NodeOp;
 use linen::module::{
-    ModuleLimits, ModulePath, ModulePathError, ModuleSourceSet, ModuleSourceSetError,
-    load_module_graph,
+    ModuleLimits, ModulePath, ModulePathError, ModuleProviderError, ModuleSourceProvider,
+    ModuleSourceSet, ModuleSourceSetError, load_module_graph,
 };
 use linen::syntax::{
     ExprKind, ModuleKind, ParserConfig, PatternKind, TokenKind, TopDecl, lex, parse_module,
@@ -11,7 +11,7 @@ use linen::syntax::{
 };
 use linen::{
     CompileConfig, ErrorCode, ModuleCompileError, ModuleCompileOutcome, RenderConfig, RenderError,
-    SourceMap, SourceSpan, check_modules, compile_modules, render,
+    SourceMap, SourceSpan, check_modules, check_modules_with, compile_modules, render,
 };
 
 const ENTRY: &str = concat!(
@@ -34,6 +34,67 @@ fn source_set(entry: &str, modules: &[(&str, &str)]) -> ModuleSourceSet {
 
 fn two_library_set() -> ModuleSourceSet {
     source_set(ENTRY, &[("lib/math.ln", MATH), ("lib/osc.ln", OSC)])
+}
+
+struct RecordingProvider<'a> {
+    sources: &'a ModuleSourceSet,
+    reads: Vec<String>,
+    failing_path: Option<String>,
+}
+
+impl<'a> RecordingProvider<'a> {
+    fn new(sources: &'a ModuleSourceSet) -> Self {
+        Self {
+            sources,
+            reads: Vec::new(),
+            failing_path: None,
+        }
+    }
+
+    fn failing(mut self, path: &str) -> Self {
+        self.failing_path = Some(path.to_string());
+        self
+    }
+
+    fn reads(&self) -> Vec<&str> {
+        self.reads.iter().map(String::as_str).collect()
+    }
+}
+
+impl ModuleSourceProvider for RecordingProvider<'_> {
+    fn read_module(
+        &mut self,
+        path: &ModulePath,
+        _max_bytes: usize,
+    ) -> Result<Option<String>, ModuleProviderError> {
+        self.reads.push(path.as_str().to_string());
+        if self.failing_path.as_deref() == Some(path.as_str()) {
+            return Err(ModuleProviderError::new("injected provider read failure"));
+        }
+        Ok(self.sources.source(path).map(str::to_string))
+    }
+}
+
+fn check_recording_provider(
+    provider: &mut RecordingProvider<'_>,
+    modules: ModuleLimits,
+) -> linen::ModuleCheckOutcome {
+    let entry = provider.sources.entry().clone();
+    check_modules_with(
+        provider,
+        &entry,
+        CompileConfig {
+            modules,
+            ..CompileConfig::default()
+        },
+    )
+}
+
+fn provider_diagnostic(outcome: &linen::ModuleCheckOutcome) -> &linen::Diagnostic {
+    match &outcome.result {
+        Err(linen::ModuleError::Diagnostic(diagnostic)) => diagnostic,
+        other => panic!("expected a provider source diagnostic, got {other:?}"),
+    }
 }
 
 fn compile_with(
@@ -886,6 +947,161 @@ fn spec_10_1_module_count_and_depth_have_zero_exact_and_over_boundaries() {
     let diagnostic = source_diagnostic(&outcome);
     assert_eq!(diagnostic.code(), ErrorCode::ModuleDepthLimit);
     assert_primary(cached_a, 2, "\"shared.ln\"", diagnostic);
+}
+
+#[test]
+fn spec_6_2_regression_over_budget_missing_dependency_is_rejected_before_provider_read() {
+    let entry = include_str!("../fixtures/regression/stage-07a-over-budget-missing.ln");
+    for (limits, expected) in [
+        (
+            ModuleLimits {
+                max_modules: 1,
+                max_depth: 32,
+            },
+            ErrorCode::ModuleCountLimit,
+        ),
+        (
+            ModuleLimits {
+                max_modules: 8,
+                max_depth: 0,
+            },
+            ErrorCode::ModuleDepthLimit,
+        ),
+        (
+            ModuleLimits {
+                max_modules: 1,
+                max_depth: 0,
+            },
+            ErrorCode::ModuleCountLimit,
+        ),
+    ] {
+        let sources = source_set(entry, &[]);
+        let mut provider = RecordingProvider::new(&sources);
+        let outcome = check_recording_provider(&mut provider, limits);
+        let diagnostic = provider_diagnostic(&outcome);
+        assert_eq!(diagnostic.code(), expected);
+        assert_primary(entry, 0, "\"missing.ln\"", diagnostic);
+        assert_eq!(provider.reads(), ["main.ln"]);
+
+        let mut expected_sources = SourceMap::new();
+        expected_sources.add_source("main.ln", entry);
+        assert_eq!(&outcome.sources, &expected_sources);
+    }
+
+    let sources = source_set(entry, &[]);
+    let mut provider = RecordingProvider::new(&sources).failing("missing.ln");
+    let outcome = check_recording_provider(
+        &mut provider,
+        ModuleLimits {
+            max_modules: 1,
+            max_depth: 32,
+        },
+    );
+    assert_eq!(
+        provider_diagnostic(&outcome).code(),
+        ErrorCode::ModuleCountLimit
+    );
+    assert_eq!(provider.reads(), ["main.ln"]);
+}
+
+#[test]
+fn spec_10_1_provider_exact_boundaries_and_entry_limits_keep_their_contract() {
+    let entry = "use \"a.ln\" as a; let out = 1; render 1ms;";
+    let a = "use \"b.ln\" as b; export let value = 1;";
+    let sources = source_set(entry, &[("a.ln", a), ("b.ln", "export let value = 2;")]);
+    let mut provider = RecordingProvider::new(&sources);
+    let outcome = check_recording_provider(
+        &mut provider,
+        ModuleLimits {
+            max_modules: 3,
+            max_depth: 2,
+        },
+    );
+    outcome
+        .result
+        .expect("three unique modules at depth two exactly fit");
+    assert_eq!(provider.reads(), ["main.ln", "a.ln", "b.ln"]);
+
+    let plain = "let out = 1; render 1ms;";
+    let sources = source_set(plain, &[]);
+    let mut provider = RecordingProvider::new(&sources);
+    let outcome = check_recording_provider(
+        &mut provider,
+        ModuleLimits {
+            max_modules: 0,
+            max_depth: 32,
+        },
+    );
+    let diagnostic = provider_diagnostic(&outcome);
+    assert_eq!(diagnostic.code(), ErrorCode::ModuleCountLimit);
+    assert_eq!(diagnostic.primary().span().start(), 0);
+    assert_eq!(diagnostic.primary().span().end(), 0);
+    assert_eq!(provider.reads(), ["main.ln"]);
+    let mut expected_sources = SourceMap::new();
+    expected_sources.add_source("main.ln", plain);
+    assert_eq!(&outcome.sources, &expected_sources);
+
+    let mut provider = RecordingProvider::new(&sources);
+    check_recording_provider(
+        &mut provider,
+        ModuleLimits {
+            max_modules: 1,
+            max_depth: 0,
+        },
+    )
+    .result
+    .expect("an entry without imports fits depth zero");
+    assert_eq!(provider.reads(), ["main.ln"]);
+}
+
+#[test]
+fn spec_6_2_provider_missing_and_io_errors_remain_when_budgets_allow_loading() {
+    let entry = include_str!("../fixtures/regression/stage-07a-over-budget-missing.ln");
+    let sources = source_set(entry, &[]);
+    let mut provider = RecordingProvider::new(&sources);
+    let outcome = check_recording_provider(&mut provider, ModuleLimits::default());
+    let diagnostic = provider_diagnostic(&outcome);
+    assert_eq!(diagnostic.code(), ErrorCode::MissingModule);
+    assert_primary(entry, 0, "\"missing.ln\"", diagnostic);
+    assert_eq!(provider.reads(), ["main.ln", "missing.ln"]);
+
+    let mut provider = RecordingProvider::new(&sources).failing("missing.ln");
+    let outcome = check_recording_provider(&mut provider, ModuleLimits::default());
+    match &outcome.result {
+        Err(linen::ModuleError::Provider(error)) => {
+            assert_eq!(error.message(), "injected provider read failure");
+        }
+        other => panic!("expected the injected provider error, got {other:?}"),
+    }
+    assert_eq!(provider.reads(), ["main.ln", "missing.ln"]);
+}
+
+#[test]
+fn spec_5_16_provider_repeated_diamond_and_cycle_imports_keep_cached_behavior() {
+    let core = "export let value = 1;";
+    let a = "use \"core.ln\" as core; export let a = core.value;";
+    let b = "use \"core.ln\" as core; export let b = core.value;";
+    let entry = concat!(
+        "use \"a.ln\" as a; use \"b.ln\" as b; ",
+        "use \"core.ln\" as one; use \"core.ln\" as two; ",
+        "let out = a.a + b.b + one.value + two.value; render 1ms;"
+    );
+    let sources = source_set(entry, &[("core.ln", core), ("a.ln", a), ("b.ln", b)]);
+    let mut provider = RecordingProvider::new(&sources);
+    check_recording_provider(&mut provider, ModuleLimits::default())
+        .result
+        .expect("diamond and repeated canonical imports must compile");
+    assert_eq!(provider.reads(), ["main.ln", "a.ln", "core.ln", "b.ln"]);
+
+    let entry = "use \"a.ln\" as a; let out = 1; render 1ms;";
+    let a = "use \"main.ln\" as main; export let value = 1;";
+    let sources = source_set(entry, &[("a.ln", a)]);
+    let mut provider = RecordingProvider::new(&sources);
+    let outcome = check_recording_provider(&mut provider, ModuleLimits::default());
+    let diagnostic = provider_diagnostic(&outcome);
+    assert_eq!(diagnostic.code(), ErrorCode::ModuleCycle);
+    assert_primary(a, 1, "\"main.ln\"", diagnostic);
+    assert_eq!(provider.reads(), ["main.ln", "a.ln"]);
 }
 
 #[test]

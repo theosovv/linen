@@ -87,6 +87,10 @@
 
 ### Fixed
 
+- Post-review pre-7E corrective по `SPEC.md` 0.15.1: partially-known nested match сохраняет известные constructor/field constraints и исключает только доказанный `Mismatch` при argument-dependent evaluation. Ложный `E2107` из невозможной внешней arm устранён; reachable и source-independent ошибки сохраняются. Добавлены regression fixture и PCM/state/deep/binding/diagnostic tests.
+- Post-review 7A: новая canonical dependency проверяет module count затем depth до `provider.read_module`. Over-budget missing/provider cases получают `E1105`/`E1106` на import literal без provider I/O или source-budget consumption; ordinary missing/I/O, cached repeated/diamond/cycle и entry behavior сохраняются. Добавлены recording-provider regressions и minimal missing-entry fixture.
+- Документационная отчётность 7D исправлена dated erratum: audited HEAD `95fdb031ecc88b5ed7ace1e15581d846df038a9f` фактически прошёл **432 integration + 8 allocation = 440** в debug; 7D добавил четыре CLI tests вместо посчитанных трёх. Исходные acceptance records сохранены. После двух post-review fixes debug и release проходят по **440 integration + 8 allocation = 448**, 0 failed/ignored.
+
 - Этап 7A: direct call теперь заряжает ровно один AST node после разбора аргументов, а preliminary callee identifier не расходует budget. Добавлены `fixtures/regression/stage-07a-direct-call-node-budget.ln`, exact/over checks и primary-span regression; существующие defaults и прежние programs сохраняются.
 
 - Release verification 6H выявила потерю pointer identity у `BUILTINS`, объявленных `const` и материализованных в разных release paths. Таблица стала immutable `static`; исходный pointer-identity assertion не ослаблен и проходит в debug/release.
@@ -110,6 +114,8 @@
 
 ### Changed
 
+- `SPEC.md` 0.15.1 и current-state docs отделяют завершённую 6H implementation от открытого commit-bound benchmark evidence в Core 0.1 RC. До production 7E добавлена отдельная [`backend/ownership spike-задача`](docs/development/tasks/pre-7e-backend-ownership-spike.md) с compiling/fake-callback evidence и go/no-go; backend dependency, `play` и realtime host этой записью не реализуются.
+
 - Документационный pivot и миграция roadmap к `SPEC.md` 0.9.0: Linen остаётся универсальным проверяемым DSP Core, а Explainable FM становится первым product scenario. Добавлены `docs/explainable-fm.md`, direction ADR 0018–0020 и current corrective stage 6H. Roadmap до Core 0.1.0 теперь — 6H → 7A–7G → 8A–8D → 9A–9C; minimal modules/source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1, а MIDI/GUI/standalone/VST3/hardware остаются после него. Production behavior, языковая реализация, текущие CLI/diagnostics/WAV, tests, dependencies и toolchain не изменены; нового implementation break нет.
 
 - `check` теперь выполняет предусмотренные спецификацией 0.3.0 name/type/duration checks. Программы, которые на этапе 1 проходили только syntax checks, теперь отклоняются при semantic errors.
@@ -121,6 +127,8 @@
 - Правила разработки дополнены корректирующими stage documents для новых требований к завершённым этапам и проверками source/determinism/capability инвариантов.
 
 ### Completed
+
+- Post-review pre-7E corrective завершён 2026-12-12 по спецификации 0.15.1. Исправлены partially-known nested match и provider/budget ordering; добавлены восемь integration regressions и две minimal fixtures. Debug/release по **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Production 7E предшествует отдельная backend/ownership spike-задача.
 
 - Этап 7D завершён 2026-12-11 по спецификации 0.15.0 и ADR 0027. `ExecutableProgram`/`Engine`, offline host, canonical `render` и совместимый `run` реализованы; independent reference, partitions/reset, config/resources, real CLI и separate allocations проверены. Debug/release по **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Следующий этап — 7E.
 

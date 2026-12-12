@@ -428,6 +428,24 @@ impl<P: ModuleSourceProvider> Loader<'_, P> {
             return Ok(id);
         }
 
+        if let Some(span) = import_span {
+            if self.modules.len() >= self.limits.max_modules {
+                return Err(Diagnostic::error(
+                    ErrorCode::ModuleCountLimit,
+                    "module count limit exceeded",
+                    DiagnosticLabel::new(
+                        span,
+                        format!(
+                            "this module exceeds the configured maximum of {}",
+                            self.limits.max_modules
+                        ),
+                    ),
+                )
+                .into());
+            }
+            self.check_depth(depth, Some(span))?;
+        }
+
         let source = self
             .provider
             .read_module(&path, self.remaining_source_bytes)
@@ -446,21 +464,7 @@ impl<P: ModuleSourceProvider> Loader<'_, P> {
             )));
         };
 
-        if self.modules.len() >= self.limits.max_modules {
-            if let Some(span) = import_span {
-                return Err(Diagnostic::error(
-                    ErrorCode::ModuleCountLimit,
-                    "module count limit exceeded",
-                    DiagnosticLabel::new(
-                        span,
-                        format!(
-                            "this module exceeds the configured maximum of {}",
-                            self.limits.max_modules
-                        ),
-                    ),
-                )
-                .into());
-            }
+        if import_span.is_none() && self.modules.len() >= self.limits.max_modules {
             let source_id = self.store_source(&path, &source)?;
             return Err(Diagnostic::error(
                 ErrorCode::ModuleCountLimit,
@@ -472,8 +476,6 @@ impl<P: ModuleSourceProvider> Loader<'_, P> {
             )
             .into());
         }
-
-        self.check_depth(depth, import_span)?;
 
         let source_id = self.store_source(&path, &source)?;
         let ast = parse_module_with_config(&source, source_id, kind, self.parser)?;

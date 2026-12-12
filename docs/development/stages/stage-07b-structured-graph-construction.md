@@ -189,3 +189,10 @@ git diff --check
 - Uncovered witness использует `_` для неограниченных вложенных полей. Specialized matrix cells оплачиваются до constructor metadata и matrix allocations. Qualified unknown alias/member сохраняет module `E2001`, non-record projection получает primary только на receiver.
 - Добавлены семь structured regression tests и один thread-isolated allocation regression с аналитическими budget boundaries. Structured suite — **44 passed**, allocation suite — **6 passed**. Финальный aggregate — **395 integration + 6 allocation tests = 401; 401 passed, 0 failed, 0 ignored** в debug и release.
 - `cargo fmt --check`, clippy `-D warnings`, `cargo test --all-targets --locked`, `cargo test --all-targets --release --locked`, doctest (1 passed), rustdoc `-D warnings` и `git diff --check` успешны.
+
+
+## 16. Post-review correction — 2026-12-12
+
+Независимый audit после 7D обнаружил потерю известного внешнего constructor при `EvalPatternMatch::Unknown` во вложенном поле. Повторный обход всех arms с `None` ошибочно делал доказанно несовместимую внешнюю arm потенциально достижимой и мог выдавать ложный argument-dependent `E2107`.
+
+Исправление выполнено отдельным pre-7E corrective по `SPEC.md` 0.15.1: evaluator сохраняет частично известное значение и пропускает только доказанный `Mismatch`, не меняя pattern-matrix analysis или definition-time static checks. Добавлены PCM/state regressions для `X/Y`, direct calls, deeper constructors, binding/wildcard и reachable/static diagnostic controls. Это изменение не входило в исходную acceptance 7B; результаты §14–15 сохранены как исторические. Фактическая приёмка находится в [`stage-pre-7e-corrective.md`](stage-pre-7e-corrective.md).

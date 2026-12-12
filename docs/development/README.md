@@ -25,9 +25,9 @@
 
 Завершены этапы 0, 1, 1A, 2, 3, 4, 5, 5D и 6 по `SPEC.md` 0.8.0, а также corrective 6H по `SPEC.md` 0.10.0 и ADR 0021. Реализован production path `source → Typed AST → IR → bytecode → block VM → WAV`, включая пользовательские функции, naive/PolyBLEP-осцилляторы, arithmetic builtins, `Stereo`/`pan`, deterministic noise, one-pole/RBJ lowpass, static-seconds `delay` и `feedback`. 6H добавил structural/resource budgets, стабильный thread-isolated allocation harness, buffered PCM16/flush и poisoned-until-reset VM contract.
 
-Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Приёмка 6H — 316 integration + 5 allocation tests (321 total) в debug и release, 0 failed/ignored, 35/35 повторов allocation modes. Это подтверждает конкретные measured scenarios и не является универсальной гарантией для будущих hosts.
+Историческая приёмка этапа 6 зафиксировала 297 integration + 3 allocation tests (300 total). Приёмка 6H — 316 integration + 5 allocation tests (321 total) в debug и release, 0 failed/ignored, 35/35 повторов allocation modes. Это подтверждает конкретные measured scenarios и не является универсальной гарантией для будущих hosts. **6H implementation завершена, но commit-bound after-benchmark остаётся открытым release-blocking пунктом Core 0.1 RC; опубликованные working-tree числа не являются current-HEAD performance evidence.**
 
-**6H, 7A, 7B, 7C, corrective 7C.1 и 7D завершены; следующий и только текущий production-этап — 7E.** Для него требуются отдельная задача и allowlist. Minimal modules реализованы по `SPEC.md` 0.11.0 и ADR 0022: parser/loader/sema/lowering, explicit CLI filesystem provider, aggregate budgets и cross-file origins проходят полный DoD. Debug и release приёмка 7A — 348 integration + 5 allocation tests, 0 failed/ignored. Основной отчёт: [`stages/stage-07a-minimal-modules.md`](stages/stage-07a-minimal-modules.md). Отчёт 6H находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
+**6H, 7A, 7B, 7C, corrective 7C.1, 7D и post-review pre-7E corrective завершены; следующий и только текущий production-этап — 7E.** До него отдельная [`backend/ownership spike-задача`](tasks/pre-7e-backend-ownership-spike.md) должна дать go/no-go компилирующимся harness. Для production 7E требуются отдельная задача и allowlist. Minimal modules реализованы по `SPEC.md` 0.11.0 и ADR 0022: parser/loader/sema/lowering, explicit CLI filesystem provider, aggregate budgets и cross-file origins проходят полный DoD. Debug и release приёмка 7A — 348 integration + 5 allocation tests, 0 failed/ignored. Основной отчёт: [`stages/stage-07a-minimal-modules.md`](stages/stage-07a-minimal-modules.md). Отчёт 6H находится в [`stages/stage-06h-reliability-and-release-foundations.md`](stages/stage-06h-reliability-and-release-foundations.md).
 
 7B завершён по `SPEC.md` 0.12.0 и ADR 0023: nominal records/variants, nested exhaustive graph-construction `match`, selected-only erased lowering и bounded pattern analysis реализованы. Structured CLI/WAV, Stack/Parallel analytic audio и debug/release acceptance на **395 integration + 6 allocation tests (401 total)**, 0 failed/ignored, задокументированы в [`stages/stage-07b-structured-graph-construction.md`](stages/stage-07b-structured-graph-construction.md).
 
@@ -35,7 +35,9 @@
 
 Corrective 7C.1 завершён по `SPEC.md` 0.14.0 и ADR 0026: root-relative `stdlib/**` и embedded canonical CLI provider работают из entry и nested modules в arbitrary physical roots. Identical canonical files допустимы, differing/local unknown conflicts получают `E2204`. Debug/release acceptance — **416 integration + 7 allocation tests (423 total)**, 0 failed/ignored. Отчёт: [`stages/stage-07c1-canonical-stdlib-provider.md`](stages/stage-07c1-canonical-stdlib-provider.md).
 
-Этап 7D завершён по `SPEC.md` 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent borrowing Engines и explicit `render_offline` работают через общий VM path. Canonical `linen render` и совместимый `run` сохраняют WAV/diagnostics/atomic output; compile/create/steady-state allocations измерены отдельно. Debug/release acceptance — **431 integration + 8 allocation tests (439 total)**, 0 failed/ignored. Отчёт: [`stages/stage-07d-executable-engine-offline-host.md`](stages/stage-07d-executable-engine-offline-host.md).
+Этап 7D завершён по `SPEC.md` 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent borrowing Engines и explicit `render_offline` работают через общий VM path. Canonical `linen render` и совместимый `run` сохраняют WAV/diagnostics/atomic output; compile/create/steady-state allocations измерены отдельно. Историческая acceptance записала **431 integration + 8 allocation tests (439 total)**; dated erratum в [`stage-07d report`](stages/stage-07d-executable-engine-offline-host.md) документирует фактический audited debug результат **432 + 8 = 440** и причину расхождения.
+
+Post-review pre-7E corrective завершён по `SPEC.md` 0.15.1. Partially-known nested match сохраняет известные constraints и исключает только proven `Mismatch` при argument-dependent evaluation; новые over-budget dependencies получают `E1105`/`E1106` до provider read. Debug/release acceptance — **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Отчёт: [`stages/stage-pre-7e-corrective.md`](stages/stage-pre-7e-corrective.md).
 
 Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
 
@@ -48,7 +50,8 @@ Roadmap: **7A–7G → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, н
 - [этап 5](stages/stage-05-basic-oscillators-stereo.md), [5D](stages/stage-05d-polyblep-anti-aliasing.md), [этап 6](stages/stage-06-filters-delay-feedback.md);
 - [корректирующий этап 6H](stages/stage-06h-reliability-and-release-foundations.md);
 - [этап 7A](stages/stage-07a-minimal-modules.md), [этап 7B](stages/stage-07b-structured-graph-construction.md), [этап 7C](stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1](stages/stage-07c1-canonical-stdlib-provider.md);
-- [этап 7D](stages/stage-07d-executable-engine-offline-host.md).
+- [этап 7D](stages/stage-07d-executable-engine-offline-host.md);
+- [post-review pre-7E corrective](stages/stage-pre-7e-corrective.md).
 
 ## Цикл работы
 

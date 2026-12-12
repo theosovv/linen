@@ -8,7 +8,7 @@
 - Дата: 2026-12-11
 - Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.15.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution ADR 0024–0027
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1 и 7D завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, preallocated `Engine` и offline `render` реализованы. Следующий production-этап 7E требует отдельной задачи и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D и post-review pre-7E corrective завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, preallocated `Engine` и offline `render` реализованы. Production 7E предшествует отдельная backend/ownership spike-задача и требует собственной задачи и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
@@ -1143,7 +1143,7 @@ regression test по согласованию и опиши необходимо
     вместе с соответствующей функциональностью и ADR.
 ```
 
-Исторический объём 1A–7D находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B, numeric/stdlib gate 7C, canonical provider 7C.1 и execution/offline host 7D завершены; следующий production-этап — 7E. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
+Исторический объём 1A–7D находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B, numeric/stdlib gate 7C, canonical provider 7C.1, execution/offline host 7D и post-review pre-7E corrective завершены; production 7E предшествует отдельная backend/ownership spike-задача. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
 
 ## 14. ADR, которые понадобятся позднее
 
@@ -1167,11 +1167,16 @@ regression test по согласованию и опиши необходимо
 
 ## 15. Итоговое правило
 
-**Reliability 6H и gates 7A–7D завершены; executable/Engine и offline host разделены по ADR 0027. Следующий этап 7E добавляет reference realtime host, а не package ecosystem. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
+**Reliability 6H implementation, gates 7A–7D и post-review pre-7E corrective завершены; executable/Engine и offline host разделены по ADR 0027. Production 7E предшествует отдельная backend/ownership spike-задача. Commit-bound 6H after-benchmark остаётся открытым пунктом Core 0.1 RC. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
 
 После initial source stdlib и Engine последовательность ведёт к realtime/optimizer/migration и FM reference programs в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
 
 ## Changelog
+
+### 0.7 — 2026-12-12
+
+- Post-review pre-7E corrective завершён по `SPEC.md` 0.15.1: partially-known nested match сохраняет known constraints, а новые over-budget dependencies отклоняются до provider read. Исходные 7A/7B/7D acceptance records сохранены с post-review addenda/erratum.
+- Debug/release acceptance — **440 integration + 8 allocation tests (448 total)**, 0 failed/ignored. Production 7E предшествует отдельная [`backend/ownership spike-задача`](development/tasks/pre-7e-backend-ownership-spike.md); commit-bound 6H after-benchmark остаётся открытым Core 0.1 RC item.
 
 ### 0.6 — 2026-12-11
 

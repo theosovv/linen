@@ -1104,6 +1104,101 @@ fn spec_4_6_regression_nested_unknown_variant_does_not_select_a_value() {
 }
 
 #[test]
+fn spec_4_6_regression_partially_known_match_prunes_only_proven_mismatch() {
+    let source = include_str!("../fixtures/regression/stage-07b-partially-known-match.ln");
+    for (output, expected) in [
+        ("wrap(X)", 0.0),
+        ("wrap(Y)", 1.0),
+        ("choose(A { inner: X }, -1)", 0.0),
+        ("choose(A { inner: Y }, -1)", 1.0),
+    ] {
+        let concrete = source.replacen("let out = wrap(X);", &format!("let out = {output};"), 1);
+        let program = compile_ok(&concrete);
+        assert_eq!(common::vm_values(&program), vec![expected; 48]);
+        assert!(
+            !program
+                .ir
+                .nodes
+                .iter()
+                .any(|node| matches!(node.op, NodeOp::Noise { .. }))
+        );
+        assert_eq!(program.bytecode.state_count, 0);
+    }
+
+    let direct_b = source.replacen("let out = wrap(X);", "let out = choose(B, -1);", 1);
+    let diagnostic = source_error(&direct_b);
+    assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
+    let seed = direct_b.find("noise(seed)").unwrap() + "noise(".len();
+    assert_primary_at(&diagnostic, 0, seed, "seed".len());
+    assert_eq!(diagnostic.secondary().len(), 1);
+    let call = direct_b.rfind("choose(B, -1)").unwrap();
+    assert_eq!(
+        diagnostic.secondary()[0].span(),
+        span(source_id(), call, call + "choose(B, -1)".len())
+    );
+}
+
+#[test]
+fn spec_4_6_regression_partially_known_match_preserves_deep_constraints() {
+    let source = concat!(
+        "type Leaf = | X | Y; ",
+        "type Middle = | P { leaf: Leaf } | Q; ",
+        "type Outer = | A { middle: Middle } | B; ",
+        "let choose = (outer: Outer, seed: Float): Sig => match outer { ",
+        "| A { middle: P { leaf: X } } => 0, ",
+        "| A { middle: P { leaf: Y } } => 1, ",
+        "| A { middle: Q } => 2, ",
+        "| B => noise(seed), }; ",
+        "let wrap = (leaf: Leaf): Sig => ",
+        "choose(A { middle: P { leaf: leaf } }, -1); ",
+        "let out = wrap(X); render 1ms;"
+    );
+    for (leaf, expected) in [("X", 0.0), ("Y", 1.0)] {
+        let concrete = source.replacen("wrap(X)", &format!("wrap({leaf})"), 1);
+        let program = compile_ok(&concrete);
+        assert_eq!(common::vm_values(&program), vec![expected; 48]);
+        assert_eq!(program.bytecode.state_count, 0);
+    }
+}
+
+#[test]
+fn spec_4_6_regression_partially_known_match_binding_retains_known_constructor() {
+    let source = concat!(
+        "type Inner = | X | Y; type Outer = | A { inner: Inner } | B; ",
+        "let choose = (outer: Outer, seed: Float): Sig => match outer { ",
+        "| A { inner: X } => 0, ",
+        "| other => match other { ",
+        "| A { inner: Y } => 1, ",
+        "| B => noise(seed), ",
+        "| _ => 0, }, }; ",
+        "let wrap = (inner: Inner): Sig => choose(A { inner: inner }, -1); ",
+        "let out = wrap(X); render 1ms;"
+    );
+    for (inner, expected) in [("X", 0.0), ("Y", 1.0)] {
+        let concrete = source.replacen("wrap(X)", &format!("wrap({inner})"), 1);
+        let program = compile_ok(&concrete);
+        assert_eq!(common::vm_values(&program), vec![expected; 48]);
+        assert_eq!(program.bytecode.state_count, 0);
+    }
+}
+
+#[test]
+fn spec_4_6_regression_partially_known_match_keeps_reachable_and_static_errors() {
+    let source = include_str!("../fixtures/regression/stage-07b-partially-known-match.ln");
+    let reachable = source.replace("| A { inner: Y } => 1,", "| A { inner: Y } => noise(seed),");
+    let diagnostic = source_error(&reachable);
+    assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
+    let seed = reachable.find("noise(seed)").unwrap() + "noise(".len();
+    assert_primary_at(&diagnostic, 0, seed, "seed".len());
+
+    let source_independent = source.replace("noise(seed)", "noise(-1)");
+    let diagnostic = source_error(&source_independent);
+    assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
+    let invalid = source_independent.find("noise(-1)").unwrap() + "noise(".len();
+    assert_primary_at(&diagnostic, 0, invalid, "-1".len());
+}
+
+#[test]
 fn spec_5_18_regression_uncovered_witness_does_not_expand_unconstrained_fields() {
     let source = include_str!("../fixtures/regression/stage-07b-compact-witness.ln");
     let diagnostic = source_error(source);
