@@ -1,11 +1,11 @@
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 use crate::{
     Diagnostic,
     bytecode::Bytecode,
     ir::{self, Graph},
     sema::TypedProgram,
-    vm::{Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError},
+    vm::{SharedBytecode, Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -198,9 +198,37 @@ impl ExecutableProgram {
     pub fn create_engine(&self, config: EngineConfig) -> Result<Engine<'_>, EngineCreateError> {
         Engine::from_compiled(&self.program, config)
     }
+
+    pub fn create_owned_engine(
+        self: &Arc<Self>,
+        config: EngineConfig,
+    ) -> Result<OwnedEngine, EngineCreateError> {
+        OwnedEngine::from_executable(Arc::clone(self), config)
+    }
+}
+
+impl SharedBytecode for ExecutableProgram {
+    fn bytecode(&self) -> &Bytecode {
+        &self.program.bytecode
+    }
 }
 
 pub type EngineRuntimeError = VmRuntimeError;
+
+fn validate_engine_config(
+    program: &CompiledProgram,
+    config: EngineConfig,
+) -> Result<(), EngineCreateError> {
+    config.validate()?;
+    if config.sample_rate != program.config.sample_rate {
+        return Err(EngineCreateError::SampleRateMismatch {
+            program: program.config.sample_rate,
+            requested: config.sample_rate,
+        });
+    }
+    ir::verify_delay_budget(&program.ir, config.max_delay_buffer_bytes)?;
+    Ok(())
+}
 
 /// Preallocated execution state borrowing one immutable compiled program.
 #[derive(Debug)]
@@ -215,14 +243,7 @@ impl<'program> Engine<'program> {
         program: &'program CompiledProgram,
         config: EngineConfig,
     ) -> Result<Self, EngineCreateError> {
-        config.validate()?;
-        if config.sample_rate != program.config.sample_rate {
-            return Err(EngineCreateError::SampleRateMismatch {
-                program: program.config.sample_rate,
-                requested: config.sample_rate,
-            });
-        }
-        ir::verify_delay_budget(&program.ir, config.max_delay_buffer_bytes)?;
+        validate_engine_config(program, config)?;
         let vm = Vm::new(&program.bytecode, config.into())?;
         Ok(Self {
             program,
@@ -233,6 +254,49 @@ impl<'program> Engine<'program> {
 
     pub const fn program(&self) -> &'program CompiledProgram {
         self.program
+    }
+
+    pub const fn config(&self) -> EngineConfig {
+        self.config
+    }
+
+    pub const fn sample_index(&self) -> u64 {
+        self.vm.sample_index()
+    }
+
+    pub fn reset(&mut self) {
+        self.vm.reset();
+    }
+
+    pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
+        self.vm.render_into(output)
+    }
+}
+
+/// Preallocated execution state with shared ownership of its immutable executable.
+#[derive(Debug)]
+pub struct OwnedEngine {
+    program: Arc<ExecutableProgram>,
+    vm: Vm<'static>,
+    config: EngineConfig,
+}
+
+impl OwnedEngine {
+    fn from_executable(
+        program: Arc<ExecutableProgram>,
+        config: EngineConfig,
+    ) -> Result<Self, EngineCreateError> {
+        validate_engine_config(&program.program, config)?;
+        let vm = Vm::new_owned(Arc::clone(&program), config.into())?;
+        Ok(Self {
+            program,
+            vm,
+            config,
+        })
+    }
+
+    pub fn program(&self) -> &CompiledProgram {
+        self.program.as_compiled()
     }
 
     pub const fn config(&self) -> EngineConfig {

@@ -3,7 +3,7 @@
 //! Public library facade for linen.
 //!
 //! The crate provides structured diagnostics, source-aware compilation and
-//! unstable compiler, block VM and offline rendering representations.
+//! unstable compiler, block VM, offline rendering and reference realtime host APIs.
 //!
 //! ```
 //! use linen::{Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan};
@@ -29,6 +29,7 @@ pub mod dsp;
 pub mod engine;
 pub mod ir;
 pub mod module;
+pub mod realtime;
 pub mod render;
 pub mod sema;
 pub mod source;
@@ -47,9 +48,13 @@ pub use diagnostic::{
 };
 pub use engine::{
     CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineRuntimeError,
-    ExecutableProgram, RenderConfig, RenderConfigError,
+    ExecutableProgram, OwnedEngine, RenderConfig, RenderConfigError,
 };
 pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};
+pub use realtime::{
+    CallbackError, CallbackMonitor, CallbackStats, RealtimeCallback, RealtimeDevice, RealtimeError,
+    RealtimeReport, RealtimeStream,
+};
 pub use render::{RenderError, RenderReport, render, render_offline};
 pub use source::{InvalidSpan, LineColumn, SourceFile, SourceId, SourceMap, SourceSpan};
 pub use syntax::Program;

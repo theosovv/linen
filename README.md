@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, and the post-review **pre-7E corrective** are complete. The implemented path is `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV`, including the explicitly imported embedded source stdlib and canonical offline `render`. The next production stage is **7E**, preceded by a separate backend/ownership spike, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, and **7E** are complete. The implemented paths are `source set → Typed module graph → IR → bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, and continuous `play` until Ctrl+C. The next production stage is **7F**, and **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -38,7 +38,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 
 ## What works today
 
-- A Rust library and binary in one package, currently with no external Rust dependencies.
+- A Rust library and binary in one package, with pinned CPAL and Ctrl+C dependencies confined to the realtime host/CLI boundary.
 - Source-aware tokens, AST, Typed AST, IR, bytecode, and diagnostics using `SourceId`, `SourceMap`, and `SourceSpan`.
 - Multi-file source sets with one entry, explicit `use "path.ln" as alias` namespace imports, `export let`, canonical importer-relative paths, deterministic loading, and cross-file origins.
 - Unicode-aware source locations, deterministic map-local source IDs, and explicit `CompileSession` ownership.
@@ -46,7 +46,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - Nominal record and variant declarations, `export type`, exact-field constructors and patterns, exhaustive graph-construction `match`, bounded pattern analysis, and static structured configuration with erased tags and containers.
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
-- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, and explicit `render_offline` over the shared VM execution path.
+- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks over the shared VM execution path.
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
@@ -54,7 +54,7 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
-- `linen check`, canonical `linen render`, and the fully compatible `linen run` alias, including filesystem module loading, configurable sample rate/block size/render limit and atomic output publication.
+- `linen check`, canonical `linen render`, the fully compatible `linen run` alias, and continuous `linen play`, including filesystem module loading, configurable sample rate/block size/render limit, atomic offline output, exact f32/rate/channel device negotiation, Ctrl+C cleanup, source-aware runtime errors, and xrun/underrun reporting.
 - Integration, differential, property, compatibility, allocation, doctest, formatting, lint, and documentation checks, plus an independent test-only reference implementation.
 
 The stage-6 acceptance report recorded **297 integration tests + 3 allocation tests**. Those are historical baseline results, not a substitute for the corrective reliability work below.
@@ -83,12 +83,14 @@ The historical 7D acceptance recorded **431 integration + 8 allocation tests (43
 
 The post-review pre-7E corrective debug and release suites each passed **440 integration + 8 allocation tests (448 total)** with no failed or ignored tests. It preserves known constraints in partially-known nested matches and rejects new over-budget dependencies before provider reads. See the [corrective report](docs/development/stages/stage-pre-7e-corrective.md).
 
-The [backend/ownership spike](docs/development/tasks/pre-7e-backend-ownership-spike.md) is a separate go/no-go task before production 7E. Not implemented yet: `play`, audio-device output, optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. No production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+Stage **7E** is complete under SPEC 0.16.0 and ADR 0028. The backend/ownership spike proved CPAL 0.18.2 callback bounds and the original borrowing `E0521`, then Arc-backed `OwnedEngine` passed the compiling CPAL harness. Fake-device/offline parity, variable/oversized partitions, reset/restart, first-error preservation, xrun/fatal policies, and allocation checks pass. Debug and release each recorded **453 integration + 9 allocation tests (462 total)**, with no failed or ignored tests. The user-confirmed audible RT-01 ran on Linux/ALSA with f32 stereo at 48 kHz/128 frames and clean Ctrl+C; the report contains the release callback timing distribution and its working-tree limitation. See the [7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
+
+Not implemented yet: optimizer passes, gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
 - [`rustup`](https://rustup.rs/) for the pinned toolchain in [`rust-toolchain.toml`](rust-toolchain.toml).
-- No external Rust dependencies are currently declared.
+- CPAL 0.18.2 and Ctrl+C 3.5.4 are pinned through `Cargo.lock`. Linux CPAL builds require ALSA development files (`libasound2-dev` on Debian/Ubuntu); CI installs them explicitly.
 
 Do not update the toolchain independently of an infrastructure task.
 
@@ -137,13 +139,14 @@ linen render input.ln --output output.wav
 linen render input.ln --output output.wav --sample-rate 48000 --block-size 128
 linen render input.ln --output output.wav --max-seconds 600 --force
 linen run input.ln --output output.wav  # compatible alias for render
+linen play input.ln --sample-rate 48000 --block-size 128  # continuous until Ctrl+C
 ```
 
 A successful `check` is silent. A successful `render` or `run` prints the output path, frame count, sample rate, and duration without a compatibility warning. The Beep example creates a `44 + 2 × 96000 = 192044`-byte mono PCM16 WAV.
 
 `--force` is required to replace an existing destination. Source, runtime, or I/O failure removes the temporary file and preserves the previous destination. Source diagnostics use logical file names rather than absolute paths. Exit codes are `1` for source/render errors, `2` for usage/config/I/O errors, and `3` for internal renderer/compiler invariants.
 
-`linen play` and audio-device output remain the target of 7E. `run` retains the existing flags, report, diagnostics, exit codes, and atomic publication as an alias of `render`.
+`linen play` uses the default output device only when it supports interleaved f32 with the exact executable sample rate and channel count; it performs no resampling or channel conversion. Playback continues until Ctrl+C regardless of the declared offline `render` duration. Clean Ctrl+C exits 0 with callback/frame/xrun counters, DSP failures return the original `E4001` with exit 1, and realtime host/configuration failures use `E4006` with exit 2. `run` retains the existing flags, report, diagnostics, exit codes, and atomic publication as an alias of `render`.
 
 ## Library API overview
 
@@ -151,8 +154,9 @@ The unstable Rust API currently exposes:
 
 - `check(source)` and `check_with_config`, returning a `CheckOutcome` that owns its `SourceMap`;
 - `compile_executable(source, RenderConfig)` and module/provider variants, returning an opaque validated `ExecutableProgram` with an owning source/symbol outcome;
-- `ExecutableProgram::create_engine(EngineConfig)` for a preallocated borrowing `Engine`;
-- `Engine::render_into(&mut [f32])`, `reset()`, configuration, and absolute frame metadata;
+- `ExecutableProgram::create_engine(EngineConfig)` for a preallocated borrowing `Engine`, and `create_owned_engine` on `Arc<ExecutableProgram>` for a `Send + 'static` `OwnedEngine`;
+- `Engine`/`OwnedEngine::render_into(&mut [f32])`, `reset()`, configuration, and absolute frame metadata;
+- `RealtimeCallback` for shared fake-device/CPAL rendering, plus `RealtimeDevice`/`RealtimeStream` for exact output negotiation, lifecycle, and reports;
 - `render_offline(&mut engine, writer, max_output_seconds)` for streaming WAV through `std::io::Write`;
 - lower-level `compile`, `CompiledProgram`, `create_vm`, and the compatibility `render(&program, writer)` wrapper for existing verifier/VM tests and callers.
 
@@ -160,7 +164,7 @@ The unstable Rust API currently exposes:
 
 After a dispatch runtime error, Engine and direct VM callers must call `reset()` before any retry, including an empty block; pre-dispatch block-size/layout errors do not poison execution. Engines are continuous streams: the offline host limits output to the declared `render` frames, while a fresh render from initial state requires reset or another Engine.
 
-`SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist. `ExecutableProgram → Engine → hosts` is the current execution boundary; realtime device support remains assigned to 7E.
+`SourceId` values are meaningful only with the `SourceMap` that created them or an identical copy. Independent maps may issue equal IDs. Source-level outcomes retain their sources and symbols so independent results can coexist. `ExecutableProgram → Engine → hosts` is the current execution boundary; offline and realtime hosts share the same VM semantics.
 
 ## Roadmap to Core 0.1.0
 
@@ -174,8 +178,8 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **7C — Kernel/numeric/stdlib gate** | **Complete** | DSP inventory, `f64` phase/fused numeric ADR, initial `mixing` stdlib and shadowing |
 | **7C.1 — Canonical stdlib provider** | **Complete** | Root-relative stdlib imports, embedded CLI provider, reserved-namespace diagnostics |
 | **7D — Executable/Engine/offline host** | **Complete** | Opaque validated executable, preallocated Engine, canonical `render`, compatible `run`, WAV through shared execution |
-| **7E — Minimal realtime output** | **Next; specified, not implemented** | Target `play`, one reference backend, fake-device parity, audible RT-01 |
-| **7F — Baseline optimizer** | Specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
+| **7E — Minimal realtime output** | **Complete** | CPAL `play`, OwnedEngine, fake-device parity, audible RT-01, lifecycle/xrun/allocation/benchmark acceptance |
+| **7F — Baseline optimizer** | Next; specified, not implemented | Correctness-first, differential-tested, measured optimization slices |
 | **7G — Dual source DSP migration** | Specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
 | **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
 | **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
@@ -205,8 +209,9 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
 - [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).
 - [Completed stage 7D report](docs/development/stages/stage-07d-executable-engine-offline-host.md).
+- [Completed stage 7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution ADR 0024–0027.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime ADR 0024–0028.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

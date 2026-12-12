@@ -4,11 +4,11 @@
 > Minimal modules и начальная source stdlib входят в Core 0.1.0 после 6H/7A; package manager, registry и device distribution остаются post-0.1. Это **не задание реализовывать их без отдельного этапа и allowlist**.
 > Продуктовая концепция Explainable FM находится в `docs/explainable-fm.md` и не заменяется этим документом.
 
-- Версия: 0.6
+- Версия: 0.8
 - Дата: 2026-12-11
-- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.15.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution ADR 0024–0027
+- Статус: архитектурные ограничения и дорожная карта; решения интегрированы в `SPEC.md` 0.16.0, direction ADR 0018–0020, detailed module ADR 0022 и numeric/stdlib/execution/realtime ADR 0024–0028
 - Основной документ: `SPEC.md`
-- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D и post-review pre-7E corrective завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, preallocated `Engine` и offline `render` реализованы. Production 7E предшествует отдельная backend/ownership spike-задача и требует собственной задачи и allowlist
+- Текущая реализация: этапы 0–6, corrective 6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective и 7E завершены; root-relative `stdlib/**`, embedded canonical CLI provider, opaque `ExecutableProgram`, borrowing/Arc-owned preallocated Engines, offline `render` и reference CPAL `play` реализованы. Следующий production-этап — 7F по собственной задаче и allowlist
 - Основной принцип разработки: человек пишет ядро; агенты — тесты, fixtures, генераторы и явно разрешённый бойлерплейт
 
 ## 0. Главный вывод
@@ -1143,7 +1143,7 @@ regression test по согласованию и опиши необходимо
     вместе с соответствующей функциональностью и ADR.
 ```
 
-Исторический объём 1A–7D находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B, numeric/stdlib gate 7C, canonical provider 7C.1, execution/offline host 7D и post-review pre-7E corrective завершены; production 7E предшествует отдельная backend/ownership spike-задача. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
+Исторический объём 1A–7D находится в соответствующих `docs/development/stages/` reports. Corrective 6H, modules 7A, structured graphs 7B, numeric/stdlib gate 7C, canonical provider 7C.1, execution/offline host 7D, post-review pre-7E corrective и realtime host 7E завершены; следующий production-этап — 7F. Package/registry/device distribution остаются post-0.1 направлениями. Ни одно перечисление не является самостоятельным разрешением на работу.
 
 ## 14. ADR, которые понадобятся позднее
 
@@ -1160,18 +1160,24 @@ regression test по согласованию и опиши необходимо
 7. Package archive security limits.
 8. Device package format/verification и embedded VM compatibility.
 9. Точный PM contract поверх ADR 0024 в 8B.
-10. Reference realtime backend и callback/host lifecycle в 7E.
-11. Inspection/explanation metadata versioning и machine-readable output в 9C.
+10. Inspection/explanation metadata versioning и machine-readable output в 9C.
+
+Reference realtime backend и callback/host lifecycle приняты и реализованы в 7E через ADR 0028: CPAL 0.18.2, Arc-backed OwnedEngine и continuous `play` до Ctrl+C.
 
 `ExecutableProgram`/`Engine` exact API и CLI compatibility уже приняты и реализованы в 7D по ADR 0027.
 
 ## 15. Итоговое правило
 
-**Reliability 6H implementation, gates 7A–7D и post-review pre-7E corrective завершены; executable/Engine и offline host разделены по ADR 0027. Production 7E предшествует отдельная backend/ownership spike-задача. Commit-bound 6H after-benchmark остаётся открытым пунктом Core 0.1 RC. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
+**Reliability 6H implementation, gates 7A–7E и post-review pre-7E corrective завершены; executable/Engine, offline host и reference realtime host разделены по ADR 0027/0028. Commit-bound 6H after-benchmark и текущий 7E commit-bound release evidence остаются пунктами Core 0.1 RC. Каждый compiler stage обязан работать с явным источником, явным контекстом, стабильными resolved IDs и детерминированным поведением. Explainable FM проверяет Core и не создаёт параллельный runtime.**
 
 После initial source stdlib и Engine последовательность ведёт к realtime/optimizer/migration и FM reference programs в Core 0.1.0, затем к FM Lab/standalone и лишь при реальном distribution consumer — к packages, lockfile, registry и embedded artifacts. Это не должно превратить разработку в бесконечное проектирование инфраструктуры.
 
 ## Changelog
+
+### 0.8 — 2026-12-12
+
+- Этап 7E завершён по `SPEC.md` 0.16.0 и ADR 0028: backend/ownership spike дал go, Arc-backed OwnedEngine, CPAL `play`, fake-device/offline parity, callback allocations, Ctrl+C/error/xrun lifecycle и audible RT-01 приняты.
+- Debug/release acceptance — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Release callback benchmark и его uncommitted-working-tree limitation задокументированы в stage report. Следующий production-этап — 7F.
 
 ### 0.7 — 2026-12-12
 

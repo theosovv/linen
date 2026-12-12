@@ -1,6 +1,6 @@
 # Pre-7E — backend/ownership spike
 
-- Статус: запланирована как отдельная подготовительная задача; не является началом или завершением production 7E.
+- Статус: завершена 2026-12-12; **go** для production 7E по ADR 0028. Фактическая приёмка 7E записана отдельно.
 - Исполнитель: агент по отдельному явному поручению после pre-7E corrective.
 - Основные контракты: `SPEC.md` §5.8.1–5.8.2, §9 (7E), §10.1–10.2; ADR 0020 и 0027.
 
@@ -49,13 +49,13 @@ Production-код вне перечисленных файлов, `src/main.rs`,
 
 ## Критерии приёмки
 
-- [ ] Backend/version и фактические callback/device/stream bounds задокументированы.
-- [ ] Ownership схема доказана компилирующимся кодом для нескольких независимых instances.
-- [ ] Fake-callback parity/reset/errors/partitions и allocation checks прошли.
-- [ ] Нужный minimal Core API change принят через SPEC/ADR до кода либо задокументировано, что он не требуется.
-- [ ] Existing offline API, diagnostics и WAV compatibility сохранены либо отдельно согласованы.
-- [ ] Временные spike-файлы удалены; production dependencies/placeholders отсутствуют.
-- [ ] Записаны ограничения, real-device/audible status и go/no-go для production 7E.
+- [x] Backend/version и фактические callback/device/stream bounds задокументированы.
+- [x] Ownership схема доказана компилирующимся кодом для нескольких независимых instances.
+- [x] Fake-callback parity/reset/errors/partitions и allocation checks прошли.
+- [x] Нужный minimal Core API change принят через SPEC/ADR до кода либо задокументировано, что он не требуется.
+- [x] Existing offline API, diagnostics и WAV compatibility сохранены либо отдельно согласованы.
+- [x] Временные spike-файлы удалены; production dependencies/placeholders отсутствуют.
+- [x] Записаны ограничения, real-device/audible status и go/no-go для production 7E.
 
 ## Обязательные команды
 
@@ -75,4 +75,10 @@ Allocation suite повторяется в default, serial и isolated modes. Р
 
 ## Отчёт об исполнении
 
-Заполняется только фактическими результатами отдельной задачи. Этот план не является evidence работающего backend, ownership scheme или production 7E.
+- Выбраны `cpal = "=0.18.2"` и `ctrlc = "=3.5.4"`; MSRV совместимы с Rust 1.99.1. CPAL data callback имеет `FnMut(&mut [T], &OutputCallbackInfo) + Send + 'static`, error callback — `FnMut(cpal::Error) + Send + 'static`. `ErrorKind::Xrun` и negotiated buffer query подтверждены фактическим source/API.
+- Внешний harness в ignored `target/tmp/pre-7e-backend-ownership-spike/` сначала собрал dummy CPAL callback и незапущенный stream. Reference device сообщил `F32`, 2 channels, 48 000 Hz, range 16..=262144; `Fixed(128)` дал negotiated 128 и корректный drop. ALSA documentation/source подтверждает, что actual callback может отличаться от requested fixed size.
+- Перемещение borrowing `Engine` в callback воспроизвело `E0521: borrowed data escapes outside of function`. После фиксации ADR 0028 добавлен минимальный Arc-backed `OwnedEngine` рядом с borrowing API; положительный harness подтвердил `Send + 'static`, реальную callback-сигнатуру, independent instances, reset/errors и drop order без unsafe/leak/global/deep clone.
+- Fake-callback fixed/variable/empty/partial/oversized partitions совпали bitwise с отдельным borrowing/offline Engine; constant/sine vectors и poison/reset прошли. Thread-isolated external allocation harness дал **0 allocations** для measured owned callback render/reset после warmup. Production integration позднее расширил эти проверки на общий RealtimeCallback и error paths.
+- Backend ограничения и production scope записаны в ADR 0028: exact f32/rate/channels, bounded chunking, nonfatal xrun, terminal DSP/fatal host errors, pause/drop cleanup и fresh start. Hot reload получает совместимую shared immutable ownership основу, но не реализуется и не получает нового contract.
+- Итоговый интегрированный набор 7E: debug/release по **453 integration + 9 allocation = 462**, 0 failed/ignored; fmt/clippy/doctest/rustdoc/diff успешны, allocations дополнительно прошли 5 default + 5 serial + 9 isolated runs. Полный отчёт, audible RT-01 и benchmark находятся в `../stages/stage-07e-minimal-realtime-output.md`.
+- Временные manifests/source/lock/binaries/output удалены. Spike сам не завершал production 7E; production host и audible acceptance выполнены и задокументированы отдельной задачей.

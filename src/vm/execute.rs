@@ -1,4 +1,4 @@
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, sync::Arc};
 
 use crate::{
     bytecode::{
@@ -12,9 +12,28 @@ use crate::{
 
 use super::{VmConfig, VmConfigError, state::NodeState};
 
+pub(crate) trait SharedBytecode: fmt::Debug + Send + Sync {
+    fn bytecode(&self) -> &Bytecode;
+}
+
+#[derive(Debug)]
+enum BytecodeSource<'program> {
+    Borrowed(&'program Bytecode),
+    Shared(Arc<dyn SharedBytecode>),
+}
+
+impl BytecodeSource<'_> {
+    fn get(&self) -> &Bytecode {
+        match self {
+            Self::Borrowed(program) => program,
+            Self::Shared(program) => program.bytecode(),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Vm<'program> {
-    program: &'program Bytecode,
+    program: BytecodeSource<'program>,
     config: VmConfig,
     scalar_registers: Vec<f64>,
     audio_registers: Vec<Vec<f32>>,
@@ -134,10 +153,26 @@ fn checked_allocation_bytes(count: usize, element_size: usize) -> Result<usize, 
     Ok(bytes)
 }
 
+impl Vm<'static> {
+    pub(crate) fn new_owned<P>(program: Arc<P>, config: VmConfig) -> Result<Self, VmCreateError>
+    where
+        P: SharedBytecode + 'static,
+    {
+        Self::from_source(BytecodeSource::Shared(program), config)
+    }
+}
+
 impl<'program> Vm<'program> {
     pub fn new(program: &'program Bytecode, config: VmConfig) -> Result<Self, VmCreateError> {
-        config.validate()?;
+        Self::from_source(BytecodeSource::Borrowed(program), config)
+    }
 
+    fn from_source(
+        source: BytecodeSource<'program>,
+        config: VmConfig,
+    ) -> Result<Self, VmCreateError> {
+        config.validate()?;
+        let program = source.get();
         let scalar_bytes =
             checked_allocation_bytes(program.scalar_register_count, size_of::<f64>())?;
         let audio_buffer_bytes = checked_allocation_bytes(config.block_size, size_of::<f32>())?;
@@ -236,7 +271,7 @@ impl<'program> Vm<'program> {
         }
 
         Ok(Self {
-            program,
+            program: source,
             config,
             scalar_registers,
             audio_registers,
@@ -247,7 +282,7 @@ impl<'program> Vm<'program> {
     }
 
     pub fn bytecode(&self) -> &Bytecode {
-        self.program
+        self.program.get()
     }
 
     pub const fn config(&self) -> VmConfig {
@@ -278,7 +313,8 @@ impl<'program> Vm<'program> {
             return Ok(());
         }
 
-        let channels = self.program.output.channels();
+        let program = self.program.get();
+        let channels = program.output.channels();
         if channels == 2 && !output.len().is_multiple_of(2) {
             return Err(VmRuntimeError::InvalidInterleavedBlock {
                 length: output.len(),
@@ -303,8 +339,7 @@ impl<'program> Vm<'program> {
             for sample_offset in 0..frames {
                 let sample_index = block_start + sample_offset as u64;
 
-                for (instruction_index, instruction) in self.program.instructions.iter().enumerate()
-                {
+                for (instruction_index, instruction) in program.instructions.iter().enumerate() {
                     match instruction {
                         Instruction::ConstScalar { dst, value } => {
                             self.scalar_registers[dst.index()] = *value;
@@ -581,7 +616,7 @@ impl<'program> Vm<'program> {
                             self.audio_registers[dst.index()][sample_offset] = value;
                         }
                         Instruction::SetOutput { src } => {
-                            let OutputLayout::Mono(output) = self.program.output else {
+                            let OutputLayout::Mono(output) = program.output else {
                                 panic!("verified mono output must have mono layout");
                             };
                             let value = self.audio_registers[src.index()][sample_offset];
@@ -594,7 +629,7 @@ impl<'program> Vm<'program> {
                             src_left,
                             src_right,
                         } => {
-                            let OutputLayout::Stereo { left, right } = self.program.output else {
+                            let OutputLayout::Stereo { left, right } = program.output else {
                                 panic!("verified stereo output must have stereo layout");
                             };
                             let left_value = self.audio_registers[src_left.index()][sample_offset];
@@ -616,7 +651,7 @@ impl<'program> Vm<'program> {
             return Err(error);
         }
 
-        match self.program.output {
+        match program.output {
             OutputLayout::Mono(register) => {
                 output.copy_from_slice(&self.audio_registers[register.index()][..frames]);
             }

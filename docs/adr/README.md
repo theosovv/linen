@@ -48,6 +48,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0025 — Kernel inventory, initial source stdlib и builtin shadowing](0025-kernel-stdlib-layout-and-shadowing.md); physical stdlib path/provider часть заменена решением 0026.
 - [0026 — canonical embedded stdlib и root-relative imports](0026-canonical-embedded-stdlib.md).
 - [0027 — opaque ExecutableProgram, borrowing Engine и совместимый offline CLI](0027-executable-engine-offline-host.md).
+- [0028 — CPAL reference backend, owned realtime Engine и fail-stop lifecycle](0028-cpal-realtime-owned-engine.md).
 
 ### Решения о направлении Core 0.1 и продукта
 

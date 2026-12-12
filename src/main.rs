@@ -7,11 +7,17 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread;
+use std::time::Duration;
 
 use linen::{
     CompileConfig, Diagnostic, EngineConfig, EngineCreateError, ErrorCode, ModuleCompileError,
-    ModuleError, ModulePath, ModuleProviderError, ModuleSourceProvider, RenderConfig,
-    RenderConfigError, SourceMap,
+    ModuleError, ModulePath, ModuleProviderError, ModuleSourceProvider, RealtimeDevice,
+    RealtimeError, RenderConfig, RenderConfigError, SourceMap,
 };
 
 const HELP: &str = concat!(
@@ -24,7 +30,8 @@ const HELP: &str = concat!(
     "  linen --version\n",
     "  linen check <input.ln>\n",
     "  linen render <input.ln> --output <output.wav> [--sample-rate <hz>] [--block-size <n>] [--max-seconds <n>] [--force]\n",
-    "  linen run <input.ln> --output <output.wav> [--sample-rate <hz>] [--block-size <n>] [--max-seconds <n>] [--force]\n"
+    "  linen run <input.ln> --output <output.wav> [--sample-rate <hz>] [--block-size <n>] [--max-seconds <n>] [--force]\n",
+    "  linen play <input.ln> [--sample-rate <hz>] [--block-size <n>]\n"
 );
 
 fn main() -> ExitCode {
@@ -47,9 +54,10 @@ fn main() -> ExitCode {
         [command, arguments @ ..] if command == "render" || command == "run" => {
             render_from_args(command, arguments)
         }
+        [command, arguments @ ..] if command == "play" => play_from_args(arguments),
         _ => {
             eprint!(
-                "error: expected --help, --version, check <input.ln>, or render/run <input.ln> --output <output.wav>\n\n{HELP}"
+                "error: expected --help, --version, check <input.ln>, render/run <input.ln> --output <output.wav>, or play <input.ln>\n\n{HELP}"
             );
             ExitCode::from(2)
         }
@@ -197,39 +205,7 @@ fn render_from_options(options: OfflineOptions) -> ExitCode {
         Err(error) => {
             drop(temporary_file);
             let _ = fs::remove_file(&temporary_path);
-            match error {
-                EngineCreateError::Diagnostic(diagnostic) => {
-                    return source_error(&outcome.sources, &diagnostic);
-                }
-                error @ (EngineCreateError::InvalidConfiguration(_)
-                | EngineCreateError::SampleRateMismatch { .. }) => {
-                    eprintln!("error[E4000]: {error}");
-                    return ExitCode::from(2);
-                }
-                EngineCreateError::VmCreate(linen::vm::VmCreateError::InvalidConfiguration(
-                    error,
-                )) => {
-                    eprintln!("error[E4000]: {error}");
-                    return ExitCode::from(2);
-                }
-                EngineCreateError::VmCreate(linen::vm::VmCreateError::SizeOverflow) => {
-                    eprintln!("error[E4002]: VM buffer sizes overflow usize");
-                    return ExitCode::from(2);
-                }
-                EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {
-                    requested,
-                    limit,
-                }) => {
-                    eprintln!(
-                        "error[E4005]: VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
-                    );
-                    return ExitCode::from(2);
-                }
-                error => {
-                    eprintln!("internal error: {error}");
-                    return ExitCode::from(3);
-                }
-            }
+            return engine_create_error(&outcome.sources, error);
         }
     };
 
@@ -299,6 +275,157 @@ fn render_from_options(options: OfflineOptions) -> ExitCode {
     println!("sample rate: {} Hz", report.sample_rate);
     println!("duration: {} s", report.duration_seconds);
     ExitCode::SUCCESS
+}
+
+fn play_from_args(arguments: &[OsString]) -> ExitCode {
+    let options = match PlayOptions::parse(arguments) {
+        Ok(options) => options,
+        Err(ArgumentError::Usage(message)) => {
+            eprint!("error: {message}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
+        Err(ArgumentError::InvalidNumber { option, value }) => {
+            eprintln!("error[E4000]: invalid numeric value '{value}' for {option}");
+            return ExitCode::from(2);
+        }
+        Err(ArgumentError::Config(error)) => {
+            eprintln!("error[E4000]: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    play_from_options(options)
+}
+
+fn play_from_options(options: PlayOptions) -> ExitCode {
+    let compile_config = CompileConfig::default();
+    let (logical_name, source) = match read_input(&options.input, compile_config.max_source_bytes) {
+        Ok(input) => input,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut provider = match FsModuleProvider::new(&options.input, &logical_name, source) {
+        Ok(provider) => provider,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    let outcome = {
+        let entry = provider.entry().clone();
+        match linen::compile_executable_modules_with(
+            &mut provider,
+            &entry,
+            compile_config,
+            options.config,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                eprintln!("error[E4000]: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let program = match outcome.result {
+        Ok(program) => program,
+        Err(ModuleCompileError::Diagnostic(diagnostic)) => {
+            return source_error(&outcome.sources, &diagnostic);
+        }
+        Err(ModuleCompileError::Provider(error)) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+        Err(error) => {
+            eprintln!("internal error: {error}");
+            return ExitCode::from(3);
+        }
+    };
+    let engine_config = EngineConfig::from(options.config);
+    let device = match RealtimeDevice::default_output(&program, engine_config) {
+        Ok(device) => device,
+        Err(RealtimeError::EngineCreate(error)) => {
+            return engine_create_error(&outcome.sources, error);
+        }
+        Err(error) => return realtime_error(error),
+    };
+    let program = Arc::new(program);
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler_stop = Arc::clone(&stop);
+    if let Err(error) = ctrlc::set_handler(move || {
+        handler_stop.store(true, Ordering::Release);
+    }) {
+        return realtime_message(format!("could not install Ctrl+C handler: {error}"));
+    }
+    let stream = match device.start(&program, engine_config, Arc::clone(&stop)) {
+        Ok(stream) => stream,
+        Err(RealtimeError::EngineCreate(error)) => {
+            return engine_create_error(&outcome.sources, error);
+        }
+        Err(error) => return realtime_error(error),
+    };
+
+    println!("device: {}", stream.device());
+    println!("backend: {}", stream.backend());
+    println!("sample rate: {} Hz", stream.config().sample_rate);
+    println!("channels: {}", stream.config().channels);
+    println!("requested block size: {} frames", options.config.block_size);
+    println!("playing; press Ctrl+C to stop");
+
+    while !stream.is_stop_requested() {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let report = stream.stop();
+
+    if let Some(error) = report.callback_error {
+        match error {
+            linen::CallbackError::Engine(error) => {
+                match linen::render::runtime_error_diagnostic(program.as_compiled(), error) {
+                    Ok(diagnostic) => return source_error(&outcome.sources, &diagnostic),
+                    Err(linen::RenderError::MissingDebugOrigin { instruction }) => {
+                        eprintln!(
+                            "internal error: missing debug origin for VM instruction {instruction}"
+                        );
+                        return ExitCode::from(3);
+                    }
+                    Err(error) => return realtime_message(error),
+                }
+            }
+            error @ linen::CallbackError::InvalidInterleavedBlock { .. } => {
+                return realtime_message(error);
+            }
+        }
+    }
+    if report.fatal_stream_error {
+        return if let Some(error) = report.stream_error {
+            realtime_message(error)
+        } else {
+            realtime_message("fatal output stream error")
+        };
+    }
+    if let Some(error) = report.pause_error {
+        return realtime_message(format!("could not stop output stream: {error}"));
+    }
+
+    if let Some(frames) = report.negotiated_block_size {
+        println!("negotiated block size: {frames} frames");
+    }
+    println!("callbacks: {}", report.stats.callbacks);
+    println!("frames: {}", report.stats.frames);
+    println!("stream errors: {}", report.stats.stream_errors);
+    println!("xruns: {}", report.stats.xruns);
+    println!("underruns: {}", report.stats.underruns);
+    ExitCode::SUCCESS
+}
+
+fn realtime_error(error: RealtimeError) -> ExitCode {
+    eprintln!("error[{}]: {error}", error.code());
+    ExitCode::from(2)
+}
+
+fn realtime_message(message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("error[{}]: {message}", ErrorCode::RealtimeHost);
+    ExitCode::from(2)
 }
 
 fn publish_output(temporary: &Path, output: &Path, force: bool) -> io::Result<()> {
@@ -507,6 +634,38 @@ impl ModuleSourceProvider for FsModuleProvider {
     }
 }
 
+fn engine_create_error(sources: &SourceMap, error: EngineCreateError) -> ExitCode {
+    match error {
+        EngineCreateError::Diagnostic(diagnostic) => source_error(sources, &diagnostic),
+        error @ (EngineCreateError::InvalidConfiguration(_)
+        | EngineCreateError::SampleRateMismatch { .. }) => {
+            eprintln!("error[E4000]: {error}");
+            ExitCode::from(2)
+        }
+        EngineCreateError::VmCreate(linen::vm::VmCreateError::InvalidConfiguration(error)) => {
+            eprintln!("error[E4000]: {error}");
+            ExitCode::from(2)
+        }
+        EngineCreateError::VmCreate(linen::vm::VmCreateError::SizeOverflow) => {
+            eprintln!("error[E4002]: VM buffer sizes overflow usize");
+            ExitCode::from(2)
+        }
+        EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {
+            requested,
+            limit,
+        }) => {
+            eprintln!(
+                "error[E4005]: VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            ExitCode::from(2)
+        }
+        error => {
+            eprintln!("internal error: {error}");
+            ExitCode::from(3)
+        }
+    }
+}
+
 fn source_error(sources: &SourceMap, diagnostic: &Diagnostic) -> ExitCode {
     match linen::render_diagnostic(sources, diagnostic) {
         Ok(rendered) => {
@@ -540,6 +699,65 @@ fn create_temporary_output(output: &Path) -> io::Result<(PathBuf, File)> {
         io::ErrorKind::AlreadyExists,
         "could not allocate a unique temporary output name",
     ))
+}
+
+struct PlayOptions {
+    input: PathBuf,
+    config: RenderConfig,
+}
+
+impl PlayOptions {
+    fn parse(arguments: &[OsString]) -> Result<Self, ArgumentError> {
+        let mut input = None;
+        let mut sample_rate = None;
+        let mut block_size = None;
+        let mut index = 0;
+
+        while index < arguments.len() {
+            let argument = &arguments[index];
+            if argument == "--sample-rate" || argument == "--block-size" {
+                index += 1;
+                let value = arguments.get(index).ok_or_else(|| {
+                    ArgumentError::Usage(format!(
+                        "missing value for {}",
+                        argument.to_string_lossy()
+                    ))
+                })?;
+                if argument == "--sample-rate" {
+                    if sample_rate.is_some() {
+                        return Err(ArgumentError::Usage("duplicate --sample-rate".into()));
+                    }
+                    sample_rate = Some(parse_number(value, "--sample-rate")?);
+                } else {
+                    if block_size.is_some() {
+                        return Err(ArgumentError::Usage("duplicate --block-size".into()));
+                    }
+                    block_size = Some(parse_number(value, "--block-size")?);
+                }
+            } else if argument.to_string_lossy().starts_with('-') {
+                return Err(ArgumentError::Usage(format!(
+                    "unknown option '{}'",
+                    argument.to_string_lossy()
+                )));
+            } else if input.is_some() {
+                return Err(ArgumentError::Usage(
+                    "play accepts exactly one input file".into(),
+                ));
+            } else {
+                input = Some(PathBuf::from(argument));
+            }
+            index += 1;
+        }
+
+        let input = input.ok_or_else(|| ArgumentError::Usage("missing input file".into()))?;
+        let config = RenderConfig {
+            sample_rate: sample_rate.unwrap_or(48_000),
+            block_size: block_size.unwrap_or(128),
+            ..RenderConfig::default()
+        };
+        config.validate().map_err(ArgumentError::Config)?;
+        Ok(Self { input, config })
+    }
 }
 
 struct OfflineOptions {
