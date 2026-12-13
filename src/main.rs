@@ -480,27 +480,11 @@ const STDLIB_NAMESPACE: &str = "stdlib/";
 const STDLIB_MODULES: &[(&str, &str)] = &[
     ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
     (
-        "stdlib/native/mixing.ln",
-        include_str!("../stdlib/native/mixing.ln"),
-    ),
-    (
         "stdlib/oscillators.ln",
         include_str!("../stdlib/oscillators.ln"),
     ),
-    (
-        "stdlib/native/oscillators.ln",
-        include_str!("../stdlib/native/oscillators.ln"),
-    ),
     ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
-    (
-        "stdlib/native/filters.ln",
-        include_str!("../stdlib/native/filters.ln"),
-    ),
     ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
-    (
-        "stdlib/native/random.ln",
-        include_str!("../stdlib/native/random.ln"),
-    ),
 ];
 
 struct FsModuleProvider {

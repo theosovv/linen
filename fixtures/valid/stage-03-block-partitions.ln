@@ -1,3 +1,5 @@
-let modulator = sine(10);
-let out = sine(440 + modulator * 20) * 0.1;
+use "stdlib/oscillators.ln" as oscillators;
+
+let modulator = oscillators.sine(10);
+let out = oscillators.sine(440 + modulator * 20) * 0.1;
 render 30s;

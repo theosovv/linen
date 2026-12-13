@@ -1,3 +1,5 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 let scale = (x: Sig, factor: Sig): Sig => x * factor;
 let shaped = (x: Sig): Sig => {
   let amplified = x * 2;
@@ -8,7 +10,7 @@ let shaped = (x: Sig): Sig => {
   scaled |> scale(0.5)
 };
 let out = {
-  let wave = sine(480);
+  let wave = oscillators.sine(480);
   shaped(wave)
 };
 render 1ms;

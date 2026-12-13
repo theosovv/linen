@@ -1,7 +1,0 @@
-use "stdlib/native/oscillators.ln" as oscillators;
-
-let first = oscillators.phasor(120) + oscillators.sine(480);
-let second = oscillators.saw(240) + oscillators.square(240);
-let third = oscillators.triangle(240) + oscillators.saw_polyblep(240);
-let out = first + second + third + oscillators.square_polyblep(240);
-render 20ms;

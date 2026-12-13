@@ -1,1 +1,0 @@
-export let noise = (seed: Float): Sig => noise(seed);

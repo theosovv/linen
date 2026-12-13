@@ -1,3 +1,5 @@
+use "stdlib/random.ln" as random;
+
 let seed = 1 + 1;
-let out = noise(seed);
+let out = random.noise(seed);
 render 1ms;

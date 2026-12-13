@@ -1,4 +1,6 @@
-let input = sine(480) * 0.1;
+use "stdlib/oscillators.ln" as oscillators;
+
+let input = oscillators.sine(480) * 0.1;
 let out = feedback(previous, 0) {
   input + previous * 0.25
 };

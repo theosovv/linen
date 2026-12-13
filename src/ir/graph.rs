@@ -29,19 +29,6 @@ impl StateGroupId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct RandomStreamId(u64);
-
-impl RandomStreamId {
-    pub const fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    pub const fn seed(self) -> u64 {
-        self.0
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ValueType {
     Float,
@@ -159,28 +146,7 @@ pub enum NodeOp {
     Sub(NodeId, NodeId),
     Mul(NodeId, NodeId),
     Div(NodeId, NodeId),
-    Sine(NodeId),
-    Phasor(NodeId),
-    Saw(NodeId),
-    Square(NodeId),
-    SawPolyblep(NodeId),
-    SquarePolyblep(NodeId),
-    Triangle(NodeId),
     Stereo(NodeId, NodeId),
-    Pan(NodeId, NodeId),
-    Noise {
-        seed: NodeId,
-        stream: RandomStreamId,
-    },
-    OnePoleLowpass {
-        input: NodeId,
-        cutoff: NodeId,
-    },
-    BiquadLowpass {
-        input: NodeId,
-        cutoff: NodeId,
-        q: NodeId,
-    },
     Delay {
         input: NodeId,
         seconds: NodeId,
@@ -248,23 +214,11 @@ impl NodeOp {
             | Self::Mul(..)
             | Self::Div(..)
             | Self::Stereo(..) => OptimizationClass::Pure,
-            Self::Pan(..) | Self::EnsureFinite(_) | Self::PhaseStep(_) => {
-                OptimizationClass::Checked
-            }
+            Self::EnsureFinite(_) | Self::PhaseStep(_) => OptimizationClass::Checked,
             Self::Phase(_) => OptimizationClass::Stateful,
-            Self::Sine(_)
-            | Self::Phasor(_)
-            | Self::Saw(_)
-            | Self::Square(_)
-            | Self::SawPolyblep(_)
-            | Self::SquarePolyblep(_)
-            | Self::Triangle(_)
-            | Self::Noise { .. }
-            | Self::OnePoleLowpass { .. }
-            | Self::BiquadLowpass { .. }
-            | Self::Delay { .. }
-            | Self::FeedbackRead { .. }
-            | Self::FeedbackGroupRead { .. } => OptimizationClass::Stateful,
+            Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
+                OptimizationClass::Stateful
+            }
             Self::FeedbackWrite { .. }
             | Self::FeedbackGroupWrite { .. }
             | Self::FeedbackGroupCommit { .. } => OptimizationClass::StateMutation,
@@ -298,15 +252,6 @@ impl NodeOp {
             predicate_registers: 0,
             state_slots: 0,
             state_bytes: 0,
-        };
-        let phase = ResourceModel {
-            scalar_registers: 0,
-            audio_registers: 1,
-            wide_registers: 0,
-            word_registers: 0,
-            predicate_registers: 0,
-            state_slots: 1,
-            state_bytes: size_of::<f64>(),
         };
         let wide = ResourceModel {
             scalar_registers: 0,
@@ -369,28 +314,7 @@ impl NodeOp {
             Self::Neg(_) | Self::Add(..) | Self::Sub(..) | Self::Mul(..) | Self::Div(..) => {
                 for_result(0, 0)
             }
-            Self::Sine(_)
-            | Self::Phasor(_)
-            | Self::Saw(_)
-            | Self::Square(_)
-            | Self::SawPolyblep(_)
-            | Self::SquarePolyblep(_)
-            | Self::Triangle(_) => phase,
-            Self::Stereo(..) | Self::Pan(..) => stereo,
-            Self::Noise { .. } => ResourceModel {
-                scalar_registers: 0,
-                audio_registers: 1,
-                wide_registers: 0,
-                word_registers: 0,
-                predicate_registers: 0,
-                state_slots: 1,
-                state_bytes: 2 * size_of::<u64>(),
-            },
-            Self::OnePoleLowpass { .. } => phase,
-            Self::BiquadLowpass { .. } => ResourceModel {
-                state_bytes: 4 * size_of::<f64>(),
-                ..phase
-            },
+            Self::Stereo(..) => stereo,
             Self::Delay { frames, .. } => {
                 delay_buffer_frames = *frames;
                 ResourceModel {
@@ -421,7 +345,7 @@ impl NodeOp {
             Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
         };
         let capability = match self {
-            Self::Stereo(..) | Self::Pan(..) => RuntimeCapability::Multichannel,
+            Self::Stereo(..) => RuntimeCapability::Multichannel,
             Self::Delay { .. }
             | Self::FeedbackRead { .. }
             | Self::FeedbackWrite { .. }

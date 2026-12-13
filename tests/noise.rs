@@ -4,17 +4,10 @@ mod generator;
 #[path = "../test-support/reference/mod.rs"]
 mod reference;
 
-use common::{assert_primary, builtin, compile_program, number, typed_program, vm_values};
-use linen::bytecode::{BytecodeVerifyError, OutputLayout, verify as verify_bytecode};
-use linen::ir::{
-    Graph, IrVerifyError, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType,
-    verify as verify_ir,
-};
-use linen::sema::{
-    BuiltinId, ResourceModel, RuntimeCapability, Statefulness, Type, builtin_descriptor,
-};
-use linen::{CompiledProgram, ErrorCode, RenderConfig, SourceMap, check, create_vm};
-use reference::{ReferenceFrame, ReferenceInterpreter};
+use common::{compile_program, vm_values};
+use linen::ir::{NodeOp, ValueType, verify as verify_ir};
+use linen::{CompiledProgram, Diagnostic, ErrorCode, ModuleError, create_vm};
+use reference::native::Noise;
 
 const MAX_SEED: u64 = 9_007_199_254_740_991;
 
@@ -29,86 +22,44 @@ fn expected(seed: u64) -> [f32; 4] {
 }
 
 fn noise_program(seed: u64) -> CompiledProgram {
-    let typed = typed_program(
-        builtin(BuiltinId::NOISE, vec![number(seed as f64)], Type::Sig),
-        4,
-    );
-    let graph = Graph {
-        nodes: vec![
-            Node {
-                id: NodeId::new(0),
-                op: NodeOp::ConstFloat(seed as f64),
-                result_type: ValueType::Float,
-                origin: NodeOrigin::new(common::span()),
-            },
-            Node {
-                id: NodeId::new(1),
-                op: NodeOp::Noise {
-                    seed: NodeId::new(0),
-                    stream: RandomStreamId::new(seed),
-                },
-                result_type: ValueType::Sig,
-                origin: NodeOrigin::new(common::span()),
-            },
-        ],
-        roots: vec![NodeId::new(1)],
-        output: NodeId::new(1),
-        render_samples: 4,
-    };
-    let bytecode = linen::bytecode::codegen(&graph, NodeOrigin::new(common::span()));
-    CompiledProgram {
-        typed,
-        ir: graph,
-        bytecode,
-        config: RenderConfig::default(),
-    }
-}
-
-fn reference_stereo(left_seed: u64, right_seed: u64) -> linen::sema::TypedProgram {
-    typed_program(
-        builtin(
-            BuiltinId::STEREO,
-            vec![
-                builtin(BuiltinId::NOISE, vec![number(left_seed as f64)], Type::Sig),
-                builtin(BuiltinId::NOISE, vec![number(right_seed as f64)], Type::Sig),
-            ],
-            Type::Stereo,
-        ),
-        4,
+    compile_program(
+        &format!("use \"stdlib/random.ln\" as random; let out = random.noise({seed}); render 1ms;"),
+        3,
     )
 }
 
+fn diagnostic(source: &str) -> Diagnostic {
+    match common::check_with_stdlib(source).result {
+        Err(ModuleError::Diagnostic(diagnostic)) => diagnostic,
+        other => panic!("expected a source diagnostic, got {other:?}"),
+    }
+}
+
+fn assert_invalid_seed(source: &str) {
+    let diagnostic = diagnostic(source);
+    assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
+    let module = include_str!("../stdlib/random.ln");
+    let start = module.find("u64(seed)").unwrap() + "u64(".len();
+    let primary = diagnostic.primary().span();
+    assert_eq!(primary.source().index(), 1);
+    assert_eq!((primary.start(), primary.end()), (start, start + 4));
+}
+
 #[test]
-fn adr_0015_noise_descriptor_and_random_stream_id_are_explicit() {
-    let descriptor = builtin_descriptor(BuiltinId::NOISE).unwrap();
-    assert_eq!(descriptor.signature.parameters, &[Type::Float]);
-    assert_eq!(descriptor.signature.result, Type::Sig);
-    assert_eq!(descriptor.statefulness, Statefulness::Stateful);
-    assert_eq!(descriptor.capability, RuntimeCapability::CoreAudio);
-    assert_eq!(
-        descriptor.resources,
-        ResourceModel {
-            scalar_registers: 0,
-            audio_registers: 1,
-            wide_registers: 0,
-            word_registers: 0,
-            predicate_registers: 0,
-            state_slots: 1,
-            state_bytes: 2 * size_of::<u64>(),
-        }
-    );
+fn adr_0015_test_only_noise_tracks_the_explicit_seed() {
     for seed in [0, 1, MAX_SEED] {
-        assert_eq!(RandomStreamId::new(seed).seed(), seed);
+        let noise = Noise::new(seed);
+        assert_eq!(noise.initial_seed(), seed);
+        assert_eq!(noise.state(), seed);
     }
 }
 
 #[test]
 fn adr_0015_reference_splitmix64_matches_independent_fixed_bit_vectors() {
     for seed in [0, 1, MAX_SEED] {
-        let program = noise_program(seed);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
+        let mut reference = Noise::new(seed);
         for (index, expected) in expected(seed).into_iter().enumerate() {
-            let actual = reference.next_sample(index as u64, 48_000).unwrap();
+            let actual = reference.next_sample();
             assert_eq!(
                 actual.to_bits(),
                 expected.to_bits(),
@@ -121,89 +72,82 @@ fn adr_0015_reference_splitmix64_matches_independent_fixed_bit_vectors() {
 
 #[test]
 fn adr_0015_seed_boundaries_and_exact_diagnostics() {
-    for source in [
-        "let out = noise(0); render 1ms;",
-        "let out = noise(-0); render 1ms;",
-        "let out = noise(9007199254740991); render 1ms;",
-        include_str!("../fixtures/regression/stage-05-noise-computed-seed.ln"),
-        "let white = (seed: Float): Sig => noise(seed); let out = white(1 + 1); render 1ms;",
+    for (source, seed) in [
+        (
+            "use \"stdlib/random.ln\" as random; let out = random.noise(0); render 1ms;",
+            0,
+        ),
+        (
+            "use \"stdlib/random.ln\" as random; let out = random.noise(-0); render 1ms;",
+            0,
+        ),
+        (
+            "use \"stdlib/random.ln\" as random; let out = random.noise(9007199254740991); render 1ms;",
+            MAX_SEED,
+        ),
+        (
+            include_str!("../fixtures/regression/stage-05-noise-computed-seed.ln"),
+            2,
+        ),
+        (
+            "use \"stdlib/random.ln\" as random; let white = (seed: Float): Sig => random.noise(seed); let out = white(1 + 1); render 1ms;",
+            2,
+        ),
     ] {
         let program = compile_program(source, 3);
         let actual = vm_values(&program);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        for (index, actual) in actual.into_iter().enumerate() {
-            assert_eq!(
-                actual.to_bits(),
-                reference
-                    .next_sample(index as u64, 48_000)
-                    .unwrap()
-                    .to_bits()
-            );
+        let mut reference = Noise::new(seed);
+        for actual in actual {
+            assert_eq!(actual.to_bits(), reference.next_sample().to_bits());
         }
     }
 
-    for (source, needle) in [
-        (
-            include_str!("../fixtures/invalid/stage-05-noise-negative.ln"),
-            "-1",
-        ),
-        (
-            include_str!("../fixtures/invalid/stage-05-noise-fraction.ln"),
-            "0.5",
-        ),
-        (
-            include_str!("../fixtures/invalid/stage-05-noise-seed-overflow.ln"),
-            "9007199254740992",
-        ),
+    for source in [
+        include_str!("../fixtures/invalid/stage-05-noise-negative.ln"),
+        include_str!("../fixtures/invalid/stage-05-noise-fraction.ln"),
+        include_str!("../fixtures/invalid/stage-05-noise-seed-overflow.ln"),
     ] {
-        let diagnostic = check(source)
-            .result
-            .expect_err("invalid finite seed must fail");
-        assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-        assert_primary(source, &diagnostic, needle);
+        assert_invalid_seed(source);
     }
 
     for (source, code) in [
         (
-            "let out = noise(1e999); render 1ms;",
+            "use \"stdlib/random.ln\" as random; let out = random.noise(1e999); render 1ms;",
             ErrorCode::InvalidFloat,
         ),
         (
-            "let out = noise(1 / 0); render 1ms;",
+            "use \"stdlib/random.ln\" as random; let out = random.noise(1 / 0); render 1ms;",
             ErrorCode::ConstantDivisionByZero,
         ),
     ] {
-        assert_eq!(
-            check(source)
-                .result
-                .expect_err("Float error must win")
-                .code(),
-            code
-        );
+        assert_eq!(diagnostic(source).code(), code);
     }
 }
 
 #[test]
 fn adr_0015_parameter_seed_error_keeps_definition_primary_and_call_chain() {
-    let source = "let white = (seed: Float): Sig => noise(seed); let out = white(0.5); render 1ms;";
-    let diagnostic = check(source)
-        .result
-        .expect_err("concrete invalid seed must fail");
+    let source = "use \"stdlib/random.ln\" as random; let white = (seed: Float): Sig => random.noise(seed); let out = white(0.5); render 1ms;";
+    let diagnostic = diagnostic(source);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    let seed_start = source.find("noise(seed)").unwrap() + "noise(".len();
-    assert_eq!(
-        (
-            diagnostic.primary().span().start(),
-            diagnostic.primary().span().end()
-        ),
-        (seed_start, seed_start + "seed".len())
-    );
-    assert_eq!(diagnostic.secondary().len(), 1);
-    let call_start = source.find("white(0.5)").unwrap();
+    let module = include_str!("../stdlib/random.ln");
+    let start = module.find("u64(seed)").unwrap() + "u64(".len();
+    let primary = diagnostic.primary().span();
+    assert_eq!(primary.source().index(), 1);
+    assert_eq!((primary.start(), primary.end()), (start, start + 4));
+    assert_eq!(diagnostic.secondary().len(), 2);
+    let canonical = source.find("random.noise(seed)").unwrap();
     assert_eq!(
         (
             diagnostic.secondary()[0].span().start(),
             diagnostic.secondary()[0].span().end()
+        ),
+        (canonical, canonical + "random.noise(seed)".len())
+    );
+    let call_start = source.find("white(0.5)").unwrap();
+    assert_eq!(
+        (
+            diagnostic.secondary()[1].span().start(),
+            diagnostic.secondary()[1].span().end()
         ),
         (call_start, call_start + "white(0.5)".len())
     );
@@ -214,12 +158,17 @@ fn adr_0015_production_noise_matches_fixed_vectors_reset_partitions_and_strip() 
     for seed in [0, 1, MAX_SEED] {
         let program = noise_program(seed);
         let actual = vm_values(&program);
-        for (index, expected) in expected(seed).into_iter().enumerate() {
+        let mut reference = Noise::new(seed);
+        for (index, actual) in actual.iter().enumerate() {
+            let expected_sample = reference.next_sample();
             assert_eq!(
-                actual[index].to_bits(),
-                expected.to_bits(),
-                "seed {seed}, sample {index}"
+                actual.to_bits(),
+                expected_sample.to_bits(),
+                "sample {index}"
             );
+            if index < 4 {
+                assert_eq!(actual.to_bits(), expected(seed)[index].to_bits());
+            }
         }
         for block_size in [1, 3, 64, 128, 256] {
             let mut blocked = program.clone();
@@ -234,10 +183,12 @@ fn adr_0015_production_noise_matches_fixed_vectors_reset_partitions_and_strip() 
             vm.render_into(&mut block).unwrap();
             partitioned.extend_from_slice(&block);
         }
-        assert_eq!(partitioned, actual);
+        assert_eq!(partitioned, actual[..4]);
         vm.reset();
-        let mut reset = vec![0.0; 4];
-        vm.render_into(&mut reset).unwrap();
+        let mut reset = vec![0.0; 48];
+        for block in reset.chunks_mut(program.config.block_size) {
+            vm.render_into(block).unwrap();
+        }
         assert_eq!(reset, actual);
 
         let mut stripped = program.clone();
@@ -248,73 +199,54 @@ fn adr_0015_production_noise_matches_fixed_vectors_reset_partitions_and_strip() 
 
 #[test]
 fn adr_0015_reference_same_seed_matches_and_different_seed_is_independent() {
-    let program = reference_stereo(0, 0);
-    let mut reference = ReferenceInterpreter::new(&program);
+    let mut left = Noise::new(0);
+    let mut right = Noise::new(0);
     let mut first = Vec::new();
-    for frame in 0..4 {
-        let ReferenceFrame::Stereo(channels) = reference.next_frame(frame, 48_000).unwrap() else {
-            panic!("stereo reference expected")
-        };
+    for _ in 0..4 {
+        let channels = [left.next_sample(), right.next_sample()];
         assert_eq!(channels[0].to_bits(), channels[1].to_bits());
         first.push(channels);
     }
-    reference.reset();
-    for (frame, expected) in first.into_iter().enumerate() {
-        let ReferenceFrame::Stereo(actual) = reference.next_frame(frame as u64, 48_000).unwrap()
-        else {
-            panic!("stereo reference expected")
-        };
-        assert_eq!(actual, expected);
+    left.reset();
+    right.reset();
+    for expected in first {
+        assert_eq!([left.next_sample(), right.next_sample()], expected);
     }
 
-    let program = reference_stereo(0, 1);
-    let mut reference = ReferenceInterpreter::new(&program);
-    let ReferenceFrame::Stereo(channels) = reference.next_frame(0, 48_000).unwrap() else {
-        panic!("stereo reference expected")
-    };
-    assert_ne!(channels[0].to_bits(), channels[1].to_bits());
+    let mut left = Noise::new(0);
+    let mut right = Noise::new(1);
+    assert_ne!(left.next_sample().to_bits(), right.next_sample().to_bits());
 }
 
 #[test]
-fn adr_0015_ir_and_bytecode_verifiers_reject_seed_stream_mismatch() {
-    let mut sources = SourceMap::new();
-    sources.add_source("stage-05-test.ln", "");
-    let program = noise_program(0);
-    verify_ir(&program.ir, &sources).unwrap();
-    verify_bytecode(&program.bytecode).unwrap();
-
-    let mut mismatch = program.ir.clone();
-    let NodeOp::Noise { stream, .. } = &mut mismatch.nodes[1].op else {
-        panic!("noise node expected")
-    };
-    *stream = RandomStreamId::new(1);
-    assert_eq!(
-        verify_ir(&mismatch, &sources),
-        Err(IrVerifyError::InvalidNoiseSeed {
-            node: NodeId::new(1)
-        })
+fn adr_0015_source_noise_uses_verified_u64_feedback_and_word_operations() {
+    let outcome = common::compile_with_stdlib(
+        "use \"stdlib/random.ln\" as random; let out = random.noise(0); render 1ms;",
+        Default::default(),
     );
-
-    let mut invalid_seed = program.ir.clone();
-    invalid_seed.nodes[0].op = NodeOp::ConstFloat(0.5);
-    assert_eq!(
-        verify_ir(&invalid_seed, &sources),
-        Err(IrVerifyError::InvalidNoiseSeed {
-            node: NodeId::new(1)
-        })
+    let program = outcome.result.expect("canonical noise must compile");
+    verify_ir(&program.ir, &outcome.sources).unwrap();
+    assert!(
+        program
+            .ir
+            .nodes
+            .iter()
+            .any(|node| matches!(node.op, NodeOp::FeedbackRead { .. })
+                && node.result_type == ValueType::U64)
     );
-
-    let mut invalid_stream = program.bytecode.clone();
-    let linen::bytecode::Instruction::Noise { stream, .. } = &mut invalid_stream.instructions[1]
-    else {
-        panic!("noise instruction expected")
-    };
-    *stream = RandomStreamId::new(MAX_SEED + 1);
-    assert_eq!(
-        verify_bytecode(&invalid_stream),
-        Err(BytecodeVerifyError::InvalidNoiseStream { instruction: 1 })
+    assert!(
+        program
+            .ir
+            .nodes
+            .iter()
+            .any(|node| matches!(node.op, NodeOp::WordBinary { .. }))
     );
-    assert!(matches!(program.bytecode.output, OutputLayout::Mono(_)));
+    linen::bytecode::verify(&program.bytecode).unwrap();
+    assert_eq!(program.bytecode.state_count, 1);
+    assert!(matches!(
+        program.bytecode.output,
+        linen::bytecode::OutputLayout::Mono(_)
+    ));
 }
 
 #[test]
@@ -323,19 +255,15 @@ fn spec_7_5_generated_noise_function_fresh_state_and_fixture_match_reference() {
         let source = generator::stage5_noise_program(seed);
         let program = compile_program(&source, 1 + seed as usize % 7);
         let actual = vm_values(&program);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        for frame in 0..program.typed.render.render_samples as usize {
-            let ReferenceFrame::Stereo(expected) =
-                reference.next_frame(frame as u64, 48_000).unwrap()
-            else {
-                panic!("generated noise output must be Stereo")
-            };
-            assert_eq!(actual[frame * 2].to_bits(), expected[0].to_bits());
-            assert_eq!(actual[frame * 2 + 1].to_bits(), expected[1].to_bits());
+        let mut left = Noise::new(seed);
+        let mut right = Noise::new(seed + 1);
+        for frame in actual.as_chunks::<2>().0 {
+            assert_eq!(frame[0].to_bits(), (left.next_sample() * 0.1).to_bits());
+            assert_eq!(frame[1].to_bits(), (right.next_sample() * 0.1).to_bits());
         }
     }
 
-    let source = "let voice = (seed: Float): Sig => noise(seed); let a = voice(7); let b = voice(7); let out = stereo(a, b); render 1ms;";
+    let source = "use \"stdlib/random.ln\" as random; let voice = (seed: Float): Sig => random.noise(seed); let a = voice(7); let b = voice(7); let out = stereo(a, b); render 1ms;";
     let program = compile_program(source, 3);
     assert_eq!(program.bytecode.state_count, 2);
     let actual = vm_values(&program);
@@ -347,13 +275,11 @@ fn spec_7_5_generated_noise_function_fresh_state_and_fixture_match_reference() {
     assert_eq!(fixture.bytecode.state_count, 2);
     assert!(matches!(
         fixture.bytecode.output,
-        OutputLayout::Stereo { .. }
+        linen::bytecode::OutputLayout::Stereo { .. }
     ));
     let actual = vm_values(&fixture);
-    let mut reference = ReferenceInterpreter::new(&fixture.typed);
-    let ReferenceFrame::Stereo(expected) = reference.next_frame(0, 48_000).unwrap() else {
-        panic!("fixture output must be Stereo")
-    };
-    assert_eq!(actual[0].to_bits(), expected[0].to_bits());
-    assert_eq!(actual[1].to_bits(), expected[1].to_bits());
+    let mut left = Noise::new(0);
+    let mut right = Noise::new(1);
+    assert_eq!(actual[0].to_bits(), left.next_sample().to_bits());
+    assert_eq!(actual[1].to_bits(), right.next_sample().to_bits());
 }

@@ -1,3 +1,4 @@
+mod common;
 #[path = "../test-support/reference/mod.rs"]
 mod reference;
 
@@ -6,10 +7,35 @@ use linen::sema::{FunctionId, FunctionLimits, TypedExprKind};
 use linen::syntax::{Expr, ExprKind, TokenKind, TypeName, lex, parse};
 use linen::vm::VmRuntimeError;
 use linen::{
-    CompileConfig, CompileError, CompiledProgram, Diagnostic, ErrorCode, RenderConfig, SourceId,
-    SourceMap, SourceSpan, check, check_with_config, compile, compile_with_config, create_vm,
+    CompileConfig, CompiledProgram, Diagnostic, ErrorCode, ModuleCompileError as CompileError,
+    ModuleCompileOutcome, ModuleError, RenderConfig, RenderConfigError, SourceId, SourceMap,
+    SourceSpan, check_with_config, create_vm,
 };
-use reference::{ReferenceErrorKind, ReferenceInterpreter};
+use reference::native::Sine;
+
+macro_rules! oscillator_source {
+    ($body:literal) => {
+        concat!("use \"stdlib/oscillators.ln\" as oscillators;\n\n", $body)
+    };
+}
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn compile_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib_config(
+        logical_name,
+        source,
+        config,
+        render_config,
+    ))
+}
 
 fn test_source_id() -> SourceId {
     let mut sources = SourceMap::new();
@@ -43,8 +69,12 @@ fn expression(source: &str) -> Expr {
 }
 
 fn diagnostic(source: &str, code: ErrorCode) -> Diagnostic {
-    let outcome = check(source);
-    let diagnostic = outcome.result.expect_err("the source should be rejected");
+    let outcome = common::check_with_stdlib(source);
+    let ModuleError::Diagnostic(diagnostic) =
+        outcome.result.expect_err("the source should be rejected")
+    else {
+        panic!("the rejected source must return a source diagnostic");
+    };
     assert_eq!(diagnostic.code(), code);
     assert_eq!(diagnostic.primary().span().source().index(), 0);
     diagnostic
@@ -90,12 +120,15 @@ fn vm_samples(program: &CompiledProgram) -> Vec<f32> {
 }
 
 fn reference_samples(program: &CompiledProgram) -> Vec<f32> {
-    let mut reference = ReferenceInterpreter::new(&program.typed);
+    let mut left = Sine::new();
+    let mut right = Sine::new();
     (0..program.typed.render.render_samples)
-        .map(|index| {
-            reference
-                .next_sample(index, program.config.sample_rate)
-                .expect("the finite reference corpus must render")
+        .map(|_| {
+            let left = left.next_sample(480.0, program.config.sample_rate).unwrap();
+            let right = right
+                .next_sample(240.0, program.config.sample_rate)
+                .unwrap();
+            left * 0.75 + right * 0.25
         })
         .collect()
 }
@@ -153,7 +186,7 @@ fn spec_4_5_and_4_6_lexer_recognizes_function_block_pipeline_and_pattern_punctua
 #[test]
 fn spec_4_5_parser_preserves_function_declarations_and_signature_spans() {
     let source = include_str!("../fixtures/valid/stage-04-mix.ln");
-    let program = parse(source, test_source_id()).expect("the mix fixture should parse");
+    let program = common::parse_module_program(source, test_source_id());
     assert_eq!(program.declarations.len(), 4);
     assert!(matches!(
         &program.declarations[3],
@@ -167,7 +200,7 @@ fn spec_4_5_parser_preserves_function_declarations_and_signature_spans() {
     assert_eq!(function.result.kind, TypeName::Sig);
     assert_eq!(
         span_text(source, function.span),
-        &source[..source.find(";\n\n").unwrap() + 1]
+        "let mix_signals = (a: Sig, b: Sig, balance: Sig): Sig =>\n  a * (1 - balance) + b * balance;"
     );
     for parameter in &function.parameters {
         assert_eq!(parameter.name.span.source().index(), 0);
@@ -187,7 +220,7 @@ fn spec_4_5_parser_preserves_function_declarations_and_signature_spans() {
 #[test]
 fn spec_4_5_parser_builds_blocks_with_locals_and_required_results() {
     let source = include_str!("../fixtures/valid/stage-04-blocks-pipeline.ln");
-    let program = parse(source, test_source_id()).expect("the block fixture should parse");
+    let program = common::parse_module_program(source, test_source_id());
     let output = program.bindings().pop().expect("out exists");
     let ExprKind::Block { bindings, result } = &output.value.kind else {
         panic!("top-level out must be a block")
@@ -252,13 +285,13 @@ fn spec_5_5_typed_ast_resolves_function_ids_parameters_and_pipeline_args() {
     let source = include_str!("../fixtures/valid/stage-04-mix.ln");
     let outcome = compile(source, RenderConfig::default()).expect("the render config is valid");
     let program = outcome.result.as_ref().expect("mix should compile");
-    assert_eq!(outcome.symbols.function_len(), 1);
+    assert_eq!(outcome.symbols.function_len(), 9);
     let function = program
         .typed
         .functions()
         .next()
         .expect("one function exists");
-    assert_eq!(function.id, FunctionId::new(0));
+    assert_eq!(function.id, FunctionId::new(8));
     assert_eq!(function.parameters.len(), 3);
     assert_eq!(
         outcome.symbols.get_function(function.id).unwrap().name,
@@ -356,9 +389,11 @@ fn spec_6_2_user_call_arity_precedes_arguments_and_type_spans_are_stable() {
     let error = diagnostic(arity, ErrorCode::InvalidArity);
     assert_primary_from(arity, &error, arity.rfind("f(").unwrap(), 1);
 
-    let argument = "let f = (x: Float): Float => x; let out = f(sine(1)); render 1s;";
+    let argument = oscillator_source!(
+        "let f = (x: Float): Float => x; let out = f(oscillators.sine(1)); render 1s;"
+    );
     let error = diagnostic(argument, ErrorCode::TypeMismatch);
-    assert_primary(argument, &error, "sine(1)");
+    assert_primary(argument, &error, "oscillators.sine(1)");
     assert_eq!(error.secondary().len(), 1);
     assert_eq!(span_text(argument, error.secondary()[0].span()), "Float");
 
@@ -396,9 +431,9 @@ fn spec_10_1_function_limits_have_defaults_and_zero_only_rejects_user_calls() {
         },
         ..CompileConfig::default()
     };
-    check_with_config("beep.ln", "let out = sine(1); render 1s;", config)
+    check_with_config("beep.ln", "let out = narrow(phase(1)); render 1s;", config)
         .result
-        .expect("builtins do not consume function expansion budget");
+        .expect("kernel builtins do not consume function expansion budget");
 
     let outcome = check_with_config(
         "call.ln",
@@ -454,18 +489,19 @@ fn adr_0007_shared_binding_and_parameter_reuse_one_sine_and_eager_roots() {
         .iter()
         .map(|node| node.op.clone())
         .collect();
-    assert_eq!(operations.len(), 4);
-    assert!(matches!(operations[2], NodeOp::Sine(_)));
+    assert_eq!(operations.len(), 9);
+    assert!(matches!(operations[2], NodeOp::Phase(_)));
     assert_eq!(
-        operations[3],
-        NodeOp::Add(linen::ir::NodeId::new(2), linen::ir::NodeId::new(2))
+        operations[8],
+        NodeOp::Add(linen::ir::NodeId::new(7), linen::ir::NodeId::new(7))
     );
     assert_eq!(
         program.ir.roots,
         [
-            linen::ir::NodeId::new(2),
-            linen::ir::NodeId::new(2),
-            linen::ir::NodeId::new(3)
+            linen::ir::NodeId::new(1),
+            linen::ir::NodeId::new(7),
+            linen::ir::NodeId::new(7),
+            linen::ir::NodeId::new(8)
         ]
     );
     assert_eq!(program.bytecode.state_count, 1);
@@ -479,7 +515,7 @@ fn adr_0007_each_user_call_creates_fresh_sine_state() {
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         2
     );
@@ -488,34 +524,35 @@ fn adr_0007_each_user_call_creates_fresh_sine_state() {
 
 #[test]
 fn adr_0007_unused_parameter_still_has_an_eager_root() {
-    let program = compile_program(
-        "let ignore = (x: Sig): Sig => 1; let out = ignore(sine(480)); render 1ms;",
-    );
+    let program = compile_program(oscillator_source!(
+        "let ignore = (x: Sig): Sig => 1; let out = ignore(oscillators.sine(480)); render 1ms;"
+    ));
     assert!(
         program
             .ir
             .nodes
             .iter()
-            .any(|node| matches!(node.op, NodeOp::Sine(_)))
+            .any(|node| matches!(node.op, NodeOp::Phase(_)))
     );
     assert!(program.ir.roots.contains(&program.ir.output));
-    assert_eq!(program.ir.roots.len(), 2);
+    assert_eq!(program.ir.roots.len(), 3);
     assert_eq!(program.bytecode.state_count, 1);
 }
 
 #[test]
 fn adr_0007_eager_unused_arguments_and_locals_match_reference_errors() {
     for source in [
-        "let ignore = (x: Sig): Sig => 1; let out = ignore(sine(sine(0) / 0)); render 1ms;",
+        oscillator_source!(
+            "let ignore = (x: Sig): Sig => 1; let out = ignore(oscillators.sine(oscillators.sine(0) / 0)); render 1ms;"
+        ),
         include_str!("../fixtures/invalid/stage-04-eager-unused-local.ln"),
     ] {
         let program = compile_program(source);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        let reference_error = reference
-            .next_sample(0, 48_000)
-            .expect_err("reference must fail eagerly");
-        assert_eq!(reference_error.kind, ReferenceErrorKind::NonFiniteFrequency);
-        assert_eq!(reference_error.sample_index, 0);
+        let mut reference = Sine::new();
+        reference
+            .next_sample(f64::NAN, 48_000)
+            .expect_err("the independent oscillator must reject a nonfinite frequency");
+        assert_eq!(reference.phase(), 0.0);
         let mut vm = create_vm(&program).expect("the eager graph must verify");
         let error = vm
             .render_into(&mut [0.0])
@@ -538,22 +575,29 @@ fn adr_0007_nested_origins_keep_function_ids_and_inner_to_outer_call_spans() {
         .result
         .as_ref()
         .expect("nested calls should compile");
-    let sine = program
+    let phase = program
         .ir
         .nodes
         .iter()
-        .find(|node| matches!(node.op, NodeOp::Sine(_)))
-        .expect("nested body contains sine");
-    assert_eq!(span_text(source, sine.origin.primary), "x");
-    assert_eq!(sine.origin.inlined_from.len(), 2);
-    assert_eq!(sine.origin.inlined_from[0].function, FunctionId::new(0));
-    assert_eq!(sine.origin.inlined_from[1].function, FunctionId::new(1));
+        .find(|node| matches!(node.op, NodeOp::Phase(_)))
+        .expect("canonical sine contains the general phase primitive");
+    let module = include_str!("../stdlib/oscillators.ln");
+    assert_eq!(span_text(module, phase.origin.primary), "freq");
+    assert_eq!(phase.origin.primary.source().index(), 1);
+    assert_eq!(phase.origin.inlined_from.len(), 3);
+    assert_eq!(phase.origin.inlined_from[0].function, FunctionId::new(1));
+    assert_eq!(phase.origin.inlined_from[1].function, FunctionId::new(8));
+    assert_eq!(phase.origin.inlined_from[2].function, FunctionId::new(9));
     assert_eq!(
-        span_text(source, sine.origin.inlined_from[0].call_span),
+        span_text(source, phase.origin.inlined_from[0].call_span),
+        "oscillators.sine(x)"
+    );
+    assert_eq!(
+        span_text(source, phase.origin.inlined_from[1].call_span),
         "inner(x)"
     );
     assert_eq!(
-        span_text(source, sine.origin.inlined_from[1].call_span),
+        span_text(source, phase.origin.inlined_from[2].call_span),
         "440 |> outer"
     );
     verify_ir(&program.ir, &outcome.sources).expect("all call origins must verify");
@@ -567,7 +611,8 @@ fn spec_5_6_and_5_7_origin_verifiers_reject_invalid_inline_spans() {
     let source = sources.add_source("origin.ln", "0");
     let mut other = SourceMap::new();
     other.add_source("zero.ln", "0");
-    let unknown = other.add_source("one.ln", "1");
+    other.add_source("one.ln", "1");
+    let unknown = other.add_source("two.ln", "2");
     let span = SourceSpan::new(source, 0, 1).unwrap();
     let invalid_span = SourceSpan::empty(unknown, 0);
     let mut graph = linen::ir::Graph {
@@ -586,7 +631,7 @@ fn spec_5_6_and_5_7_origin_verifiers_reject_invalid_inline_spans() {
             },
             linen::ir::Node {
                 id: linen::ir::NodeId::new(2),
-                op: NodeOp::Sine(linen::ir::NodeId::new(1)),
+                op: NodeOp::Sin(linen::ir::NodeId::new(1)),
                 result_type: linen::ir::ValueType::Sig,
                 origin: NodeOrigin::new(span),
             },
@@ -608,8 +653,11 @@ fn spec_5_6_and_5_7_origin_verifiers_reject_invalid_inline_spans() {
         })
     );
 
-    let mut outcome = compile("let out = sine(480); render 1ms;", RenderConfig::default())
-        .expect("render config is valid");
+    let mut outcome = compile(
+        oscillator_source!("let out = oscillators.sine(480); render 1ms;"),
+        RenderConfig::default(),
+    )
+    .expect("render config is valid");
     let program = outcome.result.as_mut().expect("Beep should compile");
     program.bytecode.debug_origins.as_mut().unwrap()[0]
         .inlined_from
@@ -673,18 +721,18 @@ fn spec_4_8_function_state_reset_and_debug_stripping_preserve_samples() {
     vm.render_into(&mut second).expect("second render works");
     assert_eq!(first, second);
 
-    let mut reference = ReferenceInterpreter::new(&program.typed);
-    let expected = reference
-        .next_sample(0, 48_000)
-        .expect("reference sample works");
-    reference
-        .next_sample(1, 48_000)
-        .expect("second reference sample works");
-    reference.reset();
-    assert_eq!(
-        reference.next_sample(0, 48_000).unwrap().to_bits(),
-        expected.to_bits()
-    );
+    let mut low = Sine::new();
+    let mut high = Sine::new();
+    let expected =
+        low.next_sample(240.0, 48_000).unwrap() + high.next_sample(480.0, 48_000).unwrap();
+    assert_close(vm_samples(&program)[0], expected, 0);
+    low.next_sample(240.0, 48_000).unwrap();
+    high.next_sample(480.0, 48_000).unwrap();
+    low.reset();
+    high.reset();
+    let repeated =
+        low.next_sample(240.0, 48_000).unwrap() + high.next_sample(480.0, 48_000).unwrap();
+    assert_eq!(repeated.to_bits(), expected.to_bits());
 
     let mut stripped = program.clone();
     stripped.bytecode.strip_debug_info();
@@ -693,7 +741,9 @@ fn spec_4_8_function_state_reset_and_debug_stripping_preserve_samples() {
 
 #[test]
 fn spec_6_2_runtime_frequency_diagnostic_contains_definition_and_call_chain() {
-    let source = "let inner = (x: Sig): Sig => sine(x);\nlet outer = (x: Sig): Sig => inner(x);\nlet out = outer(sine(0) / 0);\nrender 1ms;";
+    let source = oscillator_source!(
+        "let inner = (x: Sig): Sig => oscillators.sine(x);\nlet outer = (x: Sig): Sig => inner(x);\nlet out = outer(oscillators.sine(0) / 0);\nrender 1ms;"
+    );
     let outcome = compile(source, RenderConfig::default()).expect("the render config is valid");
     let program = outcome
         .result
@@ -705,14 +755,23 @@ fn spec_6_2_runtime_frequency_diagnostic_contains_definition_and_call_chain() {
     };
     assert_eq!(error.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(error.sample_index(), Some(0));
-    let primary_start = source.find("sine(x)").unwrap() + 5;
-    assert_primary_from(source, &error, primary_start, 1);
+    let module = include_str!("../stdlib/oscillators.ln");
+    let primary_start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
+    assert_primary_from(module, &error, primary_start, "freq".len());
+    assert_eq!(error.primary().span().source().index(), 1);
     let secondary: Vec<_> = error
         .secondary()
         .iter()
         .map(|label| span_text(source, label.span()))
         .collect();
-    assert_eq!(secondary, ["inner(x)", "outer(sine(0) / 0)"]);
+    assert_eq!(
+        secondary,
+        [
+            "oscillators.sine(x)",
+            "inner(x)",
+            "outer(oscillators.sine(0) / 0)"
+        ]
+    );
 }
 
 #[test]

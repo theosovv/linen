@@ -2633,16 +2633,14 @@ impl ExpansionEvaluator {
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.evaluate_expression(argument, constants, functions, values)?;
                     let value = value.and_then(|value| value.as_float());
-                    if matches!(*builtin, super::BuiltinId::NOISE | super::BuiltinId::U64)
-                        && index == 0
-                    {
+                    if *builtin == super::BuiltinId::U64 && index == 0 {
                         noise_seed = value;
                     }
                     if *builtin == super::BuiltinId::DELAY && index == 1 {
                         delay_seconds = value;
                     }
                 }
-                if matches!(*builtin, super::BuiltinId::NOISE | super::BuiltinId::U64) {
+                if *builtin == super::BuiltinId::U64 {
                     let seed_span = arguments[0].span;
                     validate_noise_seed(seed_span, noise_seed)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seed_span))?;

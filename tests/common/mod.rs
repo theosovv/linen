@@ -1,23 +1,90 @@
 #![allow(dead_code)]
 
+use linen::module::ModuleSourceSet;
 use linen::sema::{
     BindingId, BuiltinId, Type, TypedBinding, TypedExpr, TypedExprKind, TypedProgram, TypedRender,
     TypedTopDecl,
 };
-use linen::syntax::{DurationLiteral, DurationUnit, Identifier};
-use linen::{CompiledProgram, RenderConfig, SourceMap, SourceSpan, compile, create_vm};
+use linen::syntax::{DurationLiteral, DurationUnit, Identifier, ModuleKind, Program, parse_module};
+use linen::{
+    CompileConfig, CompiledProgram, ExecutableProgram, ModuleCheckOutcome, ModuleCompileOutcome,
+    RenderConfig, SourceMap, SourceSpan, check_modules, compile_executable_modules,
+    compile_modules, create_vm,
+};
+
+pub fn parse_module_program(source: &str, source_id: linen::SourceId) -> Program {
+    let module = parse_module(source, source_id, ModuleKind::Entry)
+        .expect("the module fixture should parse");
+    Program {
+        declarations: module
+            .declarations
+            .into_iter()
+            .map(|declaration| declaration.declaration)
+            .collect(),
+        render: module.render.expect("the entry has a render declaration"),
+        span: module.span,
+    }
+}
+
+pub fn stdlib_sources(logical_name: &str, source: &str) -> ModuleSourceSet {
+    let mut sources = ModuleSourceSet::new(logical_name, source).unwrap();
+    for (path, module) in [
+        ("stdlib/mixing.ln", include_str!("../../stdlib/mixing.ln")),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../stdlib/oscillators.ln"),
+        ),
+        ("stdlib/filters.ln", include_str!("../../stdlib/filters.ln")),
+        ("stdlib/random.ln", include_str!("../../stdlib/random.ln")),
+    ] {
+        sources.add_module(path, module).unwrap();
+    }
+    sources
+}
+
+pub fn compile_with_stdlib_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> ModuleCompileOutcome {
+    compile_modules(&stdlib_sources(logical_name, source), config, render_config)
+        .expect("the test render config is valid")
+}
+
+pub fn compile_with_stdlib(source: &str, render_config: RenderConfig) -> ModuleCompileOutcome {
+    compile_with_stdlib_config("input.ln", source, CompileConfig::default(), render_config)
+}
+
+pub fn check_with_stdlib(source: &str) -> ModuleCheckOutcome {
+    check_modules(
+        &stdlib_sources("input.ln", source),
+        CompileConfig::default(),
+    )
+}
+
+pub fn compile_executable_with_stdlib(
+    source: &str,
+    render_config: RenderConfig,
+) -> ModuleCompileOutcome<ExecutableProgram> {
+    compile_executable_modules(
+        &stdlib_sources("input.ln", source),
+        CompileConfig::default(),
+        render_config,
+    )
+    .expect("the test render config is valid")
+}
 
 pub fn compile_program(source: &str, block_size: usize) -> CompiledProgram {
-    compile(
+    compile_with_stdlib(
         source,
         RenderConfig {
             block_size,
             ..RenderConfig::default()
         },
     )
-    .expect("the test render config is valid")
     .result
-    .expect("the stage 5 source should compile")
+    .expect("the source should compile")
 }
 
 pub fn span() -> SourceSpan {

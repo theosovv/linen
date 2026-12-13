@@ -1,4 +1,6 @@
-let left = sine(480) * 0.1;
-let right = sine(240) * 0.2;
+use "stdlib/oscillators.ln" as oscillators;
+
+let left = oscillators.sine(480) * 0.1;
+let right = oscillators.sine(240) * 0.2;
 let out: Stereo = stereo(left, right);
 render 1ms;

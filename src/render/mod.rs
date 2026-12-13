@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceSpan,
-    bytecode::{Instruction, OutputLayout},
+    bytecode::OutputLayout,
     engine::{Engine, EngineConfig, EngineCreateError},
     vm::{VmCreateError, VmRuntimeError},
 };
@@ -212,7 +212,6 @@ pub fn render_offline<W: io::Write>(
 
 #[derive(Clone, Copy)]
 enum InvalidParameter {
-    SineFrequency,
     OscillatorFrequency,
     PanPosition,
     NumericValue,
@@ -250,17 +249,11 @@ fn map_vm_runtime_error(
             instruction,
             sample_index,
             ..
-        } => {
-            let parameter = if matches!(
-                program.bytecode.instructions.get(instruction),
-                Some(Instruction::Sine { .. })
-            ) {
-                InvalidParameter::SineFrequency
-            } else {
-                InvalidParameter::OscillatorFrequency
-            };
-            (instruction, sample_index, parameter)
-        }
+        } => (
+            instruction,
+            sample_index,
+            InvalidParameter::OscillatorFrequency,
+        ),
         VmRuntimeError::NonFinitePosition {
             instruction,
             sample_index,
@@ -290,10 +283,6 @@ fn map_vm_runtime_error(
     };
 
     let (message, label) = match parameter {
-        InvalidParameter::SineFrequency => (
-            "sine frequency contains NaN or infinity",
-            "this argument produces the invalid frequency",
-        ),
         InvalidParameter::OscillatorFrequency => (
             "oscillator frequency contains NaN or infinity",
             "this argument produces the invalid frequency",

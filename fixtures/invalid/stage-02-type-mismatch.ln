@@ -1,3 +1,5 @@
-let value: Float = sine(1);
+use "stdlib/oscillators.ln" as oscillators;
+
+let value: Float = oscillators.sine(1);
 let out = 0;
 render 1s;

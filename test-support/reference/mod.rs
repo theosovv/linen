@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod native;
+
 use linen::sema::{
     BindingId, BuiltinId, Type, TypedBinding, TypedExpr, TypedExprKind, TypedProgram,
 };
@@ -313,98 +315,11 @@ fn lower_expr(
         TypedExprKind::BuiltinCall {
             builtin, arguments, ..
         } => match *builtin {
-            BuiltinId::SINE => {
-                assert_eq!(arguments.len(), 1, "sine must have one checked argument");
-                ReferenceExprKind::Sine {
-                    frequency: Box::new(lower_expr(&arguments[0], program, builder)),
-                    state: builder.phase(),
-                }
-            }
-            BuiltinId::PHASOR
-            | BuiltinId::SAW
-            | BuiltinId::SQUARE
-            | BuiltinId::SAW_POLYBLEP
-            | BuiltinId::SQUARE_POLYBLEP
-            | BuiltinId::TRIANGLE => {
-                assert_eq!(
-                    arguments.len(),
-                    1,
-                    "oscillator must have one checked argument"
-                );
-                let oscillator = match *builtin {
-                    BuiltinId::PHASOR => ReferenceOscillator::Phasor,
-                    BuiltinId::SAW => ReferenceOscillator::Saw,
-                    BuiltinId::SQUARE => ReferenceOscillator::Square,
-                    BuiltinId::SAW_POLYBLEP => ReferenceOscillator::SawPolyblep,
-                    BuiltinId::SQUARE_POLYBLEP => ReferenceOscillator::SquarePolyblep,
-                    BuiltinId::TRIANGLE => ReferenceOscillator::Triangle,
-                    _ => panic!("matched oscillator builtin"),
-                };
-                ReferenceExprKind::Oscillator {
-                    oscillator,
-                    frequency: Box::new(lower_expr(&arguments[0], program, builder)),
-                    state: builder.phase(),
-                }
-            }
-            BuiltinId::GAIN => {
-                assert_eq!(arguments.len(), 2, "gain must have two checked arguments");
-                ReferenceExprKind::Gain {
-                    input: Box::new(lower_expr(&arguments[0], program, builder)),
-                    amount: Box::new(lower_expr(&arguments[1], program, builder)),
-                }
-            }
-            BuiltinId::MIX => {
-                assert_eq!(arguments.len(), 3, "mix must have three checked arguments");
-                ReferenceExprKind::Mix {
-                    a: Box::new(lower_expr(&arguments[0], program, builder)),
-                    b: Box::new(lower_expr(&arguments[1], program, builder)),
-                    balance: Box::new(lower_expr(&arguments[2], program, builder)),
-                }
-            }
             BuiltinId::STEREO => {
                 assert_eq!(arguments.len(), 2, "stereo must have two checked arguments");
                 ReferenceExprKind::Stereo {
                     left: Box::new(lower_expr(&arguments[0], program, builder)),
                     right: Box::new(lower_expr(&arguments[1], program, builder)),
-                }
-            }
-            BuiltinId::PAN => {
-                assert_eq!(arguments.len(), 2, "pan must have two checked arguments");
-                ReferenceExprKind::Pan {
-                    input: Box::new(lower_expr(&arguments[0], program, builder)),
-                    position: Box::new(lower_expr(&arguments[1], program, builder)),
-                }
-            }
-            BuiltinId::NOISE => {
-                assert_eq!(arguments.len(), 1, "noise must have one checked argument");
-                ReferenceExprKind::Noise {
-                    seed: Box::new(lower_expr(&arguments[0], program, builder)),
-                    state: builder.noise(),
-                }
-            }
-            BuiltinId::ONE_POLE_LOWPASS => {
-                assert_eq!(
-                    arguments.len(),
-                    2,
-                    "one-pole must have two checked arguments"
-                );
-                ReferenceExprKind::OnePoleLowpass {
-                    input: Box::new(lower_expr(&arguments[0], program, builder)),
-                    cutoff: Box::new(lower_expr(&arguments[1], program, builder)),
-                    state: builder.noise(),
-                }
-            }
-            BuiltinId::BIQUAD_LOWPASS => {
-                assert_eq!(
-                    arguments.len(),
-                    3,
-                    "biquad must have three checked arguments"
-                );
-                ReferenceExprKind::BiquadLowpass {
-                    input: Box::new(lower_expr(&arguments[0], program, builder)),
-                    cutoff: Box::new(lower_expr(&arguments[1], program, builder)),
-                    q: Box::new(lower_expr(&arguments[2], program, builder)),
-                    state: builder.noise(),
                 }
             }
             BuiltinId::DELAY => {

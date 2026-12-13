@@ -1,3 +1,6 @@
+#[path = "../test-support/reference/native.rs"]
+mod native;
+
 use std::{env, fs, hint::black_box, process::Command, time::Instant};
 
 use linen::module::ModuleSourceSet;
@@ -53,7 +56,6 @@ struct Workload {
     name: &'static str,
     family: Family,
     source_call: &'static str,
-    native_call: &'static str,
 }
 
 const WORKLOADS: [Workload; 13] = [
@@ -61,95 +63,80 @@ const WORKLOADS: [Workload; 13] = [
         name: "gain",
         family: Family::Mixing,
         source_call: "mixing.gain(0.5, 0.25)",
-        native_call: "gain(0.5, 0.25)",
     },
     Workload {
         name: "mix",
         family: Family::Mixing,
         source_call: "mixing.mix(0.5, 0.25, 0.5)",
-        native_call: "mix(0.5, 0.25, 0.5)",
     },
     Workload {
         name: "pan",
         family: Family::Mixing,
         source_call: "mixing.pan(0.5, 0)",
-        native_call: "pan(0.5, 0)",
     },
     Workload {
         name: "sine",
         family: Family::Oscillators,
         source_call: "oscillators.sine(480)",
-        native_call: "sine(480)",
     },
     Workload {
         name: "phasor",
         family: Family::Oscillators,
         source_call: "oscillators.phasor(480)",
-        native_call: "phasor(480)",
     },
     Workload {
         name: "saw",
         family: Family::Oscillators,
         source_call: "oscillators.saw(480)",
-        native_call: "saw(480)",
     },
     Workload {
         name: "square",
         family: Family::Oscillators,
         source_call: "oscillators.square(480)",
-        native_call: "square(480)",
     },
     Workload {
         name: "triangle",
         family: Family::Oscillators,
         source_call: "oscillators.triangle(480)",
-        native_call: "triangle(480)",
     },
     Workload {
         name: "saw_polyblep",
         family: Family::Oscillators,
         source_call: "oscillators.saw_polyblep(480)",
-        native_call: "saw_polyblep(480)",
     },
     Workload {
         name: "square_polyblep",
         family: Family::Oscillators,
         source_call: "oscillators.square_polyblep(480)",
-        native_call: "square_polyblep(480)",
     },
     Workload {
         name: "one_pole_lowpass",
         family: Family::Filters,
         source_call: "filters.one_pole_lowpass(0.5, 480)",
-        native_call: "one_pole_lowpass(0.5, 480)",
     },
     Workload {
         name: "biquad_lowpass",
         family: Family::Filters,
         source_call: "filters.biquad_lowpass(0.5, 480, 0.707)",
-        native_call: "biquad_lowpass(0.5, 480, 0.707)",
     },
     Workload {
         name: "noise",
         family: Family::Random,
         source_call: "random.noise(42)",
-        native_call: "noise(42)",
     },
 ];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Implementation {
     Source,
-    Native,
 }
 
 impl Implementation {
-    const ALL: [Self; 2] = [Self::Source, Self::Native];
+    const ALL: [Self; 1] = [Self::Source];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Source => "source",
-            Self::Native => "native",
         }
     }
 }
@@ -161,25 +148,18 @@ fn optimization_name(optimization: OptimizationLevel) -> &'static str {
     }
 }
 
-fn entry(workload: &Workload, implementation: Implementation) -> String {
-    match implementation {
-        Implementation::Native => format!("let out = {}; render 200ms;", workload.native_call),
-        Implementation::Source => {
-            let (path, alias, _) = workload.family.module();
-            format!(
-                "use \"{path}\" as {alias}; let out = {}; render 200ms;",
-                workload.source_call
-            )
-        }
-    }
+fn entry(workload: &Workload) -> String {
+    let (path, alias, _) = workload.family.module();
+    format!(
+        "use \"{path}\" as {alias}; let out = {}; render 200ms;",
+        workload.source_call
+    )
 }
 
-fn sources(workload: &Workload, implementation: Implementation) -> ModuleSourceSet {
-    let mut sources = ModuleSourceSet::new("main.ln", entry(workload, implementation)).unwrap();
-    if implementation == Implementation::Source {
-        let (path, _, source) = workload.family.module();
-        sources.add_module(path, source).unwrap();
-    }
+fn sources(workload: &Workload, _implementation: Implementation) -> ModuleSourceSet {
+    let mut sources = ModuleSourceSet::new("main.ln", entry(workload)).unwrap();
+    let (path, _, source) = workload.family.module();
+    sources.add_module(path, source).unwrap();
     sources
 }
 
@@ -192,13 +172,11 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn graph_hash(workload: &Workload, implementation: Implementation) -> u64 {
-    let mut graph = entry(workload, implementation).into_bytes();
-    if implementation == Implementation::Source {
-        let (path, _, source) = workload.family.module();
-        graph.extend_from_slice(path.as_bytes());
-        graph.extend_from_slice(source.as_bytes());
-    }
+fn graph_hash(workload: &Workload, _implementation: Implementation) -> u64 {
+    let mut graph = entry(workload).into_bytes();
+    let (path, _, module) = workload.family.module();
+    graph.extend_from_slice(path.as_bytes());
+    graph.extend_from_slice(module.as_bytes());
     fnv1a64(&graph)
 }
 
@@ -385,10 +363,50 @@ fn print_measurement(series: &str, measurement: &Measurement) {
     );
 }
 
+fn native_wav(workload: &Workload) -> Vec<u8> {
+    use linen::render::{quantize_pcm16, write_wav_header_with_channels};
+    use native::{BiquadLowpass, Noise, OnePoleLowpass, Oscillator, OscillatorKind, pan};
+
+    let kind = match workload.name {
+        "sine" => OscillatorKind::Sine,
+        "phasor" => OscillatorKind::Phasor,
+        "saw" => OscillatorKind::Saw,
+        "square" => OscillatorKind::Square,
+        "triangle" => OscillatorKind::Triangle,
+        "saw_polyblep" => OscillatorKind::SawPolyblep,
+        "square_polyblep" => OscillatorKind::SquarePolyblep,
+        _ => OscillatorKind::Sine,
+    };
+    let mut oscillator = Oscillator::new(kind);
+    let mut one_pole = OnePoleLowpass::new();
+    let mut biquad = BiquadLowpass::new();
+    let mut noise = Noise::new(42);
+    let channels = if workload.name == "pan" { 2 } else { 1 };
+    let frames = 9_600;
+    let mut wav = Vec::new();
+    write_wav_header_with_channels(&mut wav, SAMPLE_RATE, frames, channels).unwrap();
+    for _ in 0..frames {
+        let samples = match workload.name {
+            "gain" => [0.5 * 0.25, 0.0],
+            "mix" => [0.5 * 0.5 + 0.25 * 0.5, 0.0],
+            "pan" => pan(0.5, 0.0).unwrap(),
+            "one_pole_lowpass" => [one_pole.next_sample(0.5, 480.0, SAMPLE_RATE).unwrap(), 0.0],
+            "biquad_lowpass" => [
+                biquad.next_sample(0.5, 480.0, 0.707, SAMPLE_RATE).unwrap(),
+                0.0,
+            ],
+            "noise" => [noise.next_sample(), 0.0],
+            _ => [oscillator.next_sample(480.0, SAMPLE_RATE).unwrap(), 0.0],
+        };
+        for sample in samples.into_iter().take(usize::from(channels)) {
+            wav.extend_from_slice(&quantize_pcm16(sample).unwrap().to_le_bytes());
+        }
+    }
+    wav
+}
+
 fn assert_parity(workload: &Workload) {
-    let native = sources(workload, Implementation::Native);
-    let mut expected = Vec::new();
-    render(&compile(&native, OptimizationLevel::None), &mut expected).unwrap();
+    let expected = native_wav(workload);
     for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
         for implementation in Implementation::ALL {
             let sources = sources(workload, implementation);
@@ -397,7 +415,7 @@ fn assert_parity(workload: &Workload) {
             assert_eq!(
                 actual,
                 expected,
-                "{} {} {} parity failed",
+                "{} {} {} independent native parity failed",
                 workload.name,
                 implementation.name(),
                 optimization_name(optimization)
@@ -503,42 +521,6 @@ fn print_environment() {
     println!("# timing=median/MAD; A/A threshold is diagnostic, not a functional assertion");
 }
 
-fn print_native_source_comparisons(measurements: &[Measurement]) {
-    println!("# native/source corresponding-mode comparison; 5% is a diagnostic target");
-    println!(
-        "workload,optimization,native_vm_us,source_vm_us,vm_change_percent,native_end_to_end_us,source_end_to_end_us,end_to_end_change_percent,within_5_percent_diagnostic"
-    );
-    for workload in &WORKLOADS {
-        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-            let native = find_measurement(
-                measurements,
-                workload.name,
-                Implementation::Native,
-                optimization,
-            );
-            let source = find_measurement(
-                measurements,
-                workload.name,
-                Implementation::Source,
-                optimization,
-            );
-            let vm_change = change_percent(source.vm.median_us, native.vm.median_us);
-            let end_to_end_change =
-                change_percent(source.end_to_end.median_us, native.end_to_end.median_us);
-            println!(
-                "{},{},{:.3},{:.3},{vm_change:.3},{:.3},{:.3},{end_to_end_change:.3},{}",
-                workload.name,
-                optimization_name(optimization),
-                native.vm.median_us,
-                source.vm.median_us,
-                native.end_to_end.median_us,
-                source.end_to_end.median_us,
-                vm_change <= 5.0 && end_to_end_change <= 5.0
-            );
-        }
-    }
-}
-
 fn print_optimizer_comparisons(measurements: &[Measurement]) {
     println!("# Baseline versus None within each implementation");
     println!(
@@ -642,7 +624,6 @@ fn main() {
         }
     }
 
-    print_native_source_comparisons(&primary);
     print_optimizer_comparisons(&primary);
     print_aa_comparisons(&primary, &repeated);
 }

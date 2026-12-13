@@ -3,8 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     SourceSpan,
     ir::{
-        CallOrigin, CompareOp, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, StateGroupId,
-        ValueType, WordOp,
+        CallOrigin, CompareOp, Node, NodeId, NodeOp, NodeOrigin, StateGroupId, ValueType, WordOp,
     },
     module::ModuleId,
     sema::{
@@ -204,30 +203,6 @@ fn lower_function_call(
 
     restore_bindings(lowering, saved);
     result
-}
-
-fn lower_polyblep_builtin(
-    _value: &TypedExpr,
-    builtin: BuiltinId,
-    arguments: &[TypedExpr],
-    program: &TypedProgram,
-    lowering: &mut Lowering,
-) -> NodeId {
-    assert_eq!(
-        arguments.len(),
-        1,
-        "PolyBLEP oscillator arity must be checked before lowering"
-    );
-
-    let frequency_expression = &arguments[0];
-    let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-    let op = match builtin {
-        BuiltinId::SAW_POLYBLEP => NodeOp::SawPolyblep(frequency),
-        BuiltinId::SQUARE_POLYBLEP => NodeOp::SquarePolyblep(frequency),
-        _ => panic!("non-PolyBLEP builtin passed to PolyBLEP lowering"),
-    };
-
-    push_node(lowering, op, ValueType::Sig, frequency_expression.span)
 }
 
 fn lower_feedback(
@@ -436,157 +411,6 @@ fn lower_builtin(
     lowering: &mut Lowering,
 ) -> NodeId {
     match builtin {
-        BuiltinId::SINE => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "sine arity must be checked before lowering"
-            );
-
-            let frequency_expression = &arguments[0];
-            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Sine(frequency),
-                ValueType::Sig,
-                frequency_expression.span,
-            )
-        }
-        BuiltinId::PHASOR => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "phasor arity must be checked before lowering"
-            );
-
-            let frequency_expression = &arguments[0];
-            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Phasor(frequency),
-                ValueType::Sig,
-                frequency_expression.span,
-            )
-        }
-        BuiltinId::SAW => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "saw arity must be checked before lowering"
-            );
-
-            let frequency_expression = &arguments[0];
-            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Saw(frequency),
-                ValueType::Sig,
-                frequency_expression.span,
-            )
-        }
-        BuiltinId::SQUARE => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "square arity must be checked before lowering"
-            );
-
-            let frequency_expression = &arguments[0];
-            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Square(frequency),
-                ValueType::Sig,
-                frequency_expression.span,
-            )
-        }
-        BuiltinId::TRIANGLE => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "triangle arity must be checked before lowering"
-            );
-
-            let frequency_expression = &arguments[0];
-            let frequency = lower_primitive_expr(frequency_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Triangle(frequency),
-                ValueType::Sig,
-                frequency_expression.span,
-            )
-        }
-        BuiltinId::GAIN => {
-            assert_eq!(
-                arguments.len(),
-                2,
-                "gain arity must be checked before lowering"
-            );
-
-            let input = lower_primitive_expr(&arguments[0], program, lowering);
-            let amount = lower_primitive_expr(&arguments[1], program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Mul(input, amount),
-                ValueType::Sig,
-                value.span,
-            )
-        }
-        BuiltinId::MIX => {
-            assert_eq!(
-                arguments.len(),
-                3,
-                "mix arity must be checked before lowering"
-            );
-
-            let a = lower_primitive_expr(&arguments[0], program, lowering);
-            let b = lower_primitive_expr(&arguments[1], program, lowering);
-            let balance = lower_primitive_expr(&arguments[2], program, lowering);
-
-            let one = push_node(
-                lowering,
-                NodeOp::ConstFloat(1.0),
-                ValueType::Float,
-                value.span,
-            );
-            let one = push_node(
-                lowering,
-                NodeOp::LiftFloatToSig(one),
-                ValueType::Sig,
-                value.span,
-            );
-            let a_weight = push_node(
-                lowering,
-                NodeOp::Sub(one, balance),
-                ValueType::Sig,
-                value.span,
-            );
-            let left = push_node(
-                lowering,
-                NodeOp::Mul(a, a_weight),
-                ValueType::Sig,
-                value.span,
-            );
-            let right = push_node(
-                lowering,
-                NodeOp::Mul(b, balance),
-                ValueType::Sig,
-                value.span,
-            );
-
-            push_node(
-                lowering,
-                NodeOp::Add(left, right),
-                ValueType::Sig,
-                value.span,
-            )
-        }
         BuiltinId::STEREO => {
             assert_eq!(
                 arguments.len(),
@@ -601,71 +425,6 @@ fn lower_builtin(
                 lowering,
                 NodeOp::Stereo(left, right),
                 ValueType::Stereo,
-                value.span,
-            )
-        }
-        BuiltinId::PAN => {
-            assert_eq!(
-                arguments.len(),
-                2,
-                "pan arity must be checked before lowering"
-            );
-
-            let input = lower_primitive_expr(&arguments[0], program, lowering);
-            let position_expression = &arguments[1];
-            let position = lower_primitive_expr(position_expression, program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::Pan(input, position),
-                ValueType::Stereo,
-                position_expression.span,
-            )
-        }
-        BuiltinId::NOISE => {
-            assert_eq!(
-                arguments.len(),
-                1,
-                "noise arity must be checked before lowering"
-            );
-
-            let seed = lower_primitive_expr(&arguments[0], program, lowering);
-            let seed_value = const_float_value(&lowering.nodes, seed)
-                .expect("noise seed must be a checked compile-time Float");
-
-            push_node(
-                lowering,
-                NodeOp::Noise {
-                    seed,
-                    stream: RandomStreamId::new(seed_value as u64),
-                },
-                ValueType::Sig,
-                value.span,
-            )
-        }
-        BuiltinId::SAW_POLYBLEP | BuiltinId::SQUARE_POLYBLEP => {
-            lower_polyblep_builtin(value, builtin, arguments, program, lowering)
-        }
-        BuiltinId::ONE_POLE_LOWPASS => {
-            let input = lower_primitive_expr(&arguments[0], program, lowering);
-            let cutoff = lower_primitive_expr(&arguments[1], program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::OnePoleLowpass { input, cutoff },
-                ValueType::Sig,
-                value.span,
-            )
-        }
-        BuiltinId::BIQUAD_LOWPASS => {
-            let input = lower_primitive_expr(&arguments[0], program, lowering);
-            let cutoff = lower_primitive_expr(&arguments[1], program, lowering);
-            let q = lower_primitive_expr(&arguments[2], program, lowering);
-
-            push_node(
-                lowering,
-                NodeOp::BiquadLowpass { input, cutoff, q },
-                ValueType::Sig,
                 value.span,
             )
         }
@@ -895,7 +654,7 @@ fn lower_stage7g_builtin(
                 value.span,
             )
         }
-        _ => panic!("legacy builtin passed to stage-7G lowering"),
+        _ => panic!("unknown kernel builtin passed to lowering"),
     }
 }
 

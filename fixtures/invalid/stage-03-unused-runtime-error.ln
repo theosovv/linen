@@ -1,4 +1,6 @@
-let zero = sine(0);
-let unused = sine(zero / zero);
-let out = sine(480);
+use "stdlib/oscillators.ln" as oscillators;
+
+let zero = oscillators.sine(0);
+let unused = oscillators.sine(zero / zero);
+let out = oscillators.sine(480);
 render 1ms;

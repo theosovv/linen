@@ -207,13 +207,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Abs(input)
         | NodeOp::Phase(input)
         | NodeOp::PhaseStep(input)
-        | NodeOp::Sine(input)
-        | NodeOp::Phasor(input)
-        | NodeOp::Saw(input)
-        | NodeOp::Square(input)
-        | NodeOp::SawPolyblep(input)
-        | NodeOp::SquarePolyblep(input)
-        | NodeOp::Triangle(input)
         | NodeOp::Neg(input)
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
@@ -225,11 +218,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
         | NodeOp::Stereo(left, right)
-        | NodeOp::Pan(left, right)
-        | NodeOp::OnePoleLowpass {
-            input: left,
-            cutoff: right,
-        }
         | NodeOp::FeedbackWrite {
             state: left,
             value: right,
@@ -266,12 +254,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(when_true.output);
             visit(when_false.output);
         }
-        NodeOp::BiquadLowpass { input, cutoff, q } => {
-            visit(*input);
-            visit(*cutoff);
-            visit(*q);
-        }
-        NodeOp::Noise { seed, .. } => visit(*seed),
         NodeOp::Delay { input, seconds, .. } => {
             visit(*input);
             visit(*seconds);
@@ -557,46 +539,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 }
                 expect_result(node, left_input)?;
             }
-            NodeOp::Sine(frequency)
-            | NodeOp::Phasor(frequency)
-            | NodeOp::Saw(frequency)
-            | NodeOp::Square(frequency)
-            | NodeOp::SawPolyblep(frequency)
-            | NodeOp::SquarePolyblep(frequency)
-            | NodeOp::Triangle(frequency) => {
-                expect_input(graph, node, *frequency, ValueType::Sig)?;
-                expect_result(node, ValueType::Sig)?;
-            }
             NodeOp::Stereo(left, right) => {
                 expect_input(graph, node, *left, ValueType::Sig)?;
                 expect_input(graph, node, *right, ValueType::Sig)?;
                 expect_result(node, ValueType::Stereo)?;
-            }
-            NodeOp::Pan(input, position) => {
-                expect_input(graph, node, *input, ValueType::Sig)?;
-                expect_input(graph, node, *position, ValueType::Sig)?;
-                expect_result(node, ValueType::Stereo)?;
-            }
-            NodeOp::Noise { seed, stream } => {
-                expect_input(graph, node, *seed, ValueType::Float)?;
-                expect_result(node, ValueType::Sig)?;
-                let Some(value) = const_float_value(&graph.nodes, *seed) else {
-                    return Err(IrVerifyError::InvalidNoiseSeed { node: node.id });
-                };
-                if !valid_noise_seed(value) || value as u64 != stream.seed() {
-                    return Err(IrVerifyError::InvalidNoiseSeed { node: node.id });
-                }
-            }
-            NodeOp::OnePoleLowpass { input, cutoff } => {
-                expect_input(graph, node, *input, ValueType::Sig)?;
-                expect_input(graph, node, *cutoff, ValueType::Sig)?;
-                expect_result(node, ValueType::Sig)?;
-            }
-            NodeOp::BiquadLowpass { input, cutoff, q } => {
-                expect_input(graph, node, *input, ValueType::Sig)?;
-                expect_input(graph, node, *cutoff, ValueType::Sig)?;
-                expect_input(graph, node, *q, ValueType::Sig)?;
-                expect_result(node, ValueType::Sig)?;
             }
             NodeOp::Delay {
                 input,

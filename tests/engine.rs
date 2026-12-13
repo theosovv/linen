@@ -1,10 +1,31 @@
-use linen::module::ModuleSourceSet;
+mod common;
+
 use linen::vm::{VmConfigError, VmCreateError, VmRuntimeError};
 use linen::{
     CompileConfig, Engine, EngineConfig, EngineCreateError, ErrorCode, ExecutableProgram,
-    RenderConfig, RenderError, compile_executable, compile_executable_modules,
-    compile_executable_with_config, render_offline,
+    ModuleCompileOutcome, RenderConfig, RenderConfigError, RenderError, compile_executable_modules,
+    render_offline,
 };
+
+fn compile_executable(
+    source: &str,
+    config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    Ok(common::compile_executable_with_stdlib(source, config))
+}
+
+fn compile_executable_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    let sources = common::stdlib_sources(logical_name, source);
+    Ok(
+        linen::compile_executable_modules(&sources, config, render_config)
+            .expect("the module render configuration is valid"),
+    )
+}
 
 fn compile_program(source: &str) -> ExecutableProgram {
     compile_executable(source, RenderConfig::default())
@@ -38,7 +59,7 @@ fn analytic_sine(frame: usize, amplitude: f32) -> f32 {
 fn spec_5_8_1_executable_compile_and_engine_creation_are_separate() {
     let outcome = compile_executable_with_config(
         "engine.ln",
-        "let out = sine(480) * 0.5; render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.5; render 1ms;",
         CompileConfig::default(),
         RenderConfig::default(),
     )
@@ -69,7 +90,9 @@ fn spec_5_8_1_executable_compile_and_engine_creation_are_separate() {
 
 #[test]
 fn spec_5_8_1_engine_config_validates_before_rate_match_and_creation() {
-    let program = compile_program("let out = sine(480); render 1ms;");
+    let program = compile_program(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
+    );
     for rate in [0, 7_999, 384_001] {
         let error = program
             .create_engine(EngineConfig {
@@ -112,7 +135,7 @@ fn spec_5_8_1_engine_config_validates_before_rate_match_and_creation() {
 
     for sample_rate in [8_000, 384_000] {
         let program = compile_executable(
-            "let out = sine(480); render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
             RenderConfig {
                 sample_rate,
                 ..RenderConfig::default()
@@ -184,7 +207,9 @@ fn spec_10_1_engine_creation_checks_delay_and_working_memory_boundaries() {
 
 #[test]
 fn spec_5_7_engine_preserves_stereo_layout_and_pre_dispatch_validation() {
-    let program = compile_program("let out = stereo(sine(480), 0.25); render 1ms;");
+    let program = compile_program(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = stereo(oscillators.sine(480), 0.25); render 1ms;",
+    );
     let mut engine = program.create_engine(config_for(&program, 3)).unwrap();
 
     engine.render_into(&mut []).expect("empty block is a no-op");
@@ -224,7 +249,9 @@ fn spec_5_7_engine_preserves_stereo_layout_and_pre_dispatch_validation() {
 
 #[test]
 fn spec_6h_5_engine_poison_and_reset_preserve_the_first_runtime_error() {
-    let program = compile_program("let out = sine(480) / 0; render 1ms;");
+    let program = compile_program(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) / 0; render 1ms;",
+    );
     let mut engine = program.create_engine(EngineConfig::default()).unwrap();
     let mut output = [7.0];
 
@@ -248,7 +275,9 @@ fn spec_6h_5_engine_poison_and_reset_preserve_the_first_runtime_error() {
 
 #[test]
 fn spec_7_12_engine_reset_and_multiple_instances_have_independent_state() {
-    let program = compile_program("let out = sine(480) * 0.5; render 1ms;");
+    let program = compile_program(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.5; render 1ms;",
+    );
     let mut first = program.create_engine(config_for(&program, 2)).unwrap();
     let mut second = program.create_engine(config_for(&program, 2)).unwrap();
 
@@ -274,7 +303,9 @@ fn spec_7_12_engine_reset_and_multiple_instances_have_independent_state() {
 
 #[test]
 fn spec_5_7_executable_debug_stripping_preserves_engine_samples() {
-    let program = compile_program("let out = sine(480); render 1ms;");
+    let program = compile_program(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
+    );
     let mut stripped = program.clone();
     stripped.strip_debug_info();
     assert!(stripped.as_compiled().bytecode.debug_origins.is_none());
@@ -298,8 +329,8 @@ fn spec_5_7_executable_debug_stripping_preserves_engine_samples() {
 #[test]
 fn spec_6_2_executable_modules_preserve_cross_source_engine_diagnostics() {
     let entry = "use \"osc.ln\" as osc; let out = osc.wave(480); render 1ms;";
-    let dependency = "export let wave = (freq: Sig): Sig => sine(freq / 0);";
-    let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+    let dependency = "use \"stdlib/oscillators.ln\" as oscillators; export let wave = (freq: Sig): Sig => oscillators.sine(freq / 0);";
+    let mut sources = common::stdlib_sources("main.ln", entry);
     sources.add_module("osc.ln", dependency).unwrap();
     let outcome =
         compile_executable_modules(&sources, CompileConfig::default(), RenderConfig::default())
@@ -315,14 +346,25 @@ fn spec_6_2_executable_modules_preserve_cross_source_engine_diagnostics() {
     assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(diagnostic.sample_index(), Some(0));
     let primary = diagnostic.primary().span();
-    let primary_start = dependency.find("freq / 0").unwrap();
-    assert_eq!(primary.source().index(), 1);
+    let module = include_str!("../stdlib/oscillators.ln");
+    let primary_start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
+    assert_eq!(primary.source().index(), 2);
     assert_eq!(
         (primary.start(), primary.end()),
-        (primary_start, primary_start + "freq / 0".len())
+        (primary_start, primary_start + "freq".len())
     );
-    assert_eq!(diagnostic.secondary().len(), 1);
-    let call = diagnostic.secondary()[0].span();
+    assert_eq!(diagnostic.secondary().len(), 2);
+    let canonical = diagnostic.secondary()[0].span();
+    let canonical_start = dependency.find("oscillators.sine(freq / 0)").unwrap();
+    assert_eq!(canonical.source().index(), 1);
+    assert_eq!(
+        (canonical.start(), canonical.end()),
+        (
+            canonical_start,
+            canonical_start + "oscillators.sine(freq / 0)".len()
+        )
+    );
+    let call = diagnostic.secondary()[1].span();
     let call_start = entry.find("osc.wave(480)").unwrap();
     assert_eq!(call.source().index(), 0);
     assert_eq!(

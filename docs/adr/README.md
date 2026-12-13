@@ -54,7 +54,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0031 — module-per-family source migration, native mirrors и gated deletion](0031-measured-source-dsp-migration.md); universal 5% migration/deletion gate заменён решением 0037 для roadmap 7G.2–7G.6.
 - [0032 — typed lazy pure regions и generalized fused blocks](0032-typed-lazy-pure-regions-and-fused-blocks.md); заменён решением 0035, fusion отклонён.
 - [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md); заменён решением 0038.
-- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md); цель 7G.6, performance-часть заменена решением 0037.
+- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md); реализован в 7G.6, performance-часть заменена решением 0037.
 - [0035 — lazy pure regions как самостоятельный semantic contract и отказ от `FusedBlock`](0035-lazy-pure-regions.md).
 - [0036 — bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike](0036-frame-kernel-ir-backend-spike.md); реализован в 7G.4, Cranelift выбран candidate для 7G.5, safe production candidate отклонён.
 - [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).

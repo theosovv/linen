@@ -1,13 +1,20 @@
+mod common;
 #[path = "../test-support/reference/generator.rs"]
 mod generator;
+#[path = "../test-support/reference/mod.rs"]
+mod reference;
 
 use linen::bytecode::{verify, verify_origins};
 use linen::ir::{self, NodeOp};
 use linen::vm::Vm;
 use linen::{
-    CompileConfig, CompileSession, Engine, EngineConfig, ExecutableProgram, RenderConfig, compile,
-    compile_executable, compile_with_config, create_vm,
+    CompileConfig, CompileSession, Engine, EngineConfig, ExecutableProgram, ModuleCompileOutcome,
+    RenderConfig, RenderConfigError, create_vm,
 };
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
 
 fn render(program: &linen::CompiledProgram, partitions: &[usize]) -> Vec<f32> {
     let channels = program.bytecode.output.channels();
@@ -45,13 +52,12 @@ fn spec_7_6_codegen_verifier_accepts_every_generated_valid_program() {
             .expect("the default config is valid")
             .result
             .expect("generated source must compile");
-        let second = compile_with_config(
+        let second = common::compile_with_stdlib_config(
             "logical.ln",
             &source,
             CompileConfig::default(),
             RenderConfig::default(),
         )
-        .expect("the default config is valid")
         .result
         .expect("repeated generated source must compile");
 
@@ -70,7 +76,7 @@ fn spec_7_6_codegen_verifier_accepts_every_generated_valid_program() {
                 .ir
                 .nodes
                 .iter()
-                .any(|node| matches!(node.op, NodeOp::Sine(_)))
+                .any(|node| matches!(node.op, NodeOp::Phase(_)))
         );
     }
 }
@@ -127,8 +133,8 @@ fn spec_7_6_pure_arithmetic_block_partitions_are_bit_exact() {
 
 #[test]
 fn spec_7_6_session_local_source_id_does_not_change_execution_artifacts() {
-    let source = generator::program(42);
-    let simple = compile(&source, RenderConfig::default())
+    let source = "let out = narrow(phase(42)); render 1ms;";
+    let simple = compile(source, RenderConfig::default())
         .expect("the default config is valid")
         .result
         .expect("the generated source must compile");
@@ -136,7 +142,7 @@ fn spec_7_6_session_local_source_id_does_not_change_execution_artifacts() {
     session
         .sources_mut()
         .add_source("dummy.ln", "let out = 0; render 1ms;");
-    let source_id = session.sources_mut().add_source("actual.ln", &source);
+    let source_id = session.sources_mut().add_source("actual.ln", source);
     let shifted = session
         .compile(source_id, RenderConfig::default())
         .expect("the source belongs to the session")
@@ -378,8 +384,7 @@ fn render_engine(program: &ExecutableProgram, block_size: usize, partitions: &[u
 fn spec_7_4_stage7d_engine_stateful_partitions_and_reset_are_invariant() {
     for seed in 0..8 {
         let source = generator::stage6_program(seed);
-        let program = compile_executable(&source, RenderConfig::default())
-            .unwrap()
+        let program = common::compile_executable_with_stdlib(&source, RenderConfig::default())
             .result
             .expect("generated stage 6 Engine source must compile");
         let expected = render_engine(&program, 128, &[128]);

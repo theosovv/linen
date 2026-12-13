@@ -10,7 +10,11 @@ use linen::bytecode::{
 use linen::dsp::Delay;
 use linen::sema::{BuiltinId, RuntimeCapability, Statefulness, Type, builtin_by_name};
 use linen::vm::{Vm, VmConfig, VmCreateError};
-use linen::{ErrorCode, RenderConfig, check, compile};
+use linen::{ErrorCode, ModuleCompileOutcome, RenderConfig, RenderConfigError, check};
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
 use reference::ReferenceInterpreter;
 
 fn delay_bytecode(frames: usize) -> Bytecode {
@@ -239,7 +243,7 @@ fn adr_0008_compile_checks_total_delay_budget_in_canonical_order() {
 
 #[test]
 fn adr_0008_delay_runtime_error_uses_full_call_and_absolute_frame() {
-    let source = "let zero = sine(0); let invalid = zero / zero; let out = delay(invalid, 0.001); render 1ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let zero = oscillators.sine(0); let invalid = zero / zero; let out = delay(invalid, 0.001); render 1ms;";
     let program = compile(source, RenderConfig::default())
         .unwrap()
         .result

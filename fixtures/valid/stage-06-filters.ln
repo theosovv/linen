@@ -1,4 +1,7 @@
-let input = saw_polyblep(220) * 0.1;
-let smooth = one_pole_lowpass(input, 1200);
-let out = biquad_lowpass(smooth, 1800, 0.75);
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/filters.ln" as filters;
+
+let input = oscillators.saw_polyblep(220) * 0.1;
+let smooth = filters.one_pole_lowpass(input, 1200);
+let out = filters.biquad_lowpass(smooth, 1800, 0.75);
 render 1ms;

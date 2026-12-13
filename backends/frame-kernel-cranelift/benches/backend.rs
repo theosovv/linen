@@ -11,7 +11,6 @@ use linen::render::{quantize_pcm16, write_wav_header_with_channels};
 use linen::vm::{Vm, VmConfig};
 use linen::{
     CompileConfig, CompiledProgram, EngineConfig, OptimizationLevel, RenderConfig, compile_modules,
-    compile_with_config,
 };
 use linen_frame_kernel_cranelift::{
     CompiledKernel, CompiledProgram as JitProgram, create_cranelift_engine_from_compiled,
@@ -66,7 +65,6 @@ struct Workload {
     name: &'static str,
     family: Option<Family>,
     source_call: &'static str,
-    native_call: &'static str,
 }
 
 const WORKLOADS: [Workload; 14] = [
@@ -74,85 +72,71 @@ const WORKLOADS: [Workload; 14] = [
         name: "gain",
         family: Some(Family::Mixing),
         source_call: "mixing.gain(0.5, 0.25)",
-        native_call: "gain(0.5, 0.25)",
     },
     Workload {
         name: "mix",
         family: Some(Family::Mixing),
         source_call: "mixing.mix(0.5, 0.25, 0.5)",
-        native_call: "mix(0.5, 0.25, 0.5)",
     },
     Workload {
         name: "pan",
         family: Some(Family::Mixing),
         source_call: "mixing.pan(0.5, 0)",
-        native_call: "pan(0.5, 0)",
     },
     Workload {
         name: "sine",
         family: Some(Family::Oscillators),
         source_call: "oscillators.sine(480)",
-        native_call: "sine(480)",
     },
     Workload {
         name: "phasor",
         family: Some(Family::Oscillators),
         source_call: "oscillators.phasor(480)",
-        native_call: "phasor(480)",
     },
     Workload {
         name: "saw",
         family: Some(Family::Oscillators),
         source_call: "oscillators.saw(480)",
-        native_call: "saw(480)",
     },
     Workload {
         name: "square",
         family: Some(Family::Oscillators),
         source_call: "oscillators.square(480)",
-        native_call: "square(480)",
     },
     Workload {
         name: "triangle",
         family: Some(Family::Oscillators),
         source_call: "oscillators.triangle(480)",
-        native_call: "triangle(480)",
     },
     Workload {
         name: "saw_polyblep",
         family: Some(Family::Oscillators),
         source_call: "oscillators.saw_polyblep(480)",
-        native_call: "saw_polyblep(480)",
     },
     Workload {
         name: "square_polyblep",
         family: Some(Family::Oscillators),
         source_call: "oscillators.square_polyblep(480)",
-        native_call: "square_polyblep(480)",
     },
     Workload {
         name: "one_pole_lowpass",
         family: Some(Family::Filters),
         source_call: "filters.one_pole_lowpass(0.5, 480)",
-        native_call: "one_pole_lowpass(0.5, 480)",
     },
     Workload {
         name: "biquad_lowpass",
         family: Some(Family::Filters),
         source_call: "filters.biquad_lowpass(0.5, 480, 0.707)",
-        native_call: "biquad_lowpass(0.5, 480, 0.707)",
     },
     Workload {
         name: "noise",
         family: Some(Family::Random),
         source_call: "random.noise(42)",
-        native_call: "noise(42)",
     },
     Workload {
         name: "source_dsp_stress_16",
         family: None,
         source_call: "",
-        native_call: "",
     },
 ];
 
@@ -179,7 +163,6 @@ impl Backend {
 
 struct ProgramPair {
     source: CompiledProgram,
-    native: CompiledProgram,
 }
 
 fn sources(workload: &Workload) -> ModuleSourceSet {
@@ -194,14 +177,6 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
     let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
     sources.add_module(path, module).unwrap();
     sources
-}
-
-fn native_entry(workload: &Workload) -> String {
-    if workload.family.is_none() {
-        stress::native_entry()
-    } else {
-        format!("let out = {}; render 200ms;", workload.native_call)
-    }
 }
 
 fn graph_text(workload: &Workload) -> String {
@@ -229,25 +204,9 @@ fn compile_source(workload: &Workload, optimization: OptimizationLevel) -> Compi
     .expect("source benchmark must compile")
 }
 
-fn compile_native(workload: &Workload, optimization: OptimizationLevel) -> CompiledProgram {
-    compile_with_config(
-        "native.ln",
-        &native_entry(workload),
-        CompileConfig {
-            optimization,
-            ..CompileConfig::default()
-        },
-        RenderConfig::default(),
-    )
-    .unwrap()
-    .result
-    .expect("native benchmark must compile")
-}
-
 fn compile_pair(workload: &Workload, optimization: OptimizationLevel) -> ProgramPair {
     ProgramPair {
         source: compile_source(workload, optimization),
-        native: compile_native(workload, optimization),
     }
 }
 
@@ -326,22 +285,14 @@ fn elapsed_us(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1_000_000.0
 }
 
-fn compile_timing(workload: &Workload, optimization: OptimizationLevel, native: bool) -> Summary {
+fn compile_timing(workload: &Workload, optimization: OptimizationLevel) -> Summary {
     for _ in 0..WARMUP_SERIES {
-        if native {
-            black_box(compile_native(workload, optimization));
-        } else {
-            black_box(compile_source(workload, optimization));
-        }
+        black_box(compile_source(workload, optimization));
     }
     let mut values = Vec::with_capacity(MEASURED_SERIES);
     for _ in 0..MEASURED_SERIES {
         let start = Instant::now();
-        if native {
-            black_box(compile_native(workload, optimization));
-        } else {
-            black_box(compile_source(workload, optimization));
-        }
+        black_box(compile_source(workload, optimization));
         values.push(elapsed_us(start));
     }
     summarize(values)
@@ -600,6 +551,46 @@ fn optimization_name(optimization: OptimizationLevel) -> &'static str {
     }
 }
 
+fn native_values(workload: &Workload) -> Vec<f32> {
+    use stress::native::{BiquadLowpass, Noise, OnePoleLowpass, Oscillator, OscillatorKind, pan};
+
+    if workload.family.is_none() {
+        return stress::native_samples(9_600);
+    }
+    let kind = match workload.name {
+        "sine" => OscillatorKind::Sine,
+        "phasor" => OscillatorKind::Phasor,
+        "saw" => OscillatorKind::Saw,
+        "square" => OscillatorKind::Square,
+        "triangle" => OscillatorKind::Triangle,
+        "saw_polyblep" => OscillatorKind::SawPolyblep,
+        "square_polyblep" => OscillatorKind::SquarePolyblep,
+        _ => OscillatorKind::Sine,
+    };
+    let mut oscillator = Oscillator::new(kind);
+    let mut one_pole = OnePoleLowpass::new();
+    let mut biquad = BiquadLowpass::new();
+    let mut noise = Noise::new(42);
+    let channels = if workload.name == "pan" { 2 } else { 1 };
+    let mut values = Vec::with_capacity(9_600 * channels);
+    for _ in 0..9_600 {
+        let samples = match workload.name {
+            "gain" => [0.5 * 0.25, 0.0],
+            "mix" => [0.5 * 0.5 + 0.25 * 0.5, 0.0],
+            "pan" => pan(0.5, 0.0).unwrap(),
+            "one_pole_lowpass" => [one_pole.next_sample(0.5, 480.0, SAMPLE_RATE).unwrap(), 0.0],
+            "biquad_lowpass" => [
+                biquad.next_sample(0.5, 480.0, 0.707, SAMPLE_RATE).unwrap(),
+                0.0,
+            ],
+            "noise" => [noise.next_sample(), 0.0],
+            _ => [oscillator.next_sample(480.0, SAMPLE_RATE).unwrap(), 0.0],
+        };
+        values.extend_from_slice(&samples[..channels]);
+    }
+    values
+}
+
 fn main() {
     if env::var_os("LINEN_BACKEND_BENCH").is_none() {
         println!("set LINEN_BACKEND_BENCH=1 to run the backend benchmark");
@@ -611,7 +602,6 @@ fn main() {
         for workload in &WORKLOADS {
             let pair = compile_pair(workload, optimization);
             let ir = FrameKernelIr::lower(&pair.source.bytecode).unwrap();
-            let native_ir = FrameKernelIr::lower(&pair.native.bytecode).ok();
             let source_hash = fnv1a64(graph_text(workload).as_bytes());
             let resources: KernelResources = resources(&ir).unwrap();
             let memory = KernelMemoryRequirements::for_ir(&ir, config()).unwrap();
@@ -652,8 +642,7 @@ fn main() {
                 workload.name,
                 optimization_name(optimization)
             );
-            let native_values =
-                render_values(&pair.native, native_ir.as_ref().unwrap_or(&ir), Backend::Vm);
+            let native_values = native_values(workload);
             assert_eq!(
                 native_values,
                 source_values,
@@ -668,18 +657,15 @@ fn main() {
                 source_values.len()
             );
 
-            let source_compile = compile_timing(workload, optimization, false);
-            let native_compile = compile_timing(workload, optimization, true);
+            let source_compile = compile_timing(workload, optimization);
             let lower = lower_timing(&pair.source);
             let jit = jit_timing(&ir);
             println!(
-                "COMPILE,{},{},source={:.3}/{:.3},native={:.3}/{:.3},lower={:.3}/{:.3},jit={:.3}/{:.3},code_size={}",
+                "COMPILE,{},{},source={:.3}/{:.3},lower={:.3}/{:.3},jit={:.3}/{:.3},code_size={}",
                 workload.name,
                 optimization_name(optimization),
                 source_compile.median,
                 source_compile.mad,
-                native_compile.median,
-                native_compile.mad,
                 lower.median,
                 lower.mad,
                 jit.median,
@@ -687,8 +673,6 @@ fn main() {
                 JitProgram::compile(&ir).unwrap().code_size()
             );
 
-            let native_execution =
-                execution(&pair.native, native_ir.as_ref().unwrap_or(&ir), Backend::Vm);
             for backend in Backend::ALL {
                 let create = create_timing(&pair.source, &ir, backend);
                 let measured = execution(&pair.source, &ir, backend);
@@ -700,7 +684,7 @@ fn main() {
                     })
                     .or_insert((measured.block.median, measured.offline.median));
                 println!(
-                    "TIMING,{},{},{},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},native_block={:.3},native_offline={:.3},vs_native_block_pct={:.3},block_interval_pct={:.6},audio_pct={:.6}",
+                    "TIMING,{},{},{},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},block_interval_pct={:.6},audio_pct={:.6}",
                     workload.name,
                     optimization_name(optimization),
                     backend.name(),
@@ -710,9 +694,6 @@ fn main() {
                     measured.block.mad,
                     measured.offline.median,
                     measured.offline.mad,
-                    native_execution.block.median,
-                    native_execution.offline.median,
-                    (measured.block.median / native_execution.block.median - 1.0) * 100.0,
                     measured.block.median / BLOCK_INTERVAL_US * 100.0,
                     measured.offline.median / AUDIO_US * 100.0
                 );

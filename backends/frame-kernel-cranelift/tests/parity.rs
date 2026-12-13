@@ -6,7 +6,9 @@ mod kernel_generator;
 use common::{Backend, assert_bitwise, render, render_config};
 use linen::module::ModuleSourceSet;
 use linen::render::runtime_error_diagnostic;
-use linen::{CompileConfig, OptimizationLevel, compile, compile_modules, compile_with_config};
+use linen::{
+    CompileConfig, ErrorCode, OptimizationLevel, compile, compile_modules, compile_with_config,
+};
 
 #[derive(Clone, Copy)]
 enum Family {
@@ -300,63 +302,82 @@ fn spec_5_20_compiled_nan_signed_zero_and_word_rounding_match_independent_vector
     }
 }
 
-#[test]
-fn spec_7g5_legacy_algorithms_match_vm_safe_and_compiled_bitwise() {
-    for (name, call) in [
-        ("gain", "gain(0.5, 0.25)"),
-        ("mix", "mix(0.5, 0.25, 0.5)"),
-        ("pan", "pan(0.5, 0)"),
-        ("sine", "sine(480)"),
-        ("phasor", "phasor(480)"),
-        ("saw", "saw(480)"),
-        ("square", "square(480)"),
-        ("triangle", "triangle(480)"),
-        ("saw_polyblep", "saw_polyblep(480)"),
-        ("square_polyblep", "square_polyblep(480)"),
-        ("one_pole", "one_pole_lowpass(0.5, 480)"),
-        ("biquad", "biquad_lowpass(0.5, 480, 0.707)"),
-        ("noise", "noise(42)"),
+fn compile_canonical(source: &str, optimization: OptimizationLevel) -> linen::CompiledProgram {
+    let mut sources = ModuleSourceSet::new("main.ln", source).unwrap();
+    for (path, module) in [
+        (
+            "stdlib/mixing.ln",
+            include_str!("../../../stdlib/mixing.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/filters.ln",
+            include_str!("../../../stdlib/filters.ln"),
+        ),
+        (
+            "stdlib/random.ln",
+            include_str!("../../../stdlib/random.ln"),
+        ),
     ] {
-        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-            let source = format!("let out = {call}; render 4ms;");
-            let program = compile_with_config(
-                "legacy.ln",
-                &source,
-                CompileConfig {
-                    optimization,
-                    ..CompileConfig::default()
-                },
-                render_config(64, 48_000),
-            )
+        sources.add_module(path, module).unwrap();
+    }
+    compile_modules(
+        &sources,
+        CompileConfig {
+            optimization,
+            ..CompileConfig::default()
+        },
+        render_config(64, 48_000),
+    )
+    .unwrap()
+    .result
+    .unwrap()
+}
+
+#[test]
+fn spec_7g6_legacy_algorithms_are_rejected_before_backend_execution() {
+    for call in [
+        "gain(0.5, 0.25)",
+        "mix(0.5, 0.25, 0.5)",
+        "pan(0.5, 0)",
+        "sine(480)",
+        "phasor(480)",
+        "saw(480)",
+        "square(480)",
+        "triangle(480)",
+        "saw_polyblep(480)",
+        "square_polyblep(480)",
+        "one_pole_lowpass(0.5, 480)",
+        "biquad_lowpass(0.5, 480, 0.707)",
+        "noise(42)",
+    ] {
+        let source = format!("let out = {call}; render 1ms;");
+        let error = compile(&source, render_config(64, 48_000))
             .unwrap()
             .result
-            .unwrap();
-            let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
-            assert_eq!(expected_error, None, "{name} {optimization:?} VM error");
-            for backend in [Backend::Safe, Backend::Compiled] {
-                let (actual, error) = render(&program, backend, &[1, 3, 64, 7, 2]);
-                assert_eq!(error, None, "{name} {optimization:?} {backend:?}");
-                assert_bitwise(&actual, &expected);
-            }
-        }
+            .expect_err("removed legacy input must not reach an adapter backend");
+        assert_eq!(
+            error.as_diagnostic().unwrap().code(),
+            ErrorCode::UnknownFunction
+        );
     }
 }
 
 #[test]
-fn spec_7g5_legacy_errors_match_vm_diagnostics_and_poison() {
+fn spec_7g6_canonical_errors_match_vm_diagnostics_and_poison() {
     for source in [
-        "let value = narrow(0) / narrow(0); let out = sine(value); render 4ms;",
-        "let value = narrow(0) / narrow(0); let out = saw_polyblep(value); render 4ms;",
-        "let value = narrow(0) / narrow(0); let out = pan(0.5, value); render 4ms;",
-        "let value = narrow(0) / narrow(0); let out = one_pole_lowpass(value, 480); render 4ms;",
-        "let value = narrow(0) / narrow(0); let out = biquad_lowpass(0.5, 480, value); render 4ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let value = narrow(0) / narrow(0); let out = oscillators.sine(value); render 4ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let value = narrow(0) / narrow(0); let out = oscillators.saw_polyblep(value); render 4ms;",
+        "use \"stdlib/mixing.ln\" as mixing; let value = narrow(0) / narrow(0); let out = mixing.pan(0.5, value); render 4ms;",
+        "use \"stdlib/filters.ln\" as filters; let value = narrow(0) / narrow(0); let out = filters.one_pole_lowpass(value, 480); render 4ms;",
+        "use \"stdlib/filters.ln\" as filters; let value = narrow(0) / narrow(0); let out = filters.biquad_lowpass(0.5, 480, value); render 4ms;",
     ] {
-        let program = compile(source, render_config(64, 48_000))
-            .unwrap()
-            .result
-            .unwrap();
+        let program = compile_canonical(source, OptimizationLevel::Baseline);
         let (expected, expected_error) = render(&program, Backend::Vm, &[64]);
-        let expected_error = expected_error.expect("legacy VM must fail");
+        let expected_error = expected_error.expect("canonical VM must fail");
         for backend in [Backend::Safe, Backend::Compiled] {
             let (actual, error) = render(&program, backend, &[64]);
             assert_bitwise(&actual, &expected);
@@ -369,7 +390,7 @@ fn spec_7g5_legacy_errors_match_vm_diagnostics_and_poison() {
 }
 
 #[test]
-fn spec_7g5_legacy_oscillator_frequency_boundaries_match_vm() {
+fn spec_7g6_canonical_oscillator_frequency_boundaries_match_vm() {
     for name in [
         "phasor",
         "sine",
@@ -380,11 +401,10 @@ fn spec_7g5_legacy_oscillator_frequency_boundaries_match_vm() {
         "square_polyblep",
     ] {
         for frequency in [0, 480, 24_000, 24_001, 48_000, -480] {
-            let source = format!("let out = {name}({frequency}); render 4ms;");
-            let program = compile(&source, render_config(64, 48_000))
-                .unwrap()
-                .result
-                .unwrap();
+            let source = format!(
+                "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.{name}({frequency}); render 4ms;"
+            );
+            let program = compile_canonical(&source, OptimizationLevel::Baseline);
             let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
             assert_eq!(expected_error, None);
             for backend in [Backend::Safe, Backend::Compiled] {
@@ -395,13 +415,10 @@ fn spec_7g5_legacy_oscillator_frequency_boundaries_match_vm() {
         }
     }
 
-    let program = compile(
-        "let out = noise(9007199254740991); render 20ms;",
-        render_config(64, 48_000),
-    )
-    .unwrap()
-    .result
-    .unwrap();
+    let program = compile_canonical(
+        "use \"stdlib/random.ln\" as random; let out = random.noise(9007199254740991); render 20ms;",
+        OptimizationLevel::Baseline,
+    );
     let (expected, None) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]) else {
         panic!("noise VM must render")
     };
@@ -413,125 +430,43 @@ fn spec_7g5_legacy_oscillator_frequency_boundaries_match_vm() {
 }
 
 #[test]
-fn spec_7g5_filter_nyquist_transitions_match_vm_in_both_optimization_modes() {
-    for canonical in [false, true] {
-        for name in ["one_pole_lowpass", "biquad_lowpass"] {
-            let arguments = if name == "one_pole_lowpass" {
-                "1, cutoff"
-            } else {
-                "1, cutoff, 0.707"
-            };
-            let entry = format!(
-                "{}let t = narrow(phase(24000)); let cutoff = select32(t < 0.5, 30000, 1000); let out = {}({arguments}); render 4ms;",
-                if canonical {
-                    "use \"stdlib/filters.ln\" as filters; "
-                } else {
-                    ""
-                },
-                if canonical {
-                    format!("filters.{name}")
-                } else {
-                    name.to_owned()
-                }
-            );
-            for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-                let program = if canonical {
-                    let mut sources = ModuleSourceSet::new("main.ln", entry.clone()).unwrap();
-                    sources
-                        .add_module(
-                            "stdlib/filters.ln",
-                            include_str!("../../../stdlib/filters.ln"),
-                        )
-                        .unwrap();
-                    compile_modules(
-                        &sources,
-                        CompileConfig {
-                            optimization,
-                            ..CompileConfig::default()
-                        },
-                        render_config(64, 48_000),
-                    )
-                    .unwrap()
-                    .result
-                    .unwrap()
-                } else {
-                    compile_with_config(
-                        "legacy-transition.ln",
-                        &entry,
-                        CompileConfig {
-                            optimization,
-                            ..CompileConfig::default()
-                        },
-                        render_config(64, 48_000),
-                    )
-                    .unwrap()
-                    .result
-                    .unwrap()
-                };
-                let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
-                assert_eq!(expected_error, None);
-                for backend in [Backend::Safe, Backend::Compiled] {
-                    let (actual, error) = render(&program, backend, &[1, 3, 64, 7, 2]);
-                    assert_eq!(
-                        error, None,
-                        "{name}/{canonical}/{optimization:?}/{backend:?}"
-                    );
-                    assert_bitwise(&actual, &expected);
-                }
+fn spec_7g6_source_filter_nyquist_transitions_match_vm_in_both_modes() {
+    for name in ["one_pole_lowpass", "biquad_lowpass"] {
+        let arguments = if name == "one_pole_lowpass" {
+            "1, cutoff"
+        } else {
+            "1, cutoff, 0.707"
+        };
+        let source = format!(
+            "use \"stdlib/filters.ln\" as filters; let t = narrow(phase(24000)); let cutoff = select32(t < 0.5, 30000, 1000); let out = filters.{name}({arguments}); render 4ms;"
+        );
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let program = compile_canonical(&source, optimization);
+            let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
+            assert_eq!(expected_error, None);
+            for backend in [Backend::Safe, Backend::Compiled] {
+                let (actual, error) = render(&program, backend, &[1, 3, 64, 7, 2]);
+                assert_eq!(error, None, "{name}/{optimization:?}/{backend:?}");
+                assert_bitwise(&actual, &expected);
             }
         }
     }
 }
 
 #[test]
-fn spec_7g5_filter_error_after_successful_frames_matches_vm() {
-    for canonical in [false, true] {
-        let entry = concat!(
-            "let cutoff = 1 / (phasor(12000) - 0.5); ",
-            "let out = FILTER(0.5, cutoff); render 1ms;"
-        )
-        .replace(
-            "FILTER",
-            if canonical {
-                "filters.one_pole_lowpass"
-            } else {
-                "one_pole_lowpass"
-            },
-        );
-        let entry = if canonical {
-            format!("use \"stdlib/filters.ln\" as filters; {entry}")
-        } else {
-            entry
-        };
-        let program = if canonical {
-            let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
-            sources
-                .add_module(
-                    "stdlib/filters.ln",
-                    include_str!("../../../stdlib/filters.ln"),
-                )
-                .unwrap();
-            compile_modules(
-                &sources,
-                CompileConfig::default(),
-                render_config(64, 48_000),
-            )
-            .unwrap()
-            .result
-            .unwrap()
-        } else {
-            compile(&entry, render_config(64, 48_000))
-                .unwrap()
-                .result
-                .unwrap()
-        };
-        let (expected, expected_error) = render(&program, Backend::Vm, &[2, 1]);
-        let expected_error = expected_error.expect("frame two must fail");
-        assert_eq!(expected.len(), 2);
-        for backend in [Backend::Safe, Backend::Compiled] {
-            let (actual, error) = render(&program, backend, &[2, 1]);
-            assert_bitwise(&actual, &expected);
-            assert_eq!(error, Some(expected_error), "{canonical}/{backend:?}");
-        }
+fn spec_7g6_source_filter_error_after_successful_frames_matches_vm() {
+    let source = concat!(
+        "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators; ",
+        "let cutoff = 1 / (oscillators.phasor(12000) - 0.5); ",
+        "let out = filters.one_pole_lowpass(0.5, cutoff); render 1ms;"
+    );
+    let program = compile_canonical(source, OptimizationLevel::Baseline);
+    let (expected, expected_error) = render(&program, Backend::Vm, &[2, 1]);
+    let expected_error = expected_error.expect("frame two must fail");
+    assert_eq!(expected.len(), 2);
+    for backend in [Backend::Safe, Backend::Compiled] {
+        let (actual, error) = render(&program, backend, &[2, 1]);
+        assert_bitwise(&actual, &expected);
+        assert_eq!(error, Some(expected_error), "{backend:?}");
     }
 }

@@ -1,9 +1,15 @@
+mod common;
+
 use linen::bytecode::{
     AudioRegister, BinaryOp, Bytecode, BytecodeVerifyError, Instruction, Operand, OutputLayout,
-    ScalarRegister, StateId,
+    ScalarRegister, StateId, WideRegister,
 };
 use linen::vm::{Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError};
-use linen::{RenderConfig, compile, create_vm};
+use linen::{ModuleCompileOutcome, RenderConfig, RenderConfigError, create_vm};
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
 
 fn bytecode(
     instructions: Vec<Instruction>,
@@ -52,25 +58,52 @@ fn sine_program(frequency: f64, scalar_input: bool) -> Bytecode {
         dst: ScalarRegister::new(0),
         value: frequency,
     }];
-    let (frequency_operand, output_source) = if scalar_input {
-        (Operand::Scalar(ScalarRegister::new(0)), 0)
+    let frequency_operand = if scalar_input {
+        Operand::Scalar(ScalarRegister::new(0))
     } else {
         instructions.push(Instruction::Lift {
             dst: AudioRegister::new(0),
             src: ScalarRegister::new(0),
         });
-        (Operand::Audio(AudioRegister::new(0)), 1)
+        Operand::Audio(AudioRegister::new(0))
     };
-    instructions.push(Instruction::Sine {
-        dst: AudioRegister::new(output_source),
-        freq: frequency_operand,
-        state: StateId::new(0),
-    });
-    instructions.push(Instruction::SetOutput {
-        src: AudioRegister::new(output_source),
-    });
+    instructions.extend([
+        Instruction::Phase {
+            dst: WideRegister::new(0),
+            freq: frequency_operand,
+            state: StateId::new(0),
+        },
+        Instruction::ConstScalar {
+            dst: ScalarRegister::new(1),
+            value: std::f64::consts::TAU,
+        },
+        Instruction::LiftWide {
+            dst: WideRegister::new(1),
+            src: ScalarRegister::new(1),
+        },
+        Instruction::BinaryWide {
+            op: BinaryOp::Multiply,
+            dst: WideRegister::new(2),
+            lhs: WideRegister::new(0),
+            rhs: WideRegister::new(1),
+        },
+        Instruction::UnaryWideMath {
+            op: linen::bytecode::UnaryMathOp::Sin,
+            dst: WideRegister::new(3),
+            src: WideRegister::new(2),
+        },
+        Instruction::NarrowToAudio {
+            dst: AudioRegister::new(0),
+            src: WideRegister::new(3),
+        },
+        Instruction::SetOutput {
+            src: AudioRegister::new(0),
+        },
+    ]);
 
-    bytecode(instructions, 1, output_source + 2, 1, output_source + 1)
+    let mut program = bytecode(instructions, 2, 2, 1, 1);
+    program.wide_register_count = 4;
+    program
 }
 
 fn render_with_partitions(
@@ -357,7 +390,7 @@ fn spec_5_7_oversized_block_is_rejected_before_dispatch() {
 
 #[test]
 fn adr_0006_nonfinite_frequency_has_structured_instruction_state_and_index() {
-    let program = bytecode(
+    let mut program = bytecode(
         vec![
             Instruction::ConstScalar {
                 dst: ScalarRegister::new(0),
@@ -373,10 +406,14 @@ fn adr_0006_nonfinite_frequency_has_structured_instruction_state_and_index() {
                 lhs: Operand::Audio(AudioRegister::new(0)),
                 rhs: Operand::Audio(AudioRegister::new(0)),
             },
-            Instruction::Sine {
-                dst: AudioRegister::new(2),
+            Instruction::Phase {
+                dst: WideRegister::new(0),
                 freq: Operand::Audio(AudioRegister::new(1)),
                 state: StateId::new(0),
+            },
+            Instruction::NarrowToAudio {
+                dst: AudioRegister::new(2),
+                src: WideRegister::new(0),
             },
             Instruction::SetOutput {
                 src: AudioRegister::new(2),
@@ -387,6 +424,7 @@ fn adr_0006_nonfinite_frequency_has_structured_instruction_state_and_index() {
         1,
         3,
     );
+    program.wide_register_count = 1;
     let mut vm = Vm::new(&program, VmConfig::default()).expect("dynamic division is valid");
     let error = vm
         .render_into(&mut [0.0; 3])
@@ -441,7 +479,7 @@ fn spec_5_7_nonfinite_output_has_a_structured_sample_index() {
 #[test]
 fn spec_6_2_vm_runtime_error_uses_the_absolute_sample_index() {
     let program = compile(
-        "let out = sine(sine(0) / (sine(480) + 1)); render 2ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(oscillators.sine(0) / (oscillators.sine(480) + 1)); render 2ms;",
         RenderConfig::default(),
     )
     .expect("the default config is valid")
@@ -470,7 +508,7 @@ fn spec_6_2_vm_runtime_error_uses_the_absolute_sample_index() {
     assert_eq!(state, StateId::new(2));
     assert!(matches!(
         program.bytecode.instructions[instruction],
-        Instruction::Sine { state: actual, .. } if actual == state
+        Instruction::Phase { state: actual, .. } if actual == state
     ));
 }
 
@@ -512,7 +550,7 @@ fn adr_0005_debug_stripping_does_not_change_sound() {
 #[test]
 fn spec_5_8_facade_creates_vm_with_the_compiled_render_configuration() {
     let program = compile(
-        "let out = sine(480); render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
         RenderConfig {
             block_size: 3,
             max_delay_buffer_bytes: 1_024,
@@ -602,7 +640,7 @@ fn spec_6h_4_vm_working_memory_budget_has_zero_exact_and_over_boundaries() {
 #[test]
 fn spec_6h_5_runtime_error_poisons_vm_until_reset_restores_initial_state() {
     let program = compile(
-        "let out = sine(0) / (sine(480) + 1); render 2ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(0) / (oscillators.sine(480) + 1); render 2ms;",
         RenderConfig::default(),
     )
     .unwrap()

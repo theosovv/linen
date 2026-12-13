@@ -345,43 +345,6 @@ fn generate(
                 };
                 (result, instruction)
             }
-            NodeOp::Sine(_)
-            | NodeOp::Phasor(_)
-            | NodeOp::Saw(_)
-            | NodeOp::Square(_)
-            | NodeOp::SawPolyblep(_)
-            | NodeOp::SquarePolyblep(_)
-            | NodeOp::Triangle(_) => {
-                let frequency = match &node.op {
-                    NodeOp::Sine(frequency)
-                    | NodeOp::Phasor(frequency)
-                    | NodeOp::Saw(frequency)
-                    | NodeOp::Square(frequency)
-                    | NodeOp::SawPolyblep(frequency)
-                    | NodeOp::SquarePolyblep(frequency)
-                    | NodeOp::Triangle(frequency) => *frequency,
-                    _ => panic!("matched phase operation"),
-                };
-                let freq = audio_operand(
-                    *codegen
-                        .registers
-                        .get(&NodeId::new(frequency.index()))
-                        .expect("verified frequency input must have a register"),
-                );
-                let dst = alloc_audio(&mut codegen);
-                let state = alloc_state(&mut codegen);
-                let instruction = match &node.op {
-                    NodeOp::Sine(_) => Instruction::Sine { dst, freq, state },
-                    NodeOp::Phasor(_) => Instruction::Phasor { dst, freq, state },
-                    NodeOp::Saw(_) => Instruction::Saw { dst, freq, state },
-                    NodeOp::Square(_) => Instruction::Square { dst, freq, state },
-                    NodeOp::SawPolyblep(_) => Instruction::SawPolyblep { dst, freq, state },
-                    NodeOp::SquarePolyblep(_) => Instruction::SquarePolyblep { dst, freq, state },
-                    NodeOp::Triangle(_) => Instruction::Triangle { dst, freq, state },
-                    _ => panic!("matched phase operation"),
-                };
-                (ValueRegisters::Audio(dst), instruction)
-            }
             NodeOp::Stereo(left, right) => {
                 let src_left = audio_input(codegen.registers[left]);
                 let src_right = audio_input(codegen.registers[right]);
@@ -397,68 +360,6 @@ fn generate(
                         dst_right,
                         src_left,
                         src_right,
-                    },
-                )
-            }
-            NodeOp::Pan(input, position) => {
-                let input = audio_operand(codegen.registers[input]);
-                let position = audio_operand(codegen.registers[position]);
-                let dst_left = alloc_audio(&mut codegen);
-                let dst_right = alloc_audio(&mut codegen);
-                (
-                    ValueRegisters::Stereo {
-                        left: dst_left,
-                        right: dst_right,
-                    },
-                    Instruction::Pan {
-                        dst_left,
-                        dst_right,
-                        input,
-                        position,
-                    },
-                )
-            }
-            NodeOp::Noise { stream, .. } => {
-                let dst = alloc_audio(&mut codegen);
-                let state = alloc_state(&mut codegen);
-                (
-                    ValueRegisters::Audio(dst),
-                    Instruction::Noise {
-                        dst,
-                        stream: *stream,
-                        state,
-                    },
-                )
-            }
-            NodeOp::OnePoleLowpass { input, cutoff } => {
-                let input = audio_operand(codegen.registers[input]);
-                let cutoff = audio_operand(codegen.registers[cutoff]);
-                let dst = alloc_audio(&mut codegen);
-                let state = alloc_state(&mut codegen);
-                (
-                    ValueRegisters::Audio(dst),
-                    Instruction::OnePoleLowpass {
-                        dst,
-                        input,
-                        cutoff,
-                        state,
-                    },
-                )
-            }
-            NodeOp::BiquadLowpass { input, cutoff, q } => {
-                let input = audio_operand(codegen.registers[input]);
-                let cutoff = audio_operand(codegen.registers[cutoff]);
-                let q = audio_operand(codegen.registers[q]);
-                let dst = alloc_audio(&mut codegen);
-                let state = alloc_state(&mut codegen);
-                (
-                    ValueRegisters::Audio(dst),
-                    Instruction::BiquadLowpass {
-                        dst,
-                        input,
-                        cutoff,
-                        q,
-                        state,
                     },
                 )
             }
@@ -1271,7 +1172,7 @@ fn generate_stage7g_node(
                 _ => panic!("stage-7G feedback must have wide or word result"),
             }
         }
-        _ => panic!("stage-7G codegen received a legacy operation"),
+        _ => panic!("codegen received an unsupported kernel operation"),
     }
 }
 

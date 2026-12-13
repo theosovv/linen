@@ -1,4 +1,4 @@
-use crate::ir::{CompareOp, NodeOrigin, RandomStreamId, StateGroupId, WordOp};
+use crate::ir::{CompareOp, NodeOrigin, StateGroupId, WordOp};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ScalarRegister(usize);
@@ -200,70 +200,11 @@ pub enum Instruction {
         lhs: Operand,
         rhs: Operand,
     },
-    Sine {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    Phasor {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    Saw {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    Square {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    SawPolyblep {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    SquarePolyblep {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
-    Triangle {
-        dst: AudioRegister,
-        freq: Operand,
-        state: StateId,
-    },
     MakeStereo {
         dst_left: AudioRegister,
         dst_right: AudioRegister,
         src_left: AudioRegister,
         src_right: AudioRegister,
-    },
-    Pan {
-        dst_left: AudioRegister,
-        dst_right: AudioRegister,
-        input: Operand,
-        position: Operand,
-    },
-    Noise {
-        dst: AudioRegister,
-        stream: RandomStreamId,
-        state: StateId,
-    },
-    OnePoleLowpass {
-        dst: AudioRegister,
-        input: Operand,
-        cutoff: Operand,
-        state: StateId,
-    },
-    BiquadLowpass {
-        dst: AudioRegister,
-        input: Operand,
-        cutoff: Operand,
-        q: Operand,
-        state: StateId,
     },
     Delay {
         dst: AudioRegister,

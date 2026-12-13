@@ -193,15 +193,6 @@ pub enum KernelOp {
         dst: ValueId,
         src: ValueId,
     },
-    EnsureFinitePosition {
-        dst: ValueId,
-        src: ValueId,
-    },
-    EnsureFiniteState {
-        dst: ValueId,
-        src: ValueId,
-        state: StateId,
-    },
     UnaryMath {
         op: UnaryMathOp,
         dst: ValueId,
@@ -313,8 +304,6 @@ impl KernelOp {
             | Self::Binary { dst, .. }
             | Self::SampleRate { dst }
             | Self::EnsureFinite { dst, .. }
-            | Self::EnsureFinitePosition { dst, .. }
-            | Self::EnsureFiniteState { dst, .. }
             | Self::UnaryMath { dst, .. }
             | Self::MinMax { dst, .. }
             | Self::Compare { dst, .. }

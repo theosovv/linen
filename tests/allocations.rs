@@ -1,5 +1,7 @@
 #![allow(unsafe_code)]
 
+mod common;
+
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -10,10 +12,35 @@ use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileError, Engine, EngineConfig, EngineRuntimeError, ErrorCode,
-    RealtimeCallback, RenderConfig, compile, compile_executable, compile_modules,
-    compile_with_config, create_vm,
+    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, ExecutableProgram,
+    ModuleCompileError as CompileError, ModuleCompileOutcome, RealtimeCallback, RenderConfig,
+    RenderConfigError, compile_modules, create_vm,
 };
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn compile_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib_config(
+        logical_name,
+        source,
+        config,
+        render_config,
+    ))
+}
+
+fn compile_executable(
+    source: &str,
+    config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    Ok(common::compile_executable_with_stdlib(source, config))
+}
 
 struct CountingAllocator;
 
@@ -356,6 +383,12 @@ fn spec_10_1_stdlib_mixing_render_and_reset_have_zero_steady_state_allocations()
     sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .expect("the stdlib module path is valid and unique");
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        )
+        .unwrap();
     let program = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
         .expect("the default config is valid")
         .result
@@ -433,7 +466,7 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
     let _guard = test_lock();
     let program = Arc::new(
         compile_executable(
-            "let out = stereo(sine(480) * 0.5, 0.25); render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = stereo(oscillators.sine(480) * 0.5, 0.25); render 1ms;",
             RenderConfig::default(),
         )
         .unwrap()
@@ -486,7 +519,7 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
 
     let failing = Arc::new(
         compile_executable(
-            "let out = sine(480) / 0; render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) / 0; render 1ms;",
             RenderConfig::default(),
         )
         .unwrap()
@@ -525,27 +558,11 @@ fn spec_10_1_stage7g_typed_source_render_and_reset_have_zero_steady_state_alloca
     for (path, source) in [
         ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
         (
-            "stdlib/native/mixing.ln",
-            include_str!("../stdlib/native/mixing.ln"),
-        ),
-        (
             "stdlib/oscillators.ln",
             include_str!("../stdlib/oscillators.ln"),
         ),
-        (
-            "stdlib/native/oscillators.ln",
-            include_str!("../stdlib/native/oscillators.ln"),
-        ),
         ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
-        (
-            "stdlib/native/filters.ln",
-            include_str!("../stdlib/native/filters.ln"),
-        ),
         ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
-        (
-            "stdlib/native/random.ln",
-            include_str!("../stdlib/native/random.ln"),
-        ),
     ] {
         sources.add_module(path, source).unwrap();
     }

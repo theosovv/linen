@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Corrective 7G.6 — intentional explicit-import break:** algorithm-specific native builtins, IR/bytecode/VM/DSP paths, legacy kernel expansion и `stdlib/native/*.ln` удалены. Canonical `stdlib/{mixing,oscillators,filters,random}.ln` — единственный production path; старые unqualified calls получают `E2102`. Независимые native algorithms находятся только в `test-support/reference`. Root **555 tests** и adapter **24 tests** проходят без failed/ignored; финальная clean performance acceptance фиксируется отдельно до разблокировки 8A.
+
 ### Added
 
 - Corrective 7G.5 завершён по спецификации 0.23.0 и ADR 0039: owned `EngineExecutor`, supported Cranelift adapter, universal legacy lowering и canonical source всех 13 algorithms реализованы. Core/CLI сохраняют reference default; adapter `Auto` выбирает Cranelift на x86-64 Linux и reference на остальных targets без error-triggered fallback. Исправлены source one-pole Nyquist history и realtime pre-creation error priority. Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored; static/doctest/rustdoc зелёные. Clean commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает supported Engine absolute stress: p99 559.233/560.414 µs, offline 34.861/34.514 ms, aggregate improvement 91.094/91.315%; первый accepted source baseline установлен. Migration benchmark имеет 13/13 parity, но 6/26 valid A/A и отдельным baseline не является. Native deletion не выполнялось; следующий этап — только 7G.6.

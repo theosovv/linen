@@ -2,66 +2,26 @@ mod common;
 #[path = "../test-support/reference/mod.rs"]
 mod reference;
 
-use common::{assert_close, builtin, lift, number, typed_program};
-use linen::dsp::{BiquadLowpass, OnePoleLowpass};
-use linen::sema::{
-    BuiltinId, ResourceModel, RuntimeCapability, Statefulness, Type, builtin_by_name,
-};
-use linen::{ErrorCode, RenderConfig, compile};
-use reference::ReferenceInterpreter;
+use common::assert_close;
+use linen::ir::NodeOp;
+use linen::sema::builtin_by_name;
+use linen::{ErrorCode, ModuleCompileOutcome, RenderConfig, RenderConfigError};
+use reference::native::{BiquadLowpass, OnePoleLowpass};
 
-fn typed_filter(
-    id: BuiltinId,
-    cutoff: f64,
-    q: Option<f64>,
-    frames: u64,
-) -> linen::sema::TypedProgram {
-    let mut arguments = vec![lift(number(1.0)), lift(number(cutoff))];
-    if let Some(q) = q {
-        arguments.push(lift(number(q)));
-    }
-    typed_program(builtin(id, arguments, Type::Sig), frames)
+#[derive(Clone, Copy)]
+enum FilterKind {
+    OnePole,
+    Biquad,
+}
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
 }
 
 #[test]
-fn spec_5_13_filter_descriptors_and_builtin_shadowing_are_explicit() {
-    let one_pole = builtin_by_name("one_pole_lowpass").unwrap();
-    assert_eq!(one_pole.id, BuiltinId::ONE_POLE_LOWPASS);
-    assert_eq!(one_pole.signature.parameters, [Type::Sig, Type::Sig]);
-    assert_eq!(one_pole.signature.result, Type::Sig);
-    assert_eq!(one_pole.statefulness, Statefulness::Stateful);
-    assert_eq!(one_pole.capability, RuntimeCapability::CoreAudio);
-    assert_eq!(
-        one_pole.resources,
-        ResourceModel {
-            scalar_registers: 0,
-            audio_registers: 1,
-            wide_registers: 0,
-            word_registers: 0,
-            predicate_registers: 0,
-            state_slots: 1,
-            state_bytes: size_of::<f64>(),
-        }
-    );
-
-    let biquad = builtin_by_name("biquad_lowpass").unwrap();
-    assert_eq!(biquad.id, BuiltinId::BIQUAD_LOWPASS);
-    assert_eq!(
-        biquad.signature.parameters,
-        [Type::Sig, Type::Sig, Type::Sig]
-    );
-    assert_eq!(
-        biquad.resources,
-        ResourceModel {
-            scalar_registers: 0,
-            audio_registers: 1,
-            wide_registers: 0,
-            word_registers: 0,
-            predicate_registers: 0,
-            state_slots: 1,
-            state_bytes: 4 * size_of::<f64>(),
-        }
-    );
+fn spec_7g6_filter_names_are_source_functions_and_ordinary_user_names() {
+    assert_eq!(builtin_by_name("one_pole_lowpass"), None);
+    assert_eq!(builtin_by_name("biquad_lowpass"), None);
 
     for name in ["one_pole_lowpass", "biquad_lowpass"] {
         let shadowing =
@@ -69,14 +29,14 @@ fn spec_5_13_filter_descriptors_and_builtin_shadowing_are_explicit() {
         let program = compile(&shadowing, RenderConfig::default())
             .unwrap()
             .result
-            .expect("a filter builtin name must resolve to the preceding user function");
+            .expect("a historical filter name is an ordinary user function");
         assert_eq!(common::vm_values(&program), vec![1.0; 48]);
 
         let value_binding = format!("let {name} = 1; let out = 0; render 1ms;");
         compile(&value_binding, RenderConfig::default())
             .unwrap()
             .result
-            .expect("value bindings may share a builtin name");
+            .expect("value bindings may use a historical filter name");
     }
 }
 
@@ -85,17 +45,20 @@ fn adr_0017_reference_one_pole_step_matches_analytic_formula() {
     let sample_rate = 48_000;
     let cutoff = 12_000.0;
     let coefficient = 1.0 - (-2.0 * std::f64::consts::PI * cutoff / sample_rate as f64).exp();
-    let program = typed_filter(BuiltinId::ONE_POLE_LOWPASS, cutoff, None, 12);
-    let mut reference = ReferenceInterpreter::new(&program);
+    let mut reference = OnePoleLowpass::new();
 
     for index in 0..12 {
         let expected = (1.0 - (1.0 - coefficient).powi(index + 1)) as f32;
-        let actual = reference.next_sample(index as u64, sample_rate).unwrap();
+        let actual = reference
+            .next_sample(1.0, cutoff as f32, sample_rate)
+            .unwrap();
         assert_close(actual, expected, index as usize);
     }
 
     reference.reset();
-    let repeated = reference.next_sample(0, sample_rate).unwrap();
+    let repeated = reference
+        .next_sample(1.0, cutoff as f32, sample_rate)
+        .unwrap();
     assert_close(repeated, coefficient as f32, 0);
 }
 
@@ -159,20 +122,22 @@ fn reference_biquad_step(cutoff: f64, q: f64, count: usize) -> Vec<f32> {
 #[test]
 fn adr_0017_reference_biquad_matches_independent_recurrence_and_reset() {
     let expected = reference_biquad_step(6_000.0, std::f64::consts::FRAC_1_SQRT_2, 16);
-    let program = typed_filter(
-        BuiltinId::BIQUAD_LOWPASS,
-        6_000.0,
-        Some(std::f64::consts::FRAC_1_SQRT_2),
-        16,
-    );
-    let mut reference = ReferenceInterpreter::new(&program);
+    let mut reference = BiquadLowpass::new();
     for (index, expected) in expected.iter().enumerate() {
-        let actual = reference.next_sample(index as u64, 48_000).unwrap();
+        let actual = reference
+            .next_sample(1.0, 6_000.0, std::f32::consts::FRAC_1_SQRT_2, 48_000)
+            .unwrap();
         assert_close(actual, *expected, index);
     }
 
     reference.reset();
-    assert_close(reference.next_sample(0, 48_000).unwrap(), expected[0], 0);
+    assert_close(
+        reference
+            .next_sample(1.0, 6_000.0, std::f32::consts::FRAC_1_SQRT_2, 48_000)
+            .unwrap(),
+        expected[0],
+        0,
+    );
 }
 
 #[test]
@@ -218,28 +183,30 @@ fn adr_0017_biquad_rejects_nonfinite_values_before_state_commit() {
 
 #[test]
 fn adr_0017_stage6_filter_lowering_retains_full_call_origins_and_resources() {
-    let source = "let filtered = one_pole_lowpass(sine(440), 1000);\nlet out = biquad_lowpass(filtered, 1200, 0.5); render 1ms;";
+    let source = concat!(
+        "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators;\n",
+        "let filtered = filters.one_pole_lowpass(oscillators.sine(440), 1000);\n",
+        "let out = filters.biquad_lowpass(filtered, 1200, 0.5); render 1ms;"
+    );
     let outcome = compile(source, RenderConfig::default()).unwrap();
     let program = outcome.result.expect("stage 6 filters must lower");
-    let calls: Vec<_> = program
+    let commits: Vec<_> = program
         .ir
         .nodes
         .iter()
-        .filter(|node| {
-            matches!(
-                node.op,
-                linen::ir::NodeOp::OnePoleLowpass { .. } | linen::ir::NodeOp::BiquadLowpass { .. }
-            )
-        })
+        .filter(|node| matches!(node.op, NodeOp::FeedbackGroupCommit { .. }))
         .collect();
-    assert_eq!(calls.len(), 2);
-    for (node, call) in calls.into_iter().zip([
-        "one_pole_lowpass(sine(440), 1000)",
-        "biquad_lowpass(filtered, 1200, 0.5)",
+    assert_eq!(commits.len(), 2);
+    assert_eq!(program.bytecode.state_count, 6);
+    for (node, call) in commits.into_iter().zip([
+        "filters.one_pole_lowpass(oscillators.sine(440), 1000)",
+        "filters.biquad_lowpass(filtered, 1200, 0.5)",
     ]) {
+        let origin = node.origin.inlined_from.last().unwrap();
         let start = source.find(call).unwrap();
+        assert_eq!(origin.call_span.source().index(), 0);
         assert_eq!(
-            (node.origin.primary.start(), node.origin.primary.end()),
+            (origin.call_span.start(), origin.call_span.end()),
             (start, start + call.len())
         );
     }
@@ -247,14 +214,16 @@ fn adr_0017_stage6_filter_lowering_retains_full_call_origins_and_resources() {
 
 #[test]
 fn adr_0017_filter_runtime_errors_use_full_call_frame_and_call_origin() {
-    for (source, call) in [
+    for (name, source, call) in [
         (
-            "let apply = (input: Sig): Sig => one_pole_lowpass(input, 1000); let out = apply(1 / (sine(480) + 1)); render 2ms;",
-            "one_pole_lowpass(input, 1000)",
+            "one_pole_lowpass",
+            "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators; let apply = (input: Sig): Sig => filters.one_pole_lowpass(input, 1000); let out = apply(1 / (oscillators.sine(480) + 1)); render 2ms;",
+            "filters.one_pole_lowpass(input, 1000)",
         ),
         (
-            "let apply = (input: Sig): Sig => biquad_lowpass(input, 1000, 0.75); let out = apply(1 / (sine(480) + 1)); render 2ms;",
-            "biquad_lowpass(input, 1000, 0.75)",
+            "biquad_lowpass",
+            "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators; let apply = (input: Sig): Sig => filters.biquad_lowpass(input, 1000, 0.75); let out = apply(1 / (oscillators.sine(480) + 1)); render 2ms;",
+            "filters.biquad_lowpass(input, 1000, 0.75)",
         ),
     ] {
         let program = compile(source, RenderConfig::default())
@@ -268,21 +237,31 @@ fn adr_0017_filter_runtime_errors_use_full_call_frame_and_call_origin() {
         assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
         assert_eq!(diagnostic.sample_index(), Some(75));
 
+        let module = include_str!("../stdlib/filters.ln");
+        let function = module.find(&format!("export let {name}")).unwrap();
+        let start = function + module[function..].find("ensure_finite32(input)").unwrap();
+        let primary = diagnostic.primary().span();
+        assert_eq!(primary.source().index(), 1);
+        assert_eq!(
+            (primary.start(), primary.end()),
+            (start, start + "ensure_finite32(input)".len())
+        );
+
+        assert_eq!(diagnostic.secondary().len(), 2);
         let call_start = source.find(call).unwrap();
         assert_eq!(
             (
-                diagnostic.primary().span().start(),
-                diagnostic.primary().span().end(),
+                diagnostic.secondary()[0].span().start(),
+                diagnostic.secondary()[0].span().end()
             ),
             (call_start, call_start + call.len())
         );
-        let outer = "apply(1 / (sine(480) + 1))";
+        let outer = "apply(1 / (oscillators.sine(480) + 1))";
         let outer_start = source.find(outer).unwrap();
-        assert_eq!(diagnostic.secondary().len(), 1);
         assert_eq!(
             (
-                diagnostic.secondary()[0].span().start(),
-                diagnostic.secondary()[0].span().end(),
+                diagnostic.secondary()[1].span().start(),
+                diagnostic.secondary()[1].span().end()
             ),
             (outer_start, outer_start + outer.len())
         );
@@ -302,29 +281,33 @@ fn direct_dft_magnitude(samples: &[f32], bin: usize) -> f64 {
 
 #[test]
 fn adr_0017_filter_impulse_spectra_match_independent_reference() {
-    for id in [BuiltinId::ONE_POLE_LOWPASS, BuiltinId::BIQUAD_LOWPASS] {
+    for kind in [FilterKind::OnePole, FilterKind::Biquad] {
         let mut impulse = vec![0.0_f32; 64];
         impulse[0] = 1.0;
-        let expected: Vec<f32> = if id == BuiltinId::ONE_POLE_LOWPASS {
-            let coefficient = 1.0 - (-2.0 * std::f64::consts::PI * 6_000.0 / 48_000.0).exp();
-            (0..64)
-                .map(|index| (coefficient * (1.0 - coefficient).powi(index)) as f32)
-                .collect()
-        } else {
-            reference_biquad_response(6_000.0, 0.75, &impulse)
+        let expected: Vec<f32> = match kind {
+            FilterKind::OnePole => {
+                let coefficient = 1.0 - (-2.0 * std::f64::consts::PI * 6_000.0 / 48_000.0).exp();
+                (0..64)
+                    .map(|index| (coefficient * (1.0 - coefficient).powi(index)) as f32)
+                    .collect()
+            }
+            FilterKind::Biquad => reference_biquad_response(6_000.0, 0.75, &impulse),
         };
-        let actual: Vec<f32> = if id == BuiltinId::ONE_POLE_LOWPASS {
-            let mut filter = OnePoleLowpass::new();
-            impulse
-                .into_iter()
-                .map(|input| filter.next_sample(input, 6_000.0, 48_000).unwrap())
-                .collect()
-        } else {
-            let mut filter = BiquadLowpass::new();
-            impulse
-                .into_iter()
-                .map(|input| filter.next_sample(input, 6_000.0, 0.75, 48_000).unwrap())
-                .collect()
+        let actual: Vec<f32> = match kind {
+            FilterKind::OnePole => {
+                let mut filter = OnePoleLowpass::new();
+                impulse
+                    .into_iter()
+                    .map(|input| filter.next_sample(input, 6_000.0, 48_000).unwrap())
+                    .collect()
+            }
+            FilterKind::Biquad => {
+                let mut filter = BiquadLowpass::new();
+                impulse
+                    .into_iter()
+                    .map(|input| filter.next_sample(input, 6_000.0, 0.75, 48_000).unwrap())
+                    .collect()
+            }
         };
 
         for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {

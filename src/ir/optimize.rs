@@ -69,13 +69,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Phase(input)
         | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
-        | NodeOp::Sine(input)
-        | NodeOp::Phasor(input)
-        | NodeOp::Saw(input)
-        | NodeOp::Square(input)
-        | NodeOp::SawPolyblep(input)
-        | NodeOp::SquarePolyblep(input)
-        | NodeOp::Triangle(input)
         | NodeOp::FeedbackRead { initial: input }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
@@ -87,11 +80,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
         | NodeOp::Stereo(left, right)
-        | NodeOp::Pan(left, right)
-        | NodeOp::OnePoleLowpass {
-            input: left,
-            cutoff: right,
-        }
         | NodeOp::FeedbackWrite {
             state: left,
             value: right,
@@ -128,12 +116,6 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(when_true.output);
             visit(when_false.output);
         }
-        NodeOp::BiquadLowpass { input, cutoff, q } => {
-            visit(*input);
-            visit(*cutoff);
-            visit(*q);
-        }
-        NodeOp::Noise { seed, .. } => visit(*seed),
         NodeOp::Delay { input, seconds, .. } => {
             visit(*input);
             visit(*seconds);
@@ -206,28 +188,7 @@ pub(crate) fn remap_op(
         NodeOp::Sub(left, right) => NodeOp::Sub(remap(*left)?, remap(*right)?),
         NodeOp::Mul(left, right) => NodeOp::Mul(remap(*left)?, remap(*right)?),
         NodeOp::Div(left, right) => NodeOp::Div(remap(*left)?, remap(*right)?),
-        NodeOp::Sine(input) => NodeOp::Sine(remap(*input)?),
-        NodeOp::Phasor(input) => NodeOp::Phasor(remap(*input)?),
-        NodeOp::Saw(input) => NodeOp::Saw(remap(*input)?),
-        NodeOp::Square(input) => NodeOp::Square(remap(*input)?),
-        NodeOp::SawPolyblep(input) => NodeOp::SawPolyblep(remap(*input)?),
-        NodeOp::SquarePolyblep(input) => NodeOp::SquarePolyblep(remap(*input)?),
-        NodeOp::Triangle(input) => NodeOp::Triangle(remap(*input)?),
         NodeOp::Stereo(left, right) => NodeOp::Stereo(remap(*left)?, remap(*right)?),
-        NodeOp::Pan(input, position) => NodeOp::Pan(remap(*input)?, remap(*position)?),
-        NodeOp::Noise { seed, stream } => NodeOp::Noise {
-            seed: remap(*seed)?,
-            stream: *stream,
-        },
-        NodeOp::OnePoleLowpass { input, cutoff } => NodeOp::OnePoleLowpass {
-            input: remap(*input)?,
-            cutoff: remap(*cutoff)?,
-        },
-        NodeOp::BiquadLowpass { input, cutoff, q } => NodeOp::BiquadLowpass {
-            input: remap(*input)?,
-            cutoff: remap(*cutoff)?,
-            q: remap(*q)?,
-        },
         NodeOp::Delay {
             input,
             seconds,

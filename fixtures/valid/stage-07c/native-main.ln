@@ -1,4 +1,7 @@
-let left = gain(sine(480), 0.25);
-let right = sine(240);
-let out = mix(left, right, 0.5);
+use "stdlib/mixing.ln" as mixing;
+use "stdlib/oscillators.ln" as oscillators;
+
+let left = mixing.gain(oscillators.sine(480), 0.25);
+let right = oscillators.sine(240);
+let out = mixing.mix(left, right, 0.5);
 render 10s;

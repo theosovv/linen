@@ -233,3 +233,14 @@ Public canonical examples находятся в `fixtures/valid/stage-07g5/beep.
 Legacy bytecode instructions поддерживаются общим `FrameKernelIr` lowering через `Phase`, scalar math/select/conversions и checked feedback без вызова production native DSP. Reference VM, safe experimental interpreter и Cranelift adapter сравниваются на одном legacy/canonical corpus. Backend defaults и target boundary описаны в `docs/execution.md`.
 
 При canonical migration исправлен source one-pole endpoint transition: при `cutoff >= Nyquist` output остаётся pass-through, а next history очищается. Source использует одно record-feedback field и terminal `step(output, next)`; regression проверяет Nyquist → interior transition против native и independent coefficient. Commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает canonical correctness и первый accepted source baseline: supported Cranelift Engine p50/p95/p99 470.183/522.425/559.233 µs (`None`) и 471.365/497.486/560.414 µs (`Baseline`), offline 34.861/34.514 ms. Absolute budgets и все required Engine A/A пройдены. Aggregate improvement против source VM — 91.094/91.315%; native diagnostic ratios +28.880/+78.078% не достигают 5%. Migration VM benchmark имеет 13/13 parity, но только 6/26 valid A/A и отдельным baseline не является. Полные measurements и ограничения находятся в `stages/stage-07g5-production-execution-canonical-source.md`.
+
+
+## 9. Corrective 7G.6 — source-only Kernel и native deletion
+
+`SPEC.md` 0.24.0 и ADR 0034 реализуют сознательный explicit-import break. Algorithm descriptors, dedicated IR/bytecode instructions, VM states, legacy kernel expansion и production native DSP удалены. `stdlib/native/*.ln` больше не существует.
+
+Все 13 algorithms сохраняются только как canonical source в четырёх модулях из раздела 8. Независимые native transitions находятся в `test-support/reference/native.rs`; generated/stress oracles используют эти transitions без вызова production algorithm code. Старые unqualified names получают обычный `E2102` на callee.
+
+Kernel сохраняет arithmetic/conversions/math, compare/select/lazy select, `phase`/`phase_step`/`sample_rate`, bounded delay, scalar/record feedback, stereo/output и execution/resource mechanics. Core/CLI reference default и adapter target-based `Auto` сохранены.
+
+Функциональная приёмка на текущем diff: root **555 tests**, adapter **24 tests**, 0 failed/ignored. Финальные absolute/same-source measurements и commit-bound verdict записываются после clean acceptance.

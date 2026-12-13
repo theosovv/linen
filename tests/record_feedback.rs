@@ -11,8 +11,8 @@ use linen::ir::{IrVerifyError, LazyRegion, Node, NodeId, NodeOp, StateGroupId, V
 use linen::module::ModuleSourceSet;
 use linen::vm::{Vm, VmConfig, VmCreateError, VmRuntimeError};
 use linen::{
-    CompileConfig, ErrorCode, OptimizationLevel, RenderConfig, RenderError, check, compile,
-    compile_modules, compile_with_config, create_vm, render,
+    CompileConfig, ErrorCode, OptimizationLevel, RenderConfig, RenderError, check, compile_modules,
+    compile_with_config, create_vm, render,
 };
 use record_reference::{NaiveGroup, Primitive};
 
@@ -53,16 +53,13 @@ render 1ms;
 
 #[test]
 fn spec_4_8_9_source_rbj_compiles_and_matches_native_baseline() {
-    let native = compile(
-        "let out = biquad_lowpass(0.5, 480, 0.707); render 1ms;",
-        RenderConfig {
-            block_size: 3,
-            ..RenderConfig::default()
-        },
-    )
-    .expect("valid render config")
-    .result
-    .expect("native RBJ must compile");
+    let mut expected = Vec::new();
+    let mut history = [0.0; 4];
+    for _ in 0..48 {
+        expected.push(
+            record_reference::biquad_sample(&mut history, 0.5, 480.0, 0.707, 48_000).unwrap(),
+        );
+    }
     let mut sources = ModuleSourceSet::new(
         "main.ln",
         "use \"stdlib/filters.ln\" as filters; let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;",
@@ -82,7 +79,7 @@ fn spec_4_8_9_source_rbj_compiles_and_matches_native_baseline() {
     .expect("valid render config")
     .result
     .expect("source RBJ must compile");
-    assert_eq!(vm_values(&source), vm_values(&native));
+    assert_eq!(vm_values(&source), expected);
 }
 
 fn compile_record(
@@ -448,7 +445,7 @@ render 1ms;
 fn spec_4_8_9_last_failed_field_preserves_error_origin_poison_and_reset() {
     let source = r#"
 type State = { a: Sig64, b: Sig64, c: Sig64, d: Sig64 };
-let zero = sine(0);
+let zero = narrow(phase(0));
 let invalid = wide(1 / zero);
 let result = feedback(previous: State, State { a: 0, b: 0, c: 0, d: 0 }) {
   step(previous.a, State {

@@ -8,16 +8,10 @@ use linen::{
     compile_modules, create_vm, render,
 };
 
-const MIXING: &str = include_str!("../stdlib/mixing.ln");
 const ENTRY: &str = include_str!("../fixtures/valid/stage-07c/main.ln");
-const NATIVE_ENTRY: &str = include_str!("../fixtures/valid/stage-07c/native-main.ln");
 
 fn mixing_sources(entry: &str) -> ModuleSourceSet {
-    let mut sources = ModuleSourceSet::new("main.ln", entry).expect("the entry path is valid");
-    sources
-        .add_module("stdlib/mixing.ln", MIXING)
-        .expect("the stdlib path is valid and unique");
-    sources
+    common::stdlib_sources("main.ln", entry)
 }
 
 fn compile_mixing_with(entry: &str, block_size: usize) -> ModuleCompileOutcome {
@@ -38,50 +32,13 @@ fn compile_mixing(entry: &str, block_size: usize) -> linen::CompiledProgram {
         .expect("the stdlib source set must compile")
 }
 
-fn compile_native() -> linen::CompiledProgram {
-    compile(NATIVE_ENTRY, RenderConfig::default())
-        .expect("the native render configuration is valid")
-        .result
-        .expect("the native baseline must compile")
-}
-
-fn assert_same_primitive_graph_and_resources(
-    source: &linen::CompiledProgram,
-    native: &linen::CompiledProgram,
-) {
-    let native_nodes: Vec<_> = native
-        .ir
-        .nodes
-        .iter()
-        .map(|node| (node.op.clone(), node.result_type))
-        .collect();
-    let source_nodes: Vec<_> = source
-        .ir
-        .nodes
-        .iter()
-        .map(|node| (node.op.clone(), node.result_type))
-        .collect();
-
-    assert_eq!(source_nodes, native_nodes);
-    assert_eq!(
-        (
-            source.bytecode.scalar_register_count,
-            source.bytecode.audio_register_count,
-            source.bytecode.state_count,
-            source.bytecode.output,
-        ),
-        (
-            native.bytecode.scalar_register_count,
-            native.bytecode.audio_register_count,
-            native.bytecode.state_count,
-            native.bytecode.output,
-        )
-    );
-}
-
 fn analytic_sine(frequency: f64, frame: usize) -> f32 {
     let phase = frequency * frame as f64 / 48_000.0;
     ((2.0 * std::f64::consts::PI) * phase).sin() as f32
+}
+
+fn analytic_phase(frequency: f64, frame: usize) -> f32 {
+    (frequency * frame as f64 / 48_000.0).rem_euclid(1.0) as f32
 }
 
 fn variable_partition_values(program: &linen::CompiledProgram, partitions: &[usize]) -> Vec<f32> {
@@ -123,18 +80,24 @@ fn spec_5_13_mixing_gain_and_mix_match_independent_analytic_audio() {
 }
 
 #[test]
-fn spec_5_14_mixing_dual_paths_preserve_primitive_graph_resources_and_pcm() {
-    let native = compile_native();
+fn spec_5_14_mixing_source_preserves_resources_and_independent_pcm() {
     let source = compile_mixing(ENTRY, 128);
-    assert_same_primitive_graph_and_resources(&source, &native);
-    assert_eq!(common::vm_values(&source), common::vm_values(&native));
+    assert_eq!(source.bytecode.state_count, 2);
+    assert_eq!(source.bytecode.output.channels(), 1);
 
     let mut source_wav = Vec::new();
-    let source_report = render(&source, &mut source_wav).expect("the source render must succeed");
-    let mut native_wav = Vec::new();
-    let native_report = render(&native, &mut native_wav).expect("the native render must succeed");
-    assert_eq!(source_report, native_report);
-    assert_eq!(source_wav, native_wav);
+    let report = render(&source, &mut source_wav).expect("the source render must succeed");
+    assert_eq!(report.samples, 480_000);
+    assert_eq!(report.channels, 1);
+    assert_eq!(source_wav.len(), 44 + 960_000);
+    for frame in 0..480_000 {
+        let left = analytic_sine(480.0, frame) * 0.25;
+        let right = analytic_sine(240.0, frame);
+        let expected = left * 0.5 + right * 0.5;
+        let offset = 44 + frame * 2;
+        let actual = i16::from_le_bytes([source_wav[offset], source_wav[offset + 1]]);
+        assert_eq!(actual, linen::render::quantize_pcm16(expected).unwrap());
+    }
 }
 
 #[test]
@@ -169,58 +132,32 @@ fn spec_5_13_gain_source_matches_explicit_signed_and_zero_vectors() {
             "use \"stdlib/mixing.ln\" as mixing; let out = mixing.gain({input}, {amount}); render 1ms;"
         );
         let source = compile_mixing(&entry, 128);
-        let native_entry = format!("let out = gain({input}, {amount}); render 1ms;");
-        let native = compile(
-            &native_entry,
-            RenderConfig {
-                block_size: 128,
-                ..RenderConfig::default()
-            },
-        )
-        .expect("the native render configuration is valid")
-        .result
-        .expect("the native gain vector must compile");
-
         assert_eq!(common::vm_values(&source), vec![expected; 48]);
-        assert_eq!(common::vm_values(&native), vec![expected; 48]);
     }
 }
 
 #[test]
 fn spec_5_14_mixing_source_calls_share_arguments_and_create_fresh_state() {
     let entry = concat!(
-        "use \"stdlib/mixing.ln\" as mixing; ",
-        "let shared = sine(480); ",
+        "use \"stdlib/mixing.ln\" as mixing; use \"stdlib/oscillators.ln\" as oscillators; ",
+        "let shared = oscillators.sine(480); ",
         "let repeated = mixing.gain(shared, 0.5) + mixing.gain(shared, 0.5); ",
-        "let fresh = mixing.gain(sine(480), 0.5) + mixing.gain(sine(480), 0.5); ",
-        "let out = mixing.mix(repeated, fresh, sine(240)); render 1ms;"
-    );
-    let native_entry = concat!(
-        "let shared = sine(480); ",
-        "let repeated = gain(shared, 0.5) + gain(shared, 0.5); ",
-        "let fresh = gain(sine(480), 0.5) + gain(sine(480), 0.5); ",
-        "let out = mix(repeated, fresh, sine(240)); render 1ms;"
+        "let fresh = mixing.gain(oscillators.sine(480), 0.5) + mixing.gain(oscillators.sine(480), 0.5); ",
+        "let out = mixing.mix(repeated, fresh, oscillators.sine(240)); render 1ms;"
     );
     let source = compile_mixing(entry, 128);
-    let native = compile(native_entry, RenderConfig::default())
-        .expect("the native render configuration is valid")
-        .result
-        .expect("the native stateful baseline must compile");
-
-    assert_same_primitive_graph_and_resources(&source, &native);
     assert_eq!(
         source
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         4
     );
     assert_eq!(source.bytecode.state_count, 4);
 
     let actual = common::vm_values(&source);
-    assert_eq!(actual, common::vm_values(&native));
     for (frame, actual) in actual.into_iter().enumerate() {
         let shared = analytic_sine(480.0, frame);
         let repeated = shared * 0.5 + shared * 0.5;
@@ -258,7 +195,7 @@ fn spec_7_4_mixing_source_preserves_partitions_reset_and_debug_stripping() {
 #[test]
 fn spec_6_2_mixing_source_preserves_the_first_nonfinite_output_diagnostic() {
     let entry = concat!(
-        "use \"stdlib/mixing.ln\" as mixing; let zero = sine(0); ",
+        "use \"stdlib/mixing.ln\" as mixing; use \"stdlib/oscillators.ln\" as oscillators; let zero = oscillators.sine(0); ",
         "let out = mixing.mix(1 / zero, 1, 0.5); render 1ms;"
     );
     let program = compile_mixing(entry, 128);
@@ -275,32 +212,14 @@ fn spec_6_2_mixing_source_preserves_the_first_nonfinite_output_diagnostic() {
         (span.source().index(), span.start(), span.end()),
         (0, start, start + needle.len())
     );
-
-    let native = compile(
-        "let zero = sine(0); let out = mix(1 / zero, 1, 0.5); render 1ms;",
-        RenderConfig::default(),
-    )
-    .unwrap()
-    .result
-    .expect("the native error baseline must compile");
-    let native_error = render(&native, &mut Vec::new()).expect_err("native NaN output must fail");
-    let RenderError::Diagnostic(native_diagnostic) = native_error else {
-        panic!("the native failure must remain a diagnostic");
-    };
-    assert_eq!(native_diagnostic.code(), diagnostic.code());
-    assert_eq!(native_diagnostic.sample_index(), diagnostic.sample_index());
 }
 
 #[test]
 fn spec_5_14_gain_source_and_native_preserve_nonfinite_errors_across_partitions() {
-    for (source_call, native_call) in [
-        ("mixing.gain(1 / zero, 0.5)", "gain(1 / zero, 0.5)"),
-        ("mixing.gain(1, 1 / zero)", "gain(1, 1 / zero)"),
-    ] {
+    for source_call in ["mixing.gain(1 / zero, 0.5)", "mixing.gain(1, 1 / zero)"] {
         let entry = format!(
-            "use \"stdlib/mixing.ln\" as mixing; let zero = sine(0); let out = {source_call}; render 1ms;"
+            "use \"stdlib/mixing.ln\" as mixing; use \"stdlib/oscillators.ln\" as oscillators; let zero = oscillators.sine(0); let out = {source_call}; render 1ms;"
         );
-        let native_entry = format!("let zero = sine(0); let out = {native_call}; render 1ms;");
 
         for block_size in [1, 3, 64, 128, 256] {
             let source = compile_mixing(&entry, block_size);
@@ -319,36 +238,6 @@ fn spec_5_14_gain_source_and_native_preserve_nonfinite_errors_across_partitions(
                 (span.source().index(), span.start(), span.end()),
                 (0, start, start + source_call.len())
             );
-
-            let native = compile(
-                &native_entry,
-                RenderConfig {
-                    block_size,
-                    ..RenderConfig::default()
-                },
-            )
-            .expect("the native render configuration is valid")
-            .result
-            .expect("the native nonfinite gain baseline must compile");
-            let native_error = render(&native, &mut Vec::new())
-                .expect_err("the nonfinite native gain output must fail");
-            let RenderError::Diagnostic(native_diagnostic) = native_error else {
-                panic!("the native gain failure must remain a diagnostic");
-            };
-            assert_eq!(native_diagnostic.code(), diagnostic.code());
-            assert_eq!(native_diagnostic.sample_index(), diagnostic.sample_index());
-            let native_start = native_entry
-                .find(native_call)
-                .expect("the native gain call exists");
-            let native_span = native_diagnostic.primary().span();
-            assert_eq!(
-                (
-                    native_span.source().index(),
-                    native_span.start(),
-                    native_span.end()
-                ),
-                (0, native_start, native_start + native_call.len())
-            );
         }
     }
 }
@@ -356,9 +245,9 @@ fn spec_5_14_gain_source_and_native_preserve_nonfinite_errors_across_partitions(
 #[test]
 fn spec_4_5_builtin_shadowing_preserves_source_order_and_builtin_body_resolution() {
     let source = concat!(
-        "let before = sine(480); ",
-        "let sine = (input: Sig): Sig => sine(input) * 2; ",
-        "let after = sine(480); let out = before + after; render 1ms;"
+        "let before = narrow(phase(480)); ",
+        "let phase = (input: Sig): Sig64 => phase(input) * 2; ",
+        "let after = narrow(phase(480)); let out = before + after; render 1ms;"
     );
     let program = compile(source, RenderConfig::default())
         .unwrap()
@@ -381,14 +270,17 @@ fn spec_4_5_builtin_shadowing_preserves_source_order_and_builtin_body_resolution
     let TypedTopDecl::Binding(after) = &program.typed.declarations[2] else {
         panic!("the third declaration is a binding");
     };
+    let TypedExprKind::BuiltinCall { arguments, .. } = &after.value.kind else {
+        panic!("the later phase result uses the general narrow builtin");
+    };
     assert!(matches!(
-        &after.value.kind,
+        &arguments[0].kind,
         TypedExprKind::FunctionCall { .. }
     ));
 
     for (frame, actual) in common::vm_values(&program).into_iter().enumerate() {
-        let before = analytic_sine(480.0, frame);
-        let after = analytic_sine(480.0, frame) * 2.0;
+        let before = analytic_phase(480.0, frame);
+        let after = analytic_phase(480.0, frame) * 2.0;
         common::assert_close(actual, before + after, frame);
     }
 }
@@ -449,27 +341,23 @@ fn spec_4_14_stdlib_requires_explicit_import_without_replacing_the_builtin_prelu
         (0, start, start + "mixing".len())
     );
 
-    let native = compile(
-        "let out = gain(1, 0.5); render 1ms;",
-        RenderConfig::default(),
-    )
-    .unwrap()
-    .result
-    .expect("the unimported builtin remains available");
-    assert_eq!(common::vm_values(&native), vec![0.5; 48]);
+    let removed = "let out = gain(1, 0.5); render 1ms;";
+    let error = compile(removed, RenderConfig::default())
+        .unwrap()
+        .result
+        .expect_err("the old unqualified algorithm builtin is intentionally removed");
+    let diagnostic = error.as_diagnostic().unwrap();
+    assert_eq!(diagnostic.code(), ErrorCode::UnknownFunction);
+    common::assert_primary(removed, diagnostic, "gain");
 }
 
 #[test]
 fn spec_5_11_stdlib_repeated_compilation_ignores_supplied_and_unreachable_order() {
     let first = compile_mixing_with(ENTRY, 128);
-    let mut second_sources =
-        ModuleSourceSet::new("main.ln", ENTRY).expect("the entry path is valid");
+    let mut second_sources = common::stdlib_sources("main.ln", ENTRY);
     second_sources
         .add_module("unused.ln", "@")
         .expect("the unreachable path is valid");
-    second_sources
-        .add_module("stdlib/mixing.ln", MIXING)
-        .expect("the stdlib path is valid and unique");
     let second = compile_modules(
         &second_sources,
         CompileConfig::default(),

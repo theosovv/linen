@@ -19,7 +19,7 @@ Core `ExecutableProgram::create_engine`, `create_owned_engine`, `linen render`, 
 
 Use `create_engine_with_backend` or `create_owned_engine_with_backend` for explicit selection. `Auto` depends only on the compilation target. Lowering, code generation, and resource failures are returned to the caller; they do not trigger a hidden reference or native-algorithm fallback.
 
-Legacy unqualified builtins remain compatible before 7G.6. Their instructions are expanded into the same scalar phase, arithmetic, conversion, selection, and checked feedback operations used by source algorithms. They do not call the native DSP implementations in the compiled path.
+Corrective 7G.6 removes the legacy algorithm instructions and their expansion path. Canonical source programs lower directly into scalar phase, arithmetic, conversion, selection, and checked feedback operations. Old unqualified algorithm calls are rejected with `E2102`; neither backend provides an algorithm fallback.
 
 ## Offline rendering
 
@@ -77,7 +77,7 @@ use "stdlib/oscillators.ln" as oscillators;
 use "stdlib/random.ln" as random;
 ```
 
-Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. The `stdlib/native/*.ln` mirrors and old unqualified builtins remain available only for pre-7G.6 compatibility and independent comparison; their deletion is a separate breaking change.
+Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. The `stdlib/native/*.ln` mirrors and old unqualified builtins are removed by 7G.6. Every algorithm call requires an explicit canonical source import.
 
 ## Limits
 

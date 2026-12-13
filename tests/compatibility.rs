@@ -1,5 +1,18 @@
+mod common;
+
 use linen::ir::verify;
-use linen::{CompileError, ErrorCode, RenderConfig, RenderError, compile, render};
+use linen::{
+    ErrorCode, ModuleCheckOutcome, ModuleCompileError as CompileError, ModuleCompileOutcome,
+    ModuleError, RenderConfig, RenderConfigError, RenderError, render,
+};
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn check(source: &str) -> ModuleCheckOutcome {
+    common::check_with_stdlib(source)
+}
 
 #[test]
 fn spec_9_stage_3_preserves_semantically_valid_previous_fixtures() {
@@ -65,8 +78,8 @@ fn adr_0004_unused_bindings_keep_runtime_error_span_and_order() {
         .result
         .as_ref()
         .expect("runtime-error source must compile");
-    assert_eq!(program.ir.roots.len(), 3);
-    assert_eq!(program.ir.roots[2], program.ir.output);
+    assert_eq!(program.ir.roots.len(), 6);
+    assert_eq!(program.ir.roots[5], program.ir.output);
 
     let error = render(program, &mut Vec::new()).expect_err("unused binding must still fail");
     let RenderError::Diagnostic(diagnostic) = error else {
@@ -76,13 +89,16 @@ fn adr_0004_unused_bindings_keep_runtime_error_span_and_order() {
     assert_eq!(diagnostic.sample_index(), Some(0));
     assert_eq!(
         diagnostic.message(),
-        "sine frequency contains NaN or infinity"
+        "oscillator frequency contains NaN or infinity"
     );
+    let module = include_str!("../stdlib/oscillators.ln");
+    let start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
     let span = diagnostic.primary().span();
     assert_eq!(
         (span.source().index(), span.start(), span.end()),
-        (0, 38, 49)
+        (1, start, start + "freq".len())
     );
+    assert_eq!(diagnostic.secondary().len(), 1);
 }
 
 fn runtime_diagnostic_at_block_size(source: &str, block_size: usize) -> linen::Diagnostic {
@@ -119,12 +135,26 @@ fn regression_stage_03_frequency_error_order_is_independent_of_block_size() {
         );
         assert_eq!(
             diagnostic.message(),
-            "sine frequency contains NaN or infinity"
+            "oscillator frequency contains NaN or infinity"
         );
+        let module = include_str!("../stdlib/oscillators.ln");
+        let start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
         let span = diagnostic.primary().span();
         assert_eq!(
             (span.source().index(), span.start(), span.end()),
-            (0, 55, 66),
+            (1, start, start + "freq".len()),
+            "block size {block_size}"
+        );
+        let call = "oscillators.sine(oscillators.sine(0) / 0)";
+        let call_start = source.find(call).unwrap();
+        let secondary = diagnostic.secondary()[0].span();
+        assert_eq!(
+            (
+                secondary.source().index(),
+                secondary.start(),
+                secondary.end()
+            ),
+            (0, call_start, call_start + call.len()),
             "block size {block_size}"
         );
     }
@@ -146,10 +176,12 @@ fn regression_stage_03_output_error_precedes_later_frequency_errors() {
             diagnostic.message(),
             "output signal contains NaN or infinity"
         );
+        let needle = "oscillators.sine(0) / 0";
+        let start = source.find(needle).unwrap();
         let span = diagnostic.primary().span();
         assert_eq!(
             (span.source().index(), span.start(), span.end()),
-            (0, 10, 21),
+            (0, start, start + needle.len()),
             "block size {block_size}"
         );
     }
@@ -208,7 +240,7 @@ fn adr_0005_stripped_runtime_error_returns_explicit_missing_origin() {
     };
     assert!(matches!(
         program.bytecode.instructions[instruction],
-        linen::bytecode::Instruction::Sine { state, .. }
+        linen::bytecode::Instruction::Phase { state, .. }
             if state == linen::bytecode::StateId::new(1)
     ));
 }
@@ -267,7 +299,7 @@ fn spec_9_stage6_fixtures_preserve_the_common_compiler_contract() {
         include_str!("../fixtures/valid/stage-06-delay.ln"),
         include_str!("../fixtures/valid/stage-06-feedback.ln"),
     ] {
-        let outcome = linen::compile(source, linen::RenderConfig::default()).unwrap();
+        let outcome = compile(source, linen::RenderConfig::default()).unwrap();
         let program = outcome
             .result
             .as_ref()
@@ -291,8 +323,11 @@ fn spec_9_stage6_fixtures_preserve_the_common_compiler_contract() {
             linen::ErrorCode::UnknownName,
         ),
     ] {
-        let outcome = linen::check(source);
-        assert_eq!(outcome.result.unwrap_err().code(), code);
+        let outcome = check(source);
+        let ModuleError::Diagnostic(diagnostic) = outcome.result.unwrap_err() else {
+            panic!("invalid fixture must return a source diagnostic");
+        };
+        assert_eq!(diagnostic.code(), code);
     }
 }
 

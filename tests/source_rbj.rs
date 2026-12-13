@@ -5,11 +5,10 @@ mod record_reference;
 
 use common::vm_values;
 use linen::bytecode::{BinaryOp, FeedbackOperand, Instruction, WideRegister};
-use linen::module::ModuleSourceSet;
 use linen::vm::VmRuntimeError;
 use linen::{
     CompileConfig, ErrorCode, ModuleCompileOutcome, OptimizationLevel, RenderConfig, RenderError,
-    compile_modules, compile_with_config, create_vm, render,
+    compile_modules, create_vm, render,
 };
 use record_reference::biquad_sample;
 
@@ -18,10 +17,7 @@ fn compile_source_outcome(
     optimization: OptimizationLevel,
     block_size: usize,
 ) -> ModuleCompileOutcome {
-    let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
-    sources
-        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
-        .unwrap();
+    let sources = common::stdlib_sources("main.ln", entry);
     compile_modules(
         &sources,
         CompileConfig {
@@ -46,30 +42,10 @@ fn compile_source(
         .expect("source RBJ must compile")
 }
 
-fn compile_native(
-    entry: &str,
-    optimization: OptimizationLevel,
-    block_size: usize,
-) -> linen::CompiledProgram {
-    compile_with_config(
-        "main.ln",
-        entry,
-        CompileConfig {
-            optimization,
-            ..CompileConfig::default()
-        },
-        RenderConfig {
-            block_size,
-            ..RenderConfig::default()
-        },
-    )
-    .expect("valid render config")
-    .result
-    .expect("native RBJ must compile")
-}
-
 fn source_entry(body: &str) -> String {
-    format!("use \"stdlib/filters.ln\" as filters; {body}")
+    format!(
+        "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators; {body}"
+    )
 }
 
 fn expected_rbj(
@@ -91,17 +67,7 @@ fn assert_source_native_and_reference(body: &str, expected: &[f32], blocks: &[us
     for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
         for block_size in blocks {
             let source = compile_source(&source_entry(body), optimization, *block_size);
-            let native = compile_native(
-                &body.replace("filters.biquad_lowpass", "biquad_lowpass"),
-                optimization,
-                *block_size,
-            );
             let source_values = vm_values(&source);
-            let native_values = vm_values(&native);
-            assert_eq!(
-                source_values, native_values,
-                "source/native {optimization:?}/{block_size}"
-            );
             for (frame, (actual, expected)) in source_values.iter().zip(expected).enumerate() {
                 common::assert_close(*actual, *expected, frame);
             }
@@ -116,7 +82,7 @@ fn analytic_sine(frame: usize) -> f32 {
 
 #[test]
 fn spec_4_8_9_source_rbj_impulse_matches_independent_recurrence_and_native() {
-    let body = "let input = select32(phasor(480) <= 0, 1, 0); let out = filters.biquad_lowpass(input, 6000, 0.707); render 1ms;";
+    let body = "let input = select32(oscillators.phasor(480) <= 0, 1, 0); let out = filters.biquad_lowpass(input, 6000, 0.707); render 1ms;";
     let expected = expected_rbj(
         48,
         &|frame| if frame == 0 { 1.0 } else { 0.0 },
@@ -128,8 +94,7 @@ fn spec_4_8_9_source_rbj_impulse_matches_independent_recurrence_and_native() {
 
 #[test]
 fn spec_4_8_9_source_rbj_high_q_long_render_matches_independent_recurrence() {
-    let body =
-        "let input = sine(480); let out = filters.biquad_lowpass(input, 6000, 1000); render 200ms;";
+    let body = "let input = oscillators.sine(480); let out = filters.biquad_lowpass(input, 6000, 1000); render 200ms;";
     let expected = expected_rbj(9_600, &analytic_sine, &|_| 6_000.0, &|_| 1_000.0);
     assert_source_native_and_reference(body, &expected, &[128, 256]);
     let program = compile_source(&source_entry(body), OptimizationLevel::Baseline, 128);
@@ -140,7 +105,7 @@ fn spec_4_8_9_source_rbj_high_q_long_render_matches_independent_recurrence() {
 #[test]
 fn spec_4_8_9_source_rbj_endpoints_return_output_and_clear_next_histories() {
     let body = concat!(
-        "let p = phasor(6000); let input = sine(480); ",
+        "let p = oscillators.phasor(6000); let input = oscillators.sine(480); ",
         "let cutoff = select32(p < 0.25, 1000, select32(p < 0.5, 0, ",
         "select32(p < 0.75, 24000, 30000))); ",
         "let out = filters.biquad_lowpass(input, cutoff, 0.707); render 1ms;"
@@ -173,7 +138,7 @@ fn spec_4_8_9_source_rbj_endpoints_return_output_and_clear_next_histories() {
 #[test]
 fn spec_4_8_9_source_rbj_nonfinite_arguments_preserve_source_origins_and_reset() {
     for check in ["input", "cutoff", "q"] {
-        let argument = "1 / (sine(480) + 1)";
+        let argument = "1 / (oscillators.sine(480) + 1)";
         let (input, cutoff, q) = match check {
             "input" => (argument, "1000", "0.75"),
             "cutoff" => ("0.5", argument, "0.75"),

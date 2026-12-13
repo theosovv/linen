@@ -1,2 +1,4 @@
-let out = wide(sine(480)) + sine(480);
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = wide(oscillators.sine(480)) + oscillators.sine(480);
 render 1ms;

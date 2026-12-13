@@ -4,7 +4,7 @@ mod common;
 mod stress;
 
 use common::{Backend, assert_bitwise, render, render_config};
-use linen::{CompileConfig, OptimizationLevel, compile_modules, compile_with_config};
+use linen::{CompileConfig, OptimizationLevel, compile_modules};
 
 #[test]
 fn spec_10_2_compiled_source_dsp_stress_16_matches_native_vm_bitwise() {
@@ -17,18 +17,7 @@ fn spec_10_2_compiled_source_dsp_stress_16_matches_native_vm_bitwise() {
             .unwrap()
             .result
             .unwrap();
-        let native = compile_with_config(
-            "source_dsp_stress_16_native.ln",
-            &stress::native_entry(),
-            config,
-            render_config(128, 48_000),
-        )
-        .unwrap()
-        .result
-        .unwrap();
-        let (native, None) = render(&native, Backend::Vm, &[128, 1, 3, 64, 7]) else {
-            panic!("native stress must render")
-        };
+        let native = stress::native_samples(9_600);
         for backend in [Backend::Vm, Backend::Safe, Backend::Compiled] {
             let (actual, error) = render(&source, backend, &[128, 1, 3, 64, 7]);
             assert_eq!(error, None, "{optimization:?}/{backend:?}");

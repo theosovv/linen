@@ -1,12 +1,32 @@
+mod common;
+
 use linen::bytecode::{
     AudioRegister, BinaryOp, Bytecode, BytecodeVerifyError, Instruction, Operand, OutputLayout,
-    ScalarRegister, StateId, codegen, verify, verify_origins,
+    ScalarRegister, StateId, UnaryMathOp, WideRegister, codegen, verify, verify_origins,
 };
 use linen::ir::NodeOrigin;
 use linen::{
-    CompileConfig, OptimizationLevel, RenderConfig, SourceMap, SourceSpan, compile,
-    compile_with_config,
+    CompileConfig, ModuleCompileOutcome, OptimizationLevel, RenderConfig, RenderConfigError,
+    SourceMap, SourceSpan,
 };
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn compile_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib_config(
+        logical_name,
+        source,
+        config,
+        render_config,
+    ))
+}
 
 fn context() -> (SourceMap, SourceSpan) {
     let mut sources = SourceMap::new();
@@ -58,7 +78,7 @@ fn constant_program(span: SourceSpan) -> Bytecode {
     }
 }
 
-fn sine_program(span: SourceSpan) -> Bytecode {
+fn state_program(span: SourceSpan) -> Bytecode {
     Bytecode {
         instructions: vec![
             Instruction::ConstScalar {
@@ -69,10 +89,14 @@ fn sine_program(span: SourceSpan) -> Bytecode {
                 dst: AudioRegister::new(0),
                 src: ScalarRegister::new(0),
             },
-            Instruction::Sine {
-                dst: AudioRegister::new(1),
+            Instruction::Phase {
+                dst: WideRegister::new(0),
                 freq: Operand::Audio(AudioRegister::new(0)),
                 state: StateId::new(0),
+            },
+            Instruction::NarrowToAudio {
+                dst: AudioRegister::new(1),
+                src: WideRegister::new(0),
             },
             Instruction::SetOutput {
                 src: AudioRegister::new(1),
@@ -80,12 +104,12 @@ fn sine_program(span: SourceSpan) -> Bytecode {
         ],
         scalar_register_count: 1,
         audio_register_count: 3,
-        wide_register_count: 0,
+        wide_register_count: 1,
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 1,
         output: OutputLayout::Mono(AudioRegister::new(2)),
-        debug_origins: Some(vec![origin(span); 4]),
+        debug_origins: Some(vec![origin(span); 5]),
     }
 }
 
@@ -93,7 +117,7 @@ fn sine_program(span: SourceSpan) -> Bytecode {
 fn adr_0005_codegen_has_explicit_register_state_output_and_origin_layout() {
     let outcome = compile_with_config(
         "input.ln",
-        "let out = sine(480) * 0.1; render 1ms;",
+        "let out = sin32(480) * 0.1; render 1ms;",
         CompileConfig {
             optimization: OptimizationLevel::None,
             ..CompileConfig::default()
@@ -115,10 +139,10 @@ fn adr_0005_codegen_has_explicit_register_state_output_and_origin_layout() {
                 dst: AudioRegister::new(0),
                 src: ScalarRegister::new(0),
             },
-            Instruction::Sine {
+            Instruction::UnaryAudioMath {
+                op: UnaryMathOp::Sin,
                 dst: AudioRegister::new(1),
-                freq: Operand::Audio(AudioRegister::new(0)),
-                state: StateId::new(0),
+                src: Operand::Audio(AudioRegister::new(0)),
             },
             Instruction::ConstScalar {
                 dst: ScalarRegister::new(1),
@@ -141,7 +165,7 @@ fn adr_0005_codegen_has_explicit_register_state_output_and_origin_layout() {
     );
     assert_eq!(bytecode.scalar_register_count, 2);
     assert_eq!(bytecode.audio_register_count, 5);
-    assert_eq!(bytecode.state_count, 1);
+    assert_eq!(bytecode.state_count, 0);
     assert_eq!(bytecode.output, OutputLayout::Mono(AudioRegister::new(4)));
     assert_eq!(bytecode.debug_origins.as_ref().map(Vec::len), Some(7));
     verify(bytecode).expect("codegen must produce structurally valid bytecode");
@@ -167,7 +191,16 @@ fn adr_0005_set_output_origin_is_the_full_out_value_for_aliases() {
             output_origin.primary.start(),
             output_origin.primary.end()
         ),
-        (0, 32, 36)
+        (
+            0,
+            include_str!("../fixtures/regression/stage-03-set-output-origin.ln")
+                .rfind("wave")
+                .unwrap(),
+            include_str!("../fixtures/regression/stage-03-set-output-origin.ln")
+                .rfind("wave")
+                .unwrap()
+                + 4,
+        )
     );
 
     let set_output_origin = program
@@ -283,9 +316,9 @@ fn spec_5_7_verifier_rejects_nonfinite_scalar_constants() {
 #[test]
 fn spec_5_7_verifier_rejects_unknown_duplicate_and_missing_states() {
     let (_, span) = context();
-    let mut unknown = sine_program(span);
-    unknown.instructions[2] = Instruction::Sine {
-        dst: AudioRegister::new(1),
+    let mut unknown = state_program(span);
+    unknown.instructions[2] = Instruction::Phase {
+        dst: WideRegister::new(0),
         freq: Operand::Audio(AudioRegister::new(0)),
         state: StateId::new(1),
     };
@@ -297,11 +330,11 @@ fn spec_5_7_verifier_rejects_unknown_duplicate_and_missing_states() {
         })
     );
 
-    let mut duplicate = sine_program(span);
+    let mut duplicate = state_program(span);
     duplicate.instructions.insert(
         3,
-        Instruction::Sine {
-            dst: AudioRegister::new(1),
+        Instruction::Phase {
+            dst: WideRegister::new(0),
             freq: Operand::Audio(AudioRegister::new(0)),
             state: StateId::new(0),
         },
@@ -314,7 +347,7 @@ fn spec_5_7_verifier_rejects_unknown_duplicate_and_missing_states() {
         })
     );
 
-    let mut missing = sine_program(span);
+    let mut missing = state_program(span);
     missing.state_count = 2;
     assert_eq!(
         verify(&missing),
@@ -399,7 +432,7 @@ fn spec_5_7_origin_verifier_rejects_count_and_source_corruption() {
 #[test]
 fn adr_0005_stripping_debug_info_changes_only_origins() {
     let (_, span) = context();
-    let original = sine_program(span);
+    let original = state_program(span);
     let mut stripped = original.clone();
     stripped.strip_debug_info();
 

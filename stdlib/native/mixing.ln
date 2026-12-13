@@ -1,5 +1,0 @@
-export let gain = (input: Sig, amount: Sig): Sig => gain(input, amount);
-
-export let mix = (a: Sig, b: Sig, balance: Sig): Sig => mix(a, b, balance);
-
-export let pan = (input: Sig, position: Sig): Stereo => pan(input, position);

@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.23.0
+- Версия спецификации: 0.24.0
 - Дата: 2026-12-13
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -2063,11 +2063,11 @@ Source-first граница сохраняется: oscillator waveforms, routin
 
 `FrameKernelIr` является целью 7G.4, а не реализованной функциональностью 7G.2. Он обязан представлять typed SSA/virtual scalar `f32`/`f64`/`u64`/`bool` values, explicit acyclic/branch control flow для pure lazy regions, ordered checked/stateful effects, preallocated scalar/record/delay state layout, origin side table и checked resources. Stereo остаётся двумя `Sig` channels. В отличие от текущей block VM, промежуточные arithmetic temporaries не получают отдельные `Vec` buffers и per-sample register writes; nested `FusedBlock` не воссоздаётся. Один lowering обслуживает любой поддерживаемый source graph без algorithm-specific compiled functions.
 
-Reference VM остаётся portability fallback и execution oracle. Core `ExecutableProgram`/Engine/CLI constructors сохраняют reference default. Отдельный supported Cranelift adapter использует нестабильный owned `EngineExecutor` contract и предоставляет `ExecutionBackend::{Auto, Reference, Cranelift}`: default `Auto` выбирает Cranelift на `x86_64-unknown-linux-gnu` и reference VM на остальных targets, а explicit `Cranelift` вне supported target возвращает ошибку. Backend errors и native-only/legacy instructions не вызывают скрытый fallback: до deletion 7G.6 legacy instructions раскрываются в общие scalar/state operations `FrameKernelIr` без вызовов native DSP. Hidden per-algorithm redirect запрещён. Все consumers одного kernel IR сохраняют eager roots/left-to-right effects, lazy selected-only control flow, checked failures до запрещённого state mutation, atomic record commit, absolute diagnostic frame/origins, poison/reset и state isolation. Compilation/executable creation/helper resolution завершаются до audio steady-state; callback не компилирует, не загружает code, не выделяет память и не выполняет blocking I/O. Подробности constructor/default/dependency и legacy expansion — ADR 0039.
+Reference VM остаётся portability fallback и execution oracle. Core `ExecutableProgram`/Engine/CLI constructors сохраняют reference default. Отдельный supported Cranelift adapter использует нестабильный owned `EngineExecutor` contract и предоставляет `ExecutionBackend::{Auto, Reference, Cranelift}`: default `Auto` выбирает Cranelift на `x86_64-unknown-linux-gnu` и reference VM на остальных targets, а explicit `Cranelift` вне supported target возвращает ошибку. Backend errors не вызывают скрытый fallback. В 7G.6 legacy algorithm instructions и их expansion удалены; canonical source сразу использует общие scalar/state operations `FrameKernelIr` без вызовов native DSP. Hidden per-algorithm redirect запрещён. Все consumers одного kernel IR сохраняют eager roots/left-to-right effects, lazy selected-only control flow, checked failures до запрещённого state mutation, atomic record commit, absolute diagnostic frame/origins, poison/reset и state isolation. Compilation/executable creation/helper resolution завершаются до audio steady-state; callback не компилирует, не загружает code, не выделяет память и не выполняет blocking I/O. Подробности constructor/default/dependency и legacy expansion — ADR 0039.
 
 `OptimizationLevel::None` остаётся semantic baseline. Same-target bitwise parity обязателен там, где source/native или optimizer paths сейчас bitwise; существующий independent transcendental tolerance не расширяется. `u64` overflow строго wrapping, `narrow`/`narrow_u64`, nonfinite behavior и checked Rust math helpers не меняются без independently доказанного equivalence contract. Fast-math, reassociation, FMA contraction и numeric width changes ради benchmark запрещены. Core crate сохраняет `forbid(unsafe_code)`; возможный optional unsafe compiled adapter требует отдельной ADR/security границы и не разрешён в 7G.2.
 
-После полного 7G.6 acceptance algorithm-specific builtins `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters удаляются из descriptors/lowering/bytecode/VM/production DSP вместе с public native mirrors. Их old unqualified calls получают обычный `E2102` на callee; source prelude и compiler redirects запрещены. Programs обязаны импортировать canonical source modules явно. Expected SourceIds/spans обновляются per-fixture при миграции, breaking change записывается в changelog.
+В 7G.6 algorithm-specific builtins `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters удаляются из descriptors/lowering/bytecode/VM/production DSP вместе с public native mirrors. Их old unqualified calls получают обычный `E2102` на callee; source prelude и compiler redirects запрещены. Programs обязаны импортировать canonical source modules явно. Expected SourceIds/spans обновляются per-fixture при миграции, breaking change записывается в changelog.
 
 Kernel после миграции сохраняет arithmetic/conversions/math, compare/select/lazy select, phase/sample-rate, bounded delay, scalar/record feedback, stereo/output и execution/resource mechanics. Native numeric baselines существуют только в `test-support/reference` и не вызывают production code. Полный correctness/resource/allocation/backend suite, absolute stress budgets и same-source regression gates ADR 0037 обязательны до deletion; при любом no-go public compatibility сохраняется, deletion останавливается и 8A остаётся заблокированной. Подробности — ADR 0034/0035/0036/0037/0038/0039.
 
@@ -3552,7 +3552,7 @@ ADR 0038 заменяет 0033 и фиксирует раздельные `Step.
 
 ### Corrective 7G.6 — Native deletion, explicit-import break и pre-8A acceptance
 
-**Статус:** финальный source-first gate перед 8A; не реализован.
+**Статус:** реализация native deletion/explicit-import break выполнена; идёт pre-8A acceptance по ADR 0034/0037.
 
 Перенести все native algorithms в independent `test-support/reference`, если это ещё не сделано. Удалить algorithm-specific descriptors/lowering/bytecode/VM/production DSP и `stdlib/native/*.ln` по ADR 0034/0037. Удалить public builtins `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters, сохранив общие phase/phase_step, delay, feedback, math/conversions/select и output mechanics. Для old unqualified calls гарантировать обычный `E2102` на callee; мигрировать valid fixtures per-fixture на explicit imports и обновить changelog как intentional breaking change.
 
@@ -3889,6 +3889,14 @@ Pre-8A stress corpus 7G.4+ содержит deterministic `source_dsp_stress_16`
 11. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.24.0 — 2026-12-13
+
+- Изменение: реализован corrective 7G.6 по ADR 0034/0037. Algorithm-specific descriptors, IR/bytecode/lowering/VM/DSP paths и `stdlib/native/*.ln` удалены; canonical source остаётся единственным production algorithm path.
+- Причина: завершить source-first Kernel перед 8A и не сохранять parallel native semantics или hidden redirects.
+- Затронутые контракты: §5.13–§5.15, §5.20, §9 (7G.6), §10.2 и §14. Общие numeric/execution/state primitives, Engine/hosts, optimizer и provider conflict rules сохраняются.
+- Совместимость: **intentional source break**. Старые unqualified `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters получают обычный `E2102` на callee. Programs обязаны использовать явные canonical imports; source prelude и compiler redirects отсутствуют. Независимые native algorithms существуют только в `test-support/reference`.
+- Новые/изменённые тесты: все valid fixtures/generated programs используют explicit imports; 13 удалённых names имеют exact code/SourceId/span assertions; independent native/generated/stress oracles, full root/adapter functional/resource/allocation/backend matrix и source-only performance harness. Production acceptance и clean commit-bound measurements добавляются после фактического выполнения.
 
 ### 0.23.0 — 2026-12-13
 

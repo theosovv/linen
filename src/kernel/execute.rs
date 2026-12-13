@@ -271,31 +271,6 @@ fn execute_operation(
             }
             state.write_value(*dst, value);
         }
-        KernelOp::EnsureFinitePosition { dst, src } => {
-            let value = state.read_value(*src);
-            if !value.is_finite() {
-                return Err(KernelRuntimeError::NonFinitePosition {
-                    operation,
-                    sample_index,
-                });
-            }
-            state.write_value(*dst, value);
-        }
-        KernelOp::EnsureFiniteState {
-            dst,
-            src,
-            state: state_id,
-        } => {
-            let value = state.read_value(*src);
-            if !value.is_finite() {
-                return Err(KernelRuntimeError::NonFiniteState {
-                    operation,
-                    state: *state_id,
-                    sample_index,
-                });
-            }
-            state.write_value(*dst, value);
-        }
         KernelOp::UnaryMath { op, dst, src } => {
             let value = match state.read_value(*src) {
                 ScalarValue::F32(value) => ScalarValue::F32(unary_f32(*op, value)),

@@ -491,16 +491,8 @@ impl<'a> Verifier<'a> {
                 }
                 self.define(scope, operation, *dst, None)?;
             }
-            KernelOp::EnsureFinite { dst, src } | KernelOp::EnsureFinitePosition { dst, src } => {
+            KernelOp::EnsureFinite { dst, src } => {
                 self.check_value(scope, operation, *src, Some(dst.ty()))?;
-                if !matches!(dst.ty(), ScalarType::F32 | ScalarType::F64) {
-                    return Err(KernelVerifyError::InvalidMathOperation { operation });
-                }
-                self.define(scope, operation, *dst, None)?;
-            }
-            KernelOp::EnsureFiniteState { dst, src, state } => {
-                self.check_value(scope, operation, *src, Some(dst.ty()))?;
-                self.descriptor(operation, *state)?;
                 if !matches!(dst.ty(), ScalarType::F32 | ScalarType::F64) {
                     return Err(KernelVerifyError::InvalidMathOperation { operation });
                 }

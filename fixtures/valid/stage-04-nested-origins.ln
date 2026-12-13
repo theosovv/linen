@@ -1,4 +1,6 @@
-let inner = (x: Sig): Sig => sine(x);
+use "stdlib/oscillators.ln" as oscillators;
+
+let inner = (x: Sig): Sig => oscillators.sine(x);
 let outer = (x: Sig): Sig => inner(x) * 0.5;
 let out = 440 |> outer;
 render 1ms;

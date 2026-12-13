@@ -1,20 +1,41 @@
+mod common;
 #[path = "../test-support/reference/generator.rs"]
 mod generator;
+#[path = "../test-support/reference/mod.rs"]
+mod reference;
 
 use linen::bytecode::{
     CodegenOptions, Instruction, Operand, codegen_with_options, verify, verify_origins,
 };
 use linen::ir::{
-    Graph, IrOptimizationConfig, Node, NodeId, NodeOp, NodeOrigin, OptimizationClass,
-    RandomStreamId, Rate, ValueType, common_subexpression_elimination, constant_fold, infer_rates,
+    Graph, IrOptimizationConfig, Node, NodeId, NodeOp, NodeOrigin, OptimizationClass, Rate,
+    ValueType, common_subexpression_elimination, constant_fold, infer_rates,
 };
 use linen::module::ModuleSourceSet;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileOutcome, CompiledProgram, Diagnostic, OptimizationLevel, RenderConfig,
-    RenderError, SourceMap, SourceSpan, compile, compile_modules, compile_with_config, create_vm,
-    render,
+    CompileConfig, CompiledProgram, Diagnostic, ModuleCompileOutcome as CompileOutcome,
+    OptimizationLevel, RenderConfig, RenderConfigError, RenderError, SourceMap, SourceSpan,
+    compile_modules, create_vm, render,
 };
+
+fn compile(source: &str, config: RenderConfig) -> Result<CompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn compile_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<CompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib_config(
+        logical_name,
+        source,
+        config,
+        render_config,
+    ))
+}
 
 type OpPredicate = fn(&NodeOp) -> bool;
 
@@ -116,15 +137,6 @@ fn assert_no_same_instruction_aliases(program: &CompiledProgram) {
                 assert!(!operand_is(*lhs, *dst));
                 assert!(!operand_is(*rhs, *dst));
             }
-            Instruction::Sine { dst, freq, .. }
-            | Instruction::Phasor { dst, freq, .. }
-            | Instruction::Saw { dst, freq, .. }
-            | Instruction::Square { dst, freq, .. }
-            | Instruction::SawPolyblep { dst, freq, .. }
-            | Instruction::SquarePolyblep { dst, freq, .. }
-            | Instruction::Triangle { dst, freq, .. } => {
-                assert!(!operand_is(*freq, *dst));
-            }
             Instruction::MakeStereo {
                 dst_left,
                 dst_right,
@@ -136,35 +148,6 @@ fn assert_no_same_instruction_aliases(program: &CompiledProgram) {
                 assert_ne!(dst_left, src_right);
                 assert_ne!(dst_right, src_left);
                 assert_ne!(dst_right, src_right);
-            }
-            Instruction::Pan {
-                dst_left,
-                dst_right,
-                input,
-                position,
-            } => {
-                assert_ne!(dst_left, dst_right);
-                assert!(!operand_is(*input, *dst_left));
-                assert!(!operand_is(*input, *dst_right));
-                assert!(!operand_is(*position, *dst_left));
-                assert!(!operand_is(*position, *dst_right));
-            }
-            Instruction::OnePoleLowpass {
-                dst, input, cutoff, ..
-            } => {
-                assert!(!operand_is(*input, *dst));
-                assert!(!operand_is(*cutoff, *dst));
-            }
-            Instruction::BiquadLowpass {
-                dst,
-                input,
-                cutoff,
-                q,
-                ..
-            } => {
-                assert!(!operand_is(*input, *dst));
-                assert!(!operand_is(*cutoff, *dst));
-                assert!(!operand_is(*q, *dst));
             }
             Instruction::Delay { dst, input, .. } => assert!(!operand_is(*input, *dst)),
             Instruction::FeedbackWrite { dst, value, .. } => {
@@ -239,7 +222,7 @@ fn assert_optimized_parity(source: &str) {
 
 #[test]
 fn spec_5_17_default_baseline_and_none_form_an_explicit_oracle() {
-    let source = "let value = 1 + 2 * 3; let out = sine(440) * value; render 1ms;";
+    let source = "let value = 1 + 2 * 3; let out = sin32(440) * value; render 1ms;";
     assert_eq!(
         CompileConfig::default().optimization,
         OptimizationLevel::Baseline
@@ -361,37 +344,10 @@ fn spec_5_17_every_lowered_operation_has_explicit_optimizer_effects() {
         (NodeOp::Sub(id, id), OptimizationClass::Pure),
         (NodeOp::Mul(id, id), OptimizationClass::Pure),
         (NodeOp::Div(id, id), OptimizationClass::Pure),
-        (NodeOp::Sine(id), OptimizationClass::Stateful),
-        (NodeOp::Phasor(id), OptimizationClass::Stateful),
-        (NodeOp::Saw(id), OptimizationClass::Stateful),
-        (NodeOp::Square(id), OptimizationClass::Stateful),
-        (NodeOp::SawPolyblep(id), OptimizationClass::Stateful),
-        (NodeOp::SquarePolyblep(id), OptimizationClass::Stateful),
-        (NodeOp::Triangle(id), OptimizationClass::Stateful),
+        (NodeOp::Phase(id), OptimizationClass::Stateful),
+        (NodeOp::PhaseStep(id), OptimizationClass::Checked),
+        (NodeOp::EnsureFinite(id), OptimizationClass::Checked),
         (NodeOp::Stereo(id, id), OptimizationClass::Pure),
-        (NodeOp::Pan(id, id), OptimizationClass::Checked),
-        (
-            NodeOp::Noise {
-                seed: id,
-                stream: RandomStreamId::new(7),
-            },
-            OptimizationClass::Stateful,
-        ),
-        (
-            NodeOp::OnePoleLowpass {
-                input: id,
-                cutoff: id,
-            },
-            OptimizationClass::Stateful,
-        ),
-        (
-            NodeOp::BiquadLowpass {
-                input: id,
-                cutoff: id,
-                q: id,
-            },
-            OptimizationClass::Stateful,
-        ),
         (
             NodeOp::Delay {
                 input: id,
@@ -413,7 +369,7 @@ fn spec_5_17_every_lowered_operation_has_explicit_optimizer_effects() {
             OptimizationClass::StateMutation,
         ),
     ];
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 14);
     for (operation, expected) in cases {
         assert_eq!(operation.optimization_class(), expected);
     }
@@ -421,7 +377,7 @@ fn spec_5_17_every_lowered_operation_has_explicit_optimizer_effects() {
 
 #[test]
 fn spec_5_17_cse_preserves_first_origin_roots_and_signed_zero_identity() {
-    let source = "let out = sine(440) + sine(440); render 1ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(440) + oscillators.sine(440); render 1ms;";
     let outcome = compile_mode(source, OptimizationLevel::Baseline);
     let optimized = outcome.result.as_ref().unwrap();
     let constant = optimized
@@ -436,7 +392,7 @@ fn spec_5_17_cse_preserves_first_origin_roots_and_signed_zero_identity() {
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         2
     );
@@ -499,7 +455,7 @@ fn spec_5_17_cse_preserves_first_origin_roots_and_signed_zero_identity() {
 #[test]
 fn spec_5_17_cse_merges_only_pure_duplicate_computations() {
     let source = concat!(
-        "let shared = sine(480); ",
+        "let shared = sin32(480); ",
         "let first = shared * 0.5; let second = shared * 0.5; ",
         "let out = first + second; render 1ms;"
     );
@@ -528,7 +484,7 @@ fn spec_5_17_cse_merges_only_pure_duplicate_computations() {
     assert_optimized_parity(source);
 
     let stereo = concat!(
-        "let left = sine(480); let right = sine(240); ",
+        "let left = sin32(480); let right = sin32(240); ",
         "let first = stereo(left, right); let second = stereo(left, right); ",
         "let out = second; render 1ms;"
     );
@@ -549,27 +505,27 @@ fn spec_5_17_cse_merges_only_pure_duplicate_computations() {
 fn spec_5_17_cse_never_merges_fresh_state_or_checked_pan() {
     let cases: &[(&str, OpPredicate, usize)] = &[
         (
-            "let out = sine(440) + sine(440); render 1ms;",
-            |op| matches!(op, NodeOp::Sine(_)),
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(440) + oscillators.sine(440); render 1ms;",
+            |op| matches!(op, NodeOp::Phase(_)),
             2,
         ),
         (
-            "let out = noise(7) + noise(7); render 1ms;",
-            |op| matches!(op, NodeOp::Noise { .. }),
+            "use \"stdlib/random.ln\" as random; let out = random.noise(7) + random.noise(7); render 1ms;",
+            |op| matches!(op, NodeOp::FeedbackRead { .. }),
             2,
         ),
         (
-            "let out = one_pole_lowpass(sine(440), 1000) + one_pole_lowpass(sine(440), 1000); render 1ms;",
-            |op| matches!(op, NodeOp::OnePoleLowpass { .. }),
+            "use \"stdlib/oscillators.ln\" as oscillators; use \"stdlib/filters.ln\" as filters; let out = filters.one_pole_lowpass(oscillators.sine(440), 1000) + filters.one_pole_lowpass(oscillators.sine(440), 1000); render 1ms;",
+            |op| matches!(op, NodeOp::FeedbackGroupCommit { .. }),
             2,
         ),
         (
-            "let out = biquad_lowpass(sine(440), 1000, 0.7) + biquad_lowpass(sine(440), 1000, 0.7); render 1ms;",
-            |op| matches!(op, NodeOp::BiquadLowpass { .. }),
+            "use \"stdlib/oscillators.ln\" as oscillators; use \"stdlib/filters.ln\" as filters; let out = filters.biquad_lowpass(oscillators.sine(440), 1000, 0.7) + filters.biquad_lowpass(oscillators.sine(440), 1000, 0.7); render 1ms;",
+            |op| matches!(op, NodeOp::FeedbackGroupCommit { .. }),
             2,
         ),
         (
-            "let out = delay(sine(440), 1 / 48000) + delay(sine(440), 1 / 48000); render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = delay(oscillators.sine(440), 1 / 48000) + delay(oscillators.sine(440), 1 / 48000); render 1ms;",
             |op| matches!(op, NodeOp::Delay { .. }),
             2,
         ),
@@ -579,13 +535,13 @@ fn spec_5_17_cse_never_merges_fresh_state_or_checked_pan() {
             2,
         ),
         (
-            "let input = sine(480); let position = sine(0); let first = pan(input, position); let second = pan(input, position); let out = second; render 1ms;",
-            |op| matches!(op, NodeOp::Pan(..)),
+            "use \"stdlib/oscillators.ln\" as oscillators; use \"stdlib/mixing.ln\" as mixing; let input = oscillators.sine(480); let position = oscillators.sine(0); let first = mixing.pan(input, position); let second = mixing.pan(input, position); let out = second; render 1ms;",
+            |op| matches!(op, NodeOp::EnsureFinite(_)),
             2,
         ),
         (
-            "let make = (frequency: Sig): Sig => sine(frequency); let out = make(440) + make(440); render 1ms;",
-            |op| matches!(op, NodeOp::Sine(_)),
+            "use \"stdlib/oscillators.ln\" as oscillators; let make = (frequency: Sig): Sig => oscillators.sine(frequency); let out = make(440) + make(440); render 1ms;",
+            |op| matches!(op, NodeOp::Phase(_)),
             2,
         ),
     ];
@@ -608,7 +564,7 @@ fn spec_5_17_cse_never_merges_fresh_state_or_checked_pan() {
 #[test]
 fn spec_5_17_rate_inference_is_limited_to_exact_scalar_forwarding() {
     let outcome = compile_mode(
-        "let value = 2 * 3; let out = sine(440) * value; render 1ms;",
+        "let value = 2 * 3; let out = sin32(440) * value; render 1ms;",
         OptimizationLevel::None,
     );
     let program = outcome.result.as_ref().unwrap();
@@ -627,7 +583,7 @@ fn spec_5_17_rate_inference_is_limited_to_exact_scalar_forwarding() {
 #[test]
 fn spec_5_17_lift_elimination_and_buffer_reuse_have_exact_layout() {
     let outcome = compile_mode(
-        "let out = sine(480) * 0.1; render 1ms;",
+        "let out = sin32(480) * 0.1; render 1ms;",
         OptimizationLevel::None,
     );
     let baseline = outcome.result.as_ref().unwrap();
@@ -661,11 +617,13 @@ fn spec_5_17_lift_elimination_and_buffer_reuse_have_exact_layout() {
             .iter()
             .any(|instruction| matches!(instruction, Instruction::ConstScalar { .. }))
     );
-    assert!(
-        both.instructions
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::Sine { .. }))
-    );
+    assert!(both.instructions.iter().any(|instruction| matches!(
+        instruction,
+        Instruction::UnaryAudioMath {
+            op: linen::bytecode::UnaryMathOp::Sin,
+            ..
+        }
+    )));
     assert!(
         both.instructions
             .iter()
@@ -735,6 +693,12 @@ fn spec_7_12_structured_and_stdlib_graphs_preserve_optimizer_parity() {
     sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .unwrap();
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        )
+        .unwrap();
     let baseline_outcome = compile_modules(
         &sources,
         CompileConfig {
@@ -784,11 +748,11 @@ fn offline_diagnostic(program: &CompiledProgram) -> Diagnostic {
 fn spec_6_2_optimizer_preserves_nonfinite_diagnostic_identity_and_first_frame() {
     let sources = [
         include_str!("../fixtures/invalid/stage-07f-optimizer-nonfinite.ln"),
-        "let position = 1 / (phasor(12000) - 0.5); let out = pan(sine(480), position); render 1ms;",
-        "let cutoff = 1 / (phasor(12000) - 0.5); let out = one_pole_lowpass(sine(480), cutoff); render 1ms;",
-        "let input = 1 / (phasor(12000) - 0.5); let out = delay(input, 1 / 48000); render 1ms;",
-        "let out = feedback(previous, 0) { 1 / (phasor(12000) - 0.5) }; render 1ms;",
-        "let out = 1 / (phasor(12000) - 0.5); render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; use \"stdlib/mixing.ln\" as mixing; let position = 1 / (oscillators.phasor(12000) - 0.5); let out = mixing.pan(oscillators.sine(480), position); render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; use \"stdlib/filters.ln\" as filters; let cutoff = 1 / (oscillators.phasor(12000) - 0.5); let out = filters.one_pole_lowpass(oscillators.sine(480), cutoff); render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let input = 1 / (oscillators.phasor(12000) - 0.5); let out = delay(input, 1 / 48000); render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = feedback(previous, 0) { 1 / (oscillators.phasor(12000) - 0.5) }; render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = 1 / (oscillators.phasor(12000) - 0.5); render 1ms;",
         include_str!("../fixtures/invalid/stage-03-unused-runtime-error.ln"),
     ];
 
@@ -813,8 +777,7 @@ fn spec_6_2_optimizer_preserves_nonfinite_diagnostic_identity_and_first_frame() 
 
 #[test]
 fn spec_6h_5_optimizer_preserves_runtime_error_kind_poison_and_reset() {
-    let source =
-        "let frequency = 1 / (phasor(12000) - 0.5); let out = sine(frequency); render 1ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let frequency = 1 / (oscillators.phasor(12000) - 0.5); let out = oscillators.sine(frequency); render 1ms;";
     let baseline = compile_program(source, OptimizationLevel::None);
     let optimized = compile_program(source, OptimizationLevel::Baseline);
     let mut baseline_vm = create_vm(&baseline).unwrap();

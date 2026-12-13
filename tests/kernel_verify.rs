@@ -1,3 +1,5 @@
+mod common;
+
 use linen::bytecode::StateId;
 use linen::ir::{NodeOrigin, StateGroupId};
 use linen::kernel::{
@@ -414,14 +416,12 @@ fn spec_10_2_kernel_resource_budget_is_exact_and_checked() {
 }
 
 #[test]
-fn spec_7g5_legacy_biquad_has_four_checked_feedback_slots_and_exact_budget() {
-    let program = linen::compile(
-        "let out = biquad_lowpass(0.5, 480, 0.707); render 1ms;",
+fn spec_7g6_source_biquad_has_four_checked_feedback_slots_and_exact_budget() {
+    let outcome = common::compile_with_stdlib(
+        "use \"stdlib/filters.ln\" as filters; let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;",
         RenderConfig::default(),
-    )
-    .unwrap()
-    .result
-    .unwrap();
+    );
+    let program = outcome.result.unwrap();
     let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
     assert_eq!(ir.states.len(), 4);
     assert_eq!(resources(&ir).unwrap().state_slots, 4);
@@ -455,13 +455,14 @@ fn spec_7g5_legacy_biquad_has_four_checked_feedback_slots_and_exact_budget() {
         .iter_mut()
         .flat_map(|block| block.operations.iter_mut())
         .find_map(|operation| match &mut operation.kind {
-            KernelOp::EnsureFiniteState { state, .. } => Some(state),
+            KernelOp::FeedbackGroupRead { state, .. } => Some(state),
             _ => None,
         })
-        .expect("legacy RBJ must contain checked state operations");
+        .expect("source RBJ must contain typed group writes");
     *operation = invalid_state;
-    assert!(matches!(
-        verify(&malformed),
-        Err(KernelVerifyError::UnknownState { state, .. }) if state == invalid_state
-    ));
+    let error = verify(&malformed).unwrap_err();
+    assert!(
+        matches!(&error, KernelVerifyError::UnknownState { state, .. } if *state == invalid_state),
+        "actual verifier error: {error:?}"
+    );
 }

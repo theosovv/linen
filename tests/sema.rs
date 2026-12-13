@@ -1,9 +1,23 @@
+mod common;
+
 use linen::render::{RenderConfigError, RenderError};
 use linen::sema::{
     BUILTINS, BindingId, BuiltinId, Determinism, Purity, Statefulness, SymbolStorage, Type,
     TypedExpr, TypedExprKind, builtin_by_name, builtin_descriptor,
 };
-use linen::{CompileOutcome, ErrorCode, RenderConfig, SourceMap, SourceSpan, compile, render};
+use linen::{
+    ErrorCode, ModuleCompileOutcome as CompileOutcome, RenderConfig, SourceMap, SourceSpan, render,
+};
+
+fn compile(source: &str, config: RenderConfig) -> Result<CompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+macro_rules! oscillator_source {
+    ($body:literal) => {
+        concat!("use \"stdlib/oscillators.ln\" as oscillators;\n\n", $body)
+    };
+}
 
 fn outcome(source: &str) -> CompileOutcome {
     compile(source, RenderConfig::default()).expect("the default render config is valid")
@@ -30,6 +44,13 @@ fn assert_error(source: &str, code: ErrorCode, start: usize, end: usize) -> Comp
         (0, start, end)
     );
     outcome
+}
+
+fn assert_error_on(source: &str, code: ErrorCode, needle: &str) -> CompileOutcome {
+    let start = source
+        .find(needle)
+        .expect("the expected primary text exists");
+    assert_error(source, code, start, start + needle.len())
 }
 
 fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
@@ -150,19 +171,19 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 }
 
 #[test]
-fn spec_4_8_7_sine_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 40);
-    let descriptor = builtin_descriptor(BuiltinId::SINE).expect("sine must have a descriptor");
+fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
+    assert_eq!(BUILTINS.len(), 27);
+    let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
-    assert_eq!(descriptor.id, BuiltinId::SINE);
-    assert_eq!(descriptor.name, "sine");
+    assert_eq!(descriptor.id, BuiltinId::PHASE);
+    assert_eq!(descriptor.name, "phase");
     assert_eq!(descriptor.signature.parameters, [Type::Sig]);
-    assert_eq!(descriptor.signature.result, Type::Sig);
+    assert_eq!(descriptor.signature.result, Type::Sig64);
     assert_eq!(descriptor.purity, Purity::NoSideEffects);
     assert_eq!(descriptor.determinism, Determinism::Deterministic);
     assert_eq!(descriptor.statefulness, Statefulness::Stateful);
-    assert_eq!(descriptor.documentation_name, "sine");
-    assert!(std::ptr::eq(descriptor, builtin_by_name("sine").unwrap()));
+    assert_eq!(descriptor.documentation_name, "phase");
+    assert!(std::ptr::eq(descriptor, builtin_by_name("phase").unwrap()));
     assert!(builtin_by_name("noize").is_none());
 }
 
@@ -222,8 +243,9 @@ fn spec_6_4_render_config_validates_sample_rate_and_block_size() {
 
 #[test]
 fn spec_5_5_typed_ast_preserves_ids_types_and_explicit_lifts() {
-    let outcome =
-        outcome("let value = 1;\nlet wave = sine(value);\nlet out = wave + value;\nrender 1s;\n");
+    let outcome = outcome(
+        "use \"stdlib/oscillators.ln\" as oscillators; let value = 1;\nlet wave = oscillators.sine(value);\nlet out = wave + value;\nrender 1s;\n",
+    );
     let program = outcome
         .result
         .as_ref()
@@ -231,30 +253,36 @@ fn spec_5_5_typed_ast_preserves_ids_types_and_explicit_lifts() {
     let bindings = &program.typed.bindings();
 
     assert_eq!(bindings.len(), 3);
-    assert_eq!(bindings[0].id, BindingId::new(0));
-    assert_eq!(bindings[1].id, BindingId::new(1));
-    assert_eq!(bindings[2].id, BindingId::new(2));
-    assert_eq!(program.typed.output, BindingId::new(2));
+    let base = bindings[0].id.index();
+    for (index, binding) in bindings.iter().enumerate() {
+        assert_eq!(binding.id, BindingId::new(base + index));
+    }
+    assert_eq!(program.typed.output, BindingId::new(base + 2));
     assert_eq!(bindings[0].value.ty, Type::Float);
     assert_eq!(bindings[1].value.ty, Type::Sig);
     assert_eq!(bindings[2].value.ty, Type::Sig);
-    assert_eq!(outcome.symbols.len(), 3);
+    assert_eq!(outcome.symbols.len(), base + 3);
     assert!(!outcome.symbols.is_empty());
 
-    let TypedExprKind::BuiltinCall {
-        builtin, arguments, ..
+    let TypedExprKind::FunctionCall {
+        function,
+        arguments,
+        ..
     } = &bindings[1].value.kind
     else {
-        panic!("wave must be a resolved sine call");
+        panic!("wave must be a resolved canonical sine call");
     };
-    assert_eq!(*builtin, BuiltinId::SINE);
+    assert_eq!(
+        outcome.symbols.get_function(*function).unwrap().name,
+        "sine"
+    );
     let TypedExprKind::LiftFloatToSig(lifted) = &arguments[0].kind else {
         panic!("the Float sine argument must be lifted explicitly");
     };
     let TypedExprKind::Identifier { id, .. } = lifted.kind else {
         panic!("the lifted argument must reference the first binding");
     };
-    assert_eq!(id, BindingId::new(0));
+    assert_eq!(id, BindingId::new(base));
 
     let TypedExprKind::Binary { right, .. } = &bindings[2].value.kind else {
         panic!("the output must be a binary expression");
@@ -265,22 +293,22 @@ fn spec_5_5_typed_ast_preserves_ids_types_and_explicit_lifts() {
     let TypedExprKind::Identifier { id, .. } = lifted.kind else {
         panic!("the mixed arithmetic operand must preserve its resolved ID");
     };
-    assert_eq!(id, BindingId::new(0));
+    assert_eq!(id, BindingId::new(base));
 
     for (index, name) in ["value", "wave", "out"].into_iter().enumerate() {
         let symbol = outcome
             .symbols
-            .get(BindingId::new(index))
+            .get(BindingId::new(base + index))
             .expect("every binding must have a stored symbol");
         assert_eq!(symbol.name, name);
-        assert_eq!(symbol.id, BindingId::new(index));
+        assert_eq!(symbol.id, BindingId::new(base + index));
     }
 }
 
 #[test]
 fn spec_4_4_mixed_arithmetic_and_out_annotations_insert_only_required_lifts() {
     let mixed = program(
-        "let signal = sine(1);\nlet left = 1 + signal;\nlet right = signal + 1;\nlet out = left * right;\nrender 1s;\n",
+        "use \"stdlib/oscillators.ln\" as oscillators; let signal = oscillators.sine(1);\nlet left = 1 + signal;\nlet right = signal + 1;\nlet out = left * right;\nrender 1s;\n",
     );
     let TypedExprKind::Binary { left, .. } = &mixed.typed.bindings()[1].value.kind else {
         panic!("left binding must be binary");
@@ -378,22 +406,18 @@ fn spec_6_2_call_resolution_precedes_arity_and_argument_checking() {
         15,
     );
     for source in [
-        "let out = sine(); render 1s;",
+        oscillator_source!("let out = oscillators.sine(); render 1s;"),
         include_str!("../fixtures/invalid/stage-02-invalid-arity.ln"),
-        "let out = sine(missing, 1); render 1s;",
+        oscillator_source!("let out = oscillators.sine(missing, 1); render 1s;"),
     ] {
-        assert_error(source, ErrorCode::InvalidArity, 10, 14);
+        assert_error_on(source, ErrorCode::InvalidArity, "oscillators.sine");
     }
 }
 
 #[test]
 fn spec_6_2_annotation_mismatches_have_deterministic_primary_and_secondary_spans() {
-    let outcome = assert_error(
-        include_str!("../fixtures/invalid/stage-02-type-mismatch.ln"),
-        ErrorCode::TypeMismatch,
-        19,
-        26,
-    );
+    let source = include_str!("../fixtures/invalid/stage-02-type-mismatch.ln");
+    let outcome = assert_error_on(source, ErrorCode::TypeMismatch, "oscillators.sine(1)");
     let diagnostic = outcome
         .result
         .as_ref()
@@ -401,14 +425,14 @@ fn spec_6_2_annotation_mismatches_have_deterministic_primary_and_secondary_spans
         .as_diagnostic()
         .expect("source error must be diagnostic");
     assert_eq!(diagnostic.secondary().len(), 1);
-    assert_eq!(diagnostic.secondary()[0].span().start(), 11);
-    assert_eq!(diagnostic.secondary()[0].span().end(), 16);
+    let annotation = source.find("Float").unwrap();
+    assert_eq!(diagnostic.secondary()[0].span().start(), annotation);
+    assert_eq!(diagnostic.secondary()[0].span().end(), annotation + 5);
 
-    assert_error(
-        "let out: Float = sine(1); render 1s;",
+    assert_error_on(
+        oscillator_source!("let out: Float = oscillators.sine(1); render 1s;"),
         ErrorCode::TypeMismatch,
-        9,
-        14,
+        "Float",
     );
 }
 
@@ -483,11 +507,10 @@ fn spec_6_2_semantic_messages_are_specific_and_do_not_repeat_the_primary_label()
         "this callee is not a builtin function",
     );
 
-    let arity = assert_error(
+    let arity = assert_error_on(
         include_str!("../fixtures/invalid/stage-02-invalid-arity.ln"),
         ErrorCode::InvalidArity,
-        10,
-        14,
+        "oscillators.sine",
     );
     assert_messages(
         &arity,
@@ -495,11 +518,10 @@ fn spec_6_2_semantic_messages_are_specific_and_do_not_repeat_the_primary_label()
         "expected 1 argument, found 2 arguments",
     );
 
-    let zero_arity = assert_error(
-        "let out = sine(); render 1s;",
+    let zero_arity = assert_error_on(
+        oscillator_source!("let out = oscillators.sine(); render 1s;"),
         ErrorCode::InvalidArity,
-        10,
-        14,
+        "oscillators.sine",
     );
     assert_messages(
         &zero_arity,
@@ -507,11 +529,10 @@ fn spec_6_2_semantic_messages_are_specific_and_do_not_repeat_the_primary_label()
         "expected 1 argument, found 0 arguments",
     );
 
-    let mismatch = assert_error(
+    let mismatch = assert_error_on(
         include_str!("../fixtures/invalid/stage-02-type-mismatch.ln"),
         ErrorCode::TypeMismatch,
-        19,
-        26,
+        "oscillators.sine(1)",
     );
     assert_messages(
         &mismatch,
@@ -530,11 +551,10 @@ fn spec_6_2_semantic_messages_are_specific_and_do_not_repeat_the_primary_label()
         "this annotation requires type `Float`"
     );
 
-    let output_mismatch = assert_error(
-        "let out: Float = sine(1); render 1s;",
+    let output_mismatch = assert_error_on(
+        oscillator_source!("let out: Float = oscillators.sine(1); render 1s;"),
         ErrorCode::TypeMismatch,
-        9,
-        14,
+        "Float",
     );
     assert_messages(
         &output_mismatch,
@@ -807,7 +827,7 @@ fn regression_stage_02_repeated_session_compilation_restarts_binding_ids() {
     let mut session = linen::CompileSession::new(linen::CompileConfig::default());
     let source = session.sources_mut().add_source(
         "repeated-session.ln",
-        include_str!("../fixtures/regression/stage-02-repeated-session.ln"),
+        "let frequency = 480; let out = narrow(phase(frequency)); render 1ms;",
     );
     let first = session
         .compile(source, RenderConfig::default())

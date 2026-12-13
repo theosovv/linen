@@ -512,18 +512,6 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 self.branch_finite(finite, 1, operation, linen::bytecode::StateId::new(0));
                 self.define(*dst, source);
             }
-            KernelOp::EnsureFinitePosition { dst, src } => {
-                let source = self.use_value(*src);
-                let finite = self.is_finite(source, src.ty());
-                self.branch_finite(finite, 5, operation, linen::bytecode::StateId::new(0));
-                self.define(*dst, source);
-            }
-            KernelOp::EnsureFiniteState { dst, src, state } => {
-                let source = self.use_value(*src);
-                let finite = self.is_finite(source, src.ty());
-                self.branch_finite(finite, 3, operation, *state);
-                self.define(*dst, source);
-            }
             KernelOp::UnaryMath { op, dst, src } => self.compile_math(*op, *dst, *src),
             KernelOp::MinMax { op, dst, lhs, rhs } => {
                 self.compile_min_max(*op, *dst, *lhs, *rhs);

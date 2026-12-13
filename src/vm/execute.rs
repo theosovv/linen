@@ -6,10 +6,7 @@ use crate::{
         GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout, StateId,
         UnaryMathOp,
     },
-    dsp::{
-        self, BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phase, Phasor, Saw,
-        SawPolyblep, Sine, Square, SquarePolyblep, Triangle, WideFeedback, WordFeedback,
-    },
+    dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
     ir::{CompareOp, WordOp},
 };
 
@@ -417,36 +414,6 @@ impl<'program> Vm<'program> {
         states.resize_with(program.state_count, || None);
         for instruction in &program.instructions {
             match instruction {
-                Instruction::Sine { state, .. } => {
-                    states[state.index()] = Some(NodeState::Sine(Sine::new()));
-                }
-                Instruction::Phasor { state, .. } => {
-                    states[state.index()] = Some(NodeState::Phasor(Phasor::new()));
-                }
-                Instruction::Saw { state, .. } => {
-                    states[state.index()] = Some(NodeState::Saw(Saw::new()));
-                }
-                Instruction::Square { state, .. } => {
-                    states[state.index()] = Some(NodeState::Square(Square::new()));
-                }
-                Instruction::SawPolyblep { state, .. } => {
-                    states[state.index()] = Some(NodeState::SawPolyblep(SawPolyblep::new()));
-                }
-                Instruction::SquarePolyblep { state, .. } => {
-                    states[state.index()] = Some(NodeState::SquarePolyblep(SquarePolyblep::new()));
-                }
-                Instruction::Triangle { state, .. } => {
-                    states[state.index()] = Some(NodeState::Triangle(Triangle::new()));
-                }
-                Instruction::Noise { stream, state, .. } => {
-                    states[state.index()] = Some(NodeState::Noise(Noise::new(stream.seed())));
-                }
-                Instruction::OnePoleLowpass { state, .. } => {
-                    states[state.index()] = Some(NodeState::OnePoleLowpass(OnePoleLowpass::new()));
-                }
-                Instruction::BiquadLowpass { state, .. } => {
-                    states[state.index()] = Some(NodeState::BiquadLowpass(BiquadLowpass::new()));
-                }
                 Instruction::Delay { frames, state, .. } => {
                     states[state.index()] = Some(NodeState::Delay(Delay::new(*frames)));
                 }
@@ -886,60 +853,6 @@ impl<'program> Vm<'program> {
                                 BinaryOp::Divide => lhs / rhs,
                             };
                         }
-                        Instruction::Sine { dst, freq, state }
-                        | Instruction::Phasor { dst, freq, state }
-                        | Instruction::Saw { dst, freq, state }
-                        | Instruction::Square { dst, freq, state }
-                        | Instruction::SawPolyblep { dst, freq, state }
-                        | Instruction::SquarePolyblep { dst, freq, state }
-                        | Instruction::Triangle { dst, freq, state } => {
-                            let frequency = operand_at(
-                                *freq,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let result = match (instruction, node_state) {
-                                (Instruction::Sine { .. }, NodeState::Sine(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Phasor { .. }, NodeState::Phasor(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Saw { .. }, NodeState::Saw(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Square { .. }, NodeState::Square(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (
-                                    Instruction::SawPolyblep { .. },
-                                    NodeState::SawPolyblep(state),
-                                ) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (
-                                    Instruction::SquarePolyblep { .. },
-                                    NodeState::SquarePolyblep(state),
-                                ) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Triangle { .. }, NodeState::Triangle(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                _ => panic!("verified oscillator instruction must match its state"),
-                            };
-                            let sample =
-                                result.map_err(|_| VmRuntimeError::NonFiniteFrequency {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
-                        }
                         Instruction::MakeStereo {
                             dst_left,
                             dst_right,
@@ -950,115 +863,6 @@ impl<'program> Vm<'program> {
                             let right = self.audio_registers[src_right.index()][sample_offset];
                             self.audio_registers[dst_left.index()][sample_offset] = left;
                             self.audio_registers[dst_right.index()][sample_offset] = right;
-                        }
-                        Instruction::Pan {
-                            dst_left,
-                            dst_right,
-                            input,
-                            position,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let position = operand_at(
-                                *position,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let [left, right] = dsp::pan(input, position).map_err(|_| {
-                                VmRuntimeError::NonFinitePosition {
-                                    instruction: instruction_index,
-                                    sample_index,
-                                }
-                            })?;
-                            self.audio_registers[dst_left.index()][sample_offset] = left;
-                            self.audio_registers[dst_right.index()][sample_offset] = right;
-                        }
-                        Instruction::Noise { dst, state, .. } => {
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::Noise(noise) = node_state else {
-                                panic!("verified noise instruction must match its state");
-                            };
-                            self.audio_registers[dst.index()][sample_offset] = noise.next_sample();
-                        }
-                        Instruction::OnePoleLowpass {
-                            dst,
-                            input,
-                            cutoff,
-                            state,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let cutoff = operand_at(
-                                *cutoff,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::OnePoleLowpass(filter) = node_state else {
-                                panic!("verified one-pole instruction must match its state");
-                            };
-                            let sample = filter
-                                .next_sample(input, cutoff, self.config.sample_rate)
-                                .map_err(|_| VmRuntimeError::NonFiniteState {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
-                        }
-                        Instruction::BiquadLowpass {
-                            dst,
-                            input,
-                            cutoff,
-                            q,
-                            state,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let cutoff = operand_at(
-                                *cutoff,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let q = operand_at(
-                                *q,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::BiquadLowpass(filter) = node_state else {
-                                panic!("verified biquad instruction must match its state");
-                            };
-                            let sample = filter
-                                .next_sample(input, cutoff, q, self.config.sample_rate)
-                                .map_err(|_| VmRuntimeError::NonFiniteState {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
                         }
                         Instruction::Delay {
                             dst, input, state, ..
@@ -1609,7 +1413,7 @@ mod tests {
     fn spec_4_8_9_failed_last_group_field_leaves_all_current_slots_unchanged() {
         let source = r#"
 type State = { a: Sig64, b: Sig64 };
-let invalid = wide(1 / sine(0));
+let invalid = wide(1 / narrow(phase(0)));
 let out = narrow(feedback(previous: State, State { a: 1, b: 2 }) {
   step(previous.a, State { a: previous.a + 1, b: invalid })
 });

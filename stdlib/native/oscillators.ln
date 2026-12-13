@@ -1,7 +1,0 @@
-export let phasor = (freq: Sig): Sig => phasor(freq);
-export let sine = (freq: Sig): Sig => sine(freq);
-export let saw = (freq: Sig): Sig => saw(freq);
-export let square = (freq: Sig): Sig => square(freq);
-export let triangle = (freq: Sig): Sig => triangle(freq);
-export let saw_polyblep = (freq: Sig): Sig => saw_polyblep(freq);
-export let square_polyblep = (freq: Sig): Sig => square_polyblep(freq);

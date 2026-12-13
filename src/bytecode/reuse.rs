@@ -62,7 +62,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             Instruction::ConstScalar { .. }
             | Instruction::NegScalar { .. }
             | Instruction::BinaryScalar { .. } => {}
-            Instruction::Lift { dst, .. } | Instruction::Noise { dst, .. } => {
+            Instruction::Lift { dst, .. } => {
                 define_register(&mut lifetimes, *dst, index);
             }
             Instruction::NegAudio { dst, src } => {
@@ -72,16 +72,6 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             Instruction::BinaryAudio { dst, lhs, rhs, .. } => {
                 read_operand(&mut lifetimes, *lhs, index);
                 read_operand(&mut lifetimes, *rhs, index);
-                define_register(&mut lifetimes, *dst, index);
-            }
-            Instruction::Sine { dst, freq, .. }
-            | Instruction::Phasor { dst, freq, .. }
-            | Instruction::Saw { dst, freq, .. }
-            | Instruction::Square { dst, freq, .. }
-            | Instruction::SawPolyblep { dst, freq, .. }
-            | Instruction::SquarePolyblep { dst, freq, .. }
-            | Instruction::Triangle { dst, freq, .. } => {
-                read_operand(&mut lifetimes, *freq, index);
                 define_register(&mut lifetimes, *dst, index);
             }
             Instruction::MakeStereo {
@@ -94,36 +84,6 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
                 read_register(&mut lifetimes, *src_right, index);
                 define_register(&mut lifetimes, *dst_left, index);
                 define_register(&mut lifetimes, *dst_right, index);
-            }
-            Instruction::Pan {
-                dst_left,
-                dst_right,
-                input,
-                position,
-            } => {
-                read_operand(&mut lifetimes, *input, index);
-                read_operand(&mut lifetimes, *position, index);
-                define_register(&mut lifetimes, *dst_left, index);
-                define_register(&mut lifetimes, *dst_right, index);
-            }
-            Instruction::OnePoleLowpass {
-                dst, input, cutoff, ..
-            } => {
-                read_operand(&mut lifetimes, *input, index);
-                read_operand(&mut lifetimes, *cutoff, index);
-                define_register(&mut lifetimes, *dst, index);
-            }
-            Instruction::BiquadLowpass {
-                dst,
-                input,
-                cutoff,
-                q,
-                ..
-            } => {
-                read_operand(&mut lifetimes, *input, index);
-                read_operand(&mut lifetimes, *cutoff, index);
-                read_operand(&mut lifetimes, *q, index);
-                define_register(&mut lifetimes, *dst, index);
             }
             Instruction::Delay { dst, input, .. } => {
                 read_operand(&mut lifetimes, *input, index);
@@ -278,41 +238,6 @@ fn remap_instruction(
             lhs: operand(*lhs),
             rhs: operand(*rhs),
         },
-        Instruction::Sine { dst, freq, state } => Instruction::Sine {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::Phasor { dst, freq, state } => Instruction::Phasor {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::Saw { dst, freq, state } => Instruction::Saw {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::Square { dst, freq, state } => Instruction::Square {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::SawPolyblep { dst, freq, state } => Instruction::SawPolyblep {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::SquarePolyblep { dst, freq, state } => Instruction::SquarePolyblep {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
-        Instruction::Triangle { dst, freq, state } => Instruction::Triangle {
-            dst: register(*dst),
-            freq: operand(*freq),
-            state: *state,
-        },
         Instruction::MakeStereo {
             dst_left,
             dst_right,
@@ -323,46 +248,6 @@ fn remap_instruction(
             dst_right: register(*dst_right),
             src_left: register(*src_left),
             src_right: register(*src_right),
-        },
-        Instruction::Pan {
-            dst_left,
-            dst_right,
-            input,
-            position,
-        } => Instruction::Pan {
-            dst_left: register(*dst_left),
-            dst_right: register(*dst_right),
-            input: operand(*input),
-            position: operand(*position),
-        },
-        Instruction::Noise { dst, stream, state } => Instruction::Noise {
-            dst: register(*dst),
-            stream: *stream,
-            state: *state,
-        },
-        Instruction::OnePoleLowpass {
-            dst,
-            input,
-            cutoff,
-            state,
-        } => Instruction::OnePoleLowpass {
-            dst: register(*dst),
-            input: operand(*input),
-            cutoff: operand(*cutoff),
-            state: *state,
-        },
-        Instruction::BiquadLowpass {
-            dst,
-            input,
-            cutoff,
-            q,
-            state,
-        } => Instruction::BiquadLowpass {
-            dst: register(*dst),
-            input: operand(*input),
-            cutoff: operand(*cutoff),
-            q: operand(*q),
-            state: *state,
         },
         Instruction::Delay {
             dst,

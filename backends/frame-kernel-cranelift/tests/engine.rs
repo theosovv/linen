@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use linen::kernel::KernelCreateError;
+use linen::module::ModuleSourceSet;
 use linen::{
-    EngineConfig, ExecutableProgram, RealtimeCallback, RenderConfig, compile_executable,
-    render_offline,
+    CompileConfig, EngineConfig, ExecutableProgram, RealtimeCallback, RenderConfig,
+    compile_executable_modules, render_offline,
 };
 use linen_frame_kernel_cranelift::{
     CompiledError, CreateError, ExecutionBackend, create_engine, create_engine_with_backend,
@@ -11,8 +12,29 @@ use linen_frame_kernel_cranelift::{
 };
 
 fn executable(source: &str) -> Arc<ExecutableProgram> {
+    let mut sources = ModuleSourceSet::new("main.ln", source).unwrap();
+    for (path, module) in [
+        (
+            "stdlib/mixing.ln",
+            include_str!("../../../stdlib/mixing.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/filters.ln",
+            include_str!("../../../stdlib/filters.ln"),
+        ),
+        (
+            "stdlib/random.ln",
+            include_str!("../../../stdlib/random.ln"),
+        ),
+    ] {
+        sources.add_module(path, module).unwrap();
+    }
     Arc::new(
-        compile_executable(source, RenderConfig::default())
+        compile_executable_modules(&sources, CompileConfig::default(), RenderConfig::default())
             .unwrap()
             .result
             .unwrap(),
@@ -25,7 +47,9 @@ fn config() -> EngineConfig {
 
 #[test]
 fn spec_7g5_adapter_backends_match_reference_engine_and_offline_wav() {
-    let program = executable("let out = sine(480) * 0.1; render 4ms;");
+    let program = executable(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.1; render 4ms;",
+    );
     let mut expected = [0.0; 128];
     program
         .create_engine(config())
@@ -66,7 +90,8 @@ fn spec_7g5_adapter_backends_match_reference_engine_and_offline_wav() {
 
 #[test]
 fn spec_7g5_adapter_owned_engine_matches_reference_realtime_callback() {
-    let program = executable("let out = pan(0.5, 0); render 4ms;");
+    let program =
+        executable("use \"stdlib/mixing.ln\" as mixing; let out = mixing.pan(0.5, 0); render 4ms;");
     let partitions = [2_usize, 6, 128, 256, 4, 62, 128];
     let mut expected = Vec::new();
     let reference =
@@ -101,7 +126,9 @@ fn spec_7g5_adapter_owned_engine_matches_reference_realtime_callback() {
 
 #[test]
 fn spec_7g5_explicit_compiled_creation_does_not_fall_back_after_resource_error() {
-    let program = executable("let out = biquad_lowpass(0.5, 480, 0.707); render 1ms;");
+    let program = executable(
+        "use \"stdlib/filters.ln\" as filters; let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;",
+    );
     let config = EngineConfig {
         max_vm_memory_bytes: 0,
         ..EngineConfig::default()

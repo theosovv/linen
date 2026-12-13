@@ -1,3 +1,5 @@
-let wave = sine(480);
+use "stdlib/oscillators.ln" as oscillators;
+
+let wave = oscillators.sine(480);
 let out = wave;
 render 1ms;

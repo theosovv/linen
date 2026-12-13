@@ -96,9 +96,6 @@ pub enum BytecodeVerifyError {
         group: StateGroupId,
     },
     MissingState(StateId),
-    InvalidNoiseStream {
-        instruction: usize,
-    },
     InvalidWordConversion {
         instruction: usize,
     },
@@ -755,24 +752,6 @@ fn verify_with_initializers(
                 )?;
                 audio_initialized.insert(dst.index());
             }
-            Instruction::Sine { dst, freq, state }
-            | Instruction::Phasor { dst, freq, state }
-            | Instruction::Saw { dst, freq, state }
-            | Instruction::Square { dst, freq, state }
-            | Instruction::SawPolyblep { dst, freq, state }
-            | Instruction::SquarePolyblep { dst, freq, state }
-            | Instruction::Triangle { dst, freq, state } => {
-                check_audio_dst(bytecode, instruction_index, *dst)?;
-                check_operand(
-                    bytecode,
-                    &scalar_initialized,
-                    &audio_initialized,
-                    instruction_index,
-                    *freq,
-                )?;
-                check_state(bytecode, &mut state_used, instruction_index, *state)?;
-                audio_initialized.insert(dst.index());
-            }
             Instruction::MakeStereo {
                 dst_left,
                 dst_right,
@@ -791,86 +770,6 @@ fn verify_with_initializers(
                 check_audio(bytecode, &audio_initialized, instruction_index, *src_right)?;
                 audio_initialized.insert(dst_left.index());
                 audio_initialized.insert(dst_right.index());
-            }
-            Instruction::Pan {
-                dst_left,
-                dst_right,
-                input,
-                position,
-            } => {
-                check_audio_dst(bytecode, instruction_index, *dst_left)?;
-                check_audio_dst(bytecode, instruction_index, *dst_right)?;
-                if dst_left == dst_right {
-                    return Err(BytecodeVerifyError::DuplicateStereoDestination {
-                        instruction: instruction_index,
-                        register: *dst_left,
-                    });
-                }
-                check_operand(
-                    bytecode,
-                    &scalar_initialized,
-                    &audio_initialized,
-                    instruction_index,
-                    *input,
-                )?;
-                check_operand(
-                    bytecode,
-                    &scalar_initialized,
-                    &audio_initialized,
-                    instruction_index,
-                    *position,
-                )?;
-                audio_initialized.insert(dst_left.index());
-                audio_initialized.insert(dst_right.index());
-            }
-            Instruction::Noise { dst, stream, state } => {
-                check_audio_dst(bytecode, instruction_index, *dst)?;
-                if stream.seed() > 9_007_199_254_740_991 {
-                    return Err(BytecodeVerifyError::InvalidNoiseStream {
-                        instruction: instruction_index,
-                    });
-                }
-                check_state(bytecode, &mut state_used, instruction_index, *state)?;
-                audio_initialized.insert(dst.index());
-            }
-            Instruction::OnePoleLowpass {
-                dst,
-                input,
-                cutoff,
-                state,
-            } => {
-                check_audio_dst(bytecode, instruction_index, *dst)?;
-                for operand in [input, cutoff] {
-                    check_operand(
-                        bytecode,
-                        &scalar_initialized,
-                        &audio_initialized,
-                        instruction_index,
-                        *operand,
-                    )?;
-                }
-                check_state(bytecode, &mut state_used, instruction_index, *state)?;
-                audio_initialized.insert(dst.index());
-            }
-            Instruction::BiquadLowpass {
-                dst,
-                input,
-                cutoff,
-                q,
-                state,
-            } => {
-                check_audio_dst(bytecode, instruction_index, *dst)?;
-                for operand in [input, cutoff, q] {
-                    check_operand(
-                        bytecode,
-                        &scalar_initialized,
-                        &audio_initialized,
-                        instruction_index,
-                        *operand,
-                    )?;
-                }
-                check_state(bytecode, &mut state_used, instruction_index, *state)?;
-                audio_initialized.insert(dst.index());
             }
             Instruction::Delay {
                 dst,

@@ -1,6 +1,8 @@
+mod common;
+
 use linen::ir::{Graph, Node, NodeId, NodeOp, NodeOrigin, ValueType, lower, verify};
 use linen::sema::{BuiltinId, ResourceModel, RuntimeCapability, builtin_descriptor};
-use linen::{CompiledProgram, RenderConfig, SourceMap, SourceSpan, compile};
+use linen::{CompiledProgram, RenderConfig, SourceMap, SourceSpan};
 
 fn context() -> (SourceMap, SourceSpan) {
     let mut sources = SourceMap::new();
@@ -28,7 +30,7 @@ fn valid_graph(span: SourceSpan) -> Graph {
                 ValueType::Sig,
                 span,
             ),
-            node(2, NodeOp::Sine(NodeId::new(1)), ValueType::Sig, span),
+            node(2, NodeOp::Sin(NodeId::new(1)), ValueType::Sig, span),
         ],
         roots: vec![NodeId::new(2)],
         output: NodeId::new(2),
@@ -37,8 +39,7 @@ fn valid_graph(span: SourceSpan) -> Graph {
 }
 
 fn compile_program(source: &str) -> CompiledProgram {
-    compile(source, RenderConfig::default())
-        .expect("the default config is valid")
+    common::compile_with_stdlib(source, RenderConfig::default())
         .result
         .expect("the source should compile")
 }
@@ -46,7 +47,7 @@ fn compile_program(source: &str) -> CompiledProgram {
 #[test]
 fn spec_5_6_lowering_builds_explicit_nodes_roots_and_sharing() {
     let program = compile_program(
-        "let base = 440;\nlet wave = sine(base);\nlet out = wave * 0.1;\nrender 1ms;\n",
+        "let base = 440;\nlet wave = sin32(base);\nlet out = wave * 0.1;\nrender 1ms;\n",
     );
     let operations: Vec<_> = program
         .ir
@@ -60,7 +61,7 @@ fn spec_5_6_lowering_builds_explicit_nodes_roots_and_sharing() {
         vec![
             NodeOp::ConstFloat(440.0),
             NodeOp::LiftFloatToSig(NodeId::new(0)),
-            NodeOp::Sine(NodeId::new(1)),
+            NodeOp::Sin(NodeId::new(1)),
             NodeOp::ConstFloat(0.1),
             NodeOp::LiftFloatToSig(NodeId::new(3)),
             NodeOp::Mul(NodeId::new(2), NodeId::new(4)),
@@ -109,11 +110,10 @@ fn adr_0004_aliases_and_groups_share_nodes_without_extra_state() {
 
 #[test]
 fn spec_5_6_every_lowered_node_has_a_valid_source_origin() {
-    let outcome = compile(
+    let outcome = common::compile_with_stdlib(
         include_str!("../fixtures/valid/stage-03-shared-sine.ln"),
         RenderConfig::default(),
-    )
-    .expect("the default config is valid");
+    );
     let program = outcome.result.as_ref().expect("the fixture should compile");
 
     for node in &program.ir.nodes {
@@ -134,7 +134,7 @@ fn sources_get(sources: &SourceMap, span: SourceSpan) -> &linen::SourceFile {
 
 #[test]
 fn adr_0004_direct_lower_entry_point_uses_the_same_graph_contract() {
-    let program = compile_program("let out = sine(480); render 1ms;");
+    let program = compile_program("let out = sin32(480); render 1ms;");
     let graph = lower(&program.typed, 48_000);
     assert_eq!(graph, program.ir);
 }
@@ -192,7 +192,8 @@ fn spec_5_6_verifier_rejects_unknown_and_non_topological_inputs() {
 fn spec_5_6_verifier_rejects_input_and_result_type_mismatches() {
     let (sources, span) = context();
     let mut input = valid_graph(span);
-    input.nodes[2].op = NodeOp::Sine(NodeId::new(0));
+    input.nodes[2].op = NodeOp::Phase(NodeId::new(0));
+    input.nodes[2].result_type = ValueType::Sig64;
     assert_eq!(
         verify(&input, &sources),
         Err(linen::ir::IrVerifyError::InputTypeMismatch {
@@ -386,11 +387,11 @@ fn spec_9_every_ir_op_has_explicit_capability_and_resource_metadata() {
         assert_eq!(descriptor.resources, resources);
     }
 
-    let sine = NodeOp::Sine(NodeId::new(0)).descriptor(ValueType::Sig);
-    let builtin = builtin_descriptor(BuiltinId::SINE).expect("sine descriptor exists");
-    assert_eq!(sine.capability, RuntimeCapability::CoreAudio);
-    assert_eq!(sine.capability, builtin.capability);
-    assert_eq!(sine.resources, builtin.resources);
-    assert_eq!(sine.resources.state_slots, 1);
-    assert_eq!(sine.resources.state_bytes, size_of::<f64>());
+    let phase = NodeOp::Phase(NodeId::new(0)).descriptor(ValueType::Sig64);
+    let builtin = builtin_descriptor(BuiltinId::PHASE).expect("phase descriptor exists");
+    assert_eq!(phase.capability, RuntimeCapability::CoreAudio);
+    assert_eq!(phase.capability, builtin.capability);
+    assert_eq!(phase.resources, builtin.resources);
+    assert_eq!(phase.resources.state_slots, 1);
+    assert_eq!(phase.resources.state_bytes, size_of::<f64>());
 }

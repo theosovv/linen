@@ -4,7 +4,9 @@ use linen::kernel::{FrameKernel, FrameKernelIr, KernelRuntimeError};
 use linen::module::ModuleSourceSet;
 use linen::render::runtime_error_diagnostic;
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
-use linen::{CompileConfig, CompiledProgram, OptimizationLevel, RenderConfig, compile_modules};
+use linen::{
+    CompileConfig, CompiledProgram, ErrorCode, OptimizationLevel, RenderConfig, compile_modules,
+};
 
 const BLOCK_SIZE: usize = 256;
 const PARTITIONS: [usize; 8] = [1, 3, 64, 128, 7, 256, 2, 65];
@@ -214,7 +216,7 @@ fn spec_5_20_all_source_algorithms_match_reference_vm_bitwise() {
 }
 
 #[test]
-fn spec_5_20_legacy_algorithms_lower_and_match_reference_vm_bitwise() {
+fn spec_7g6_removed_unqualified_algorithms_get_e2102_at_the_callee() {
     for (name, call) in [
         ("gain", "gain(0.5, 0.25)"),
         ("mix", "mix(0.5, 0.25, 0.5)"),
@@ -226,33 +228,24 @@ fn spec_5_20_legacy_algorithms_lower_and_match_reference_vm_bitwise() {
         ("triangle", "triangle(480)"),
         ("saw_polyblep", "saw_polyblep(480)"),
         ("square_polyblep", "square_polyblep(480)"),
-        ("one_pole", "one_pole_lowpass(0.5, 480)"),
-        ("biquad", "biquad_lowpass(0.5, 480, 0.707)"),
+        ("one_pole_lowpass", "one_pole_lowpass(0.5, 480)"),
+        ("biquad_lowpass", "biquad_lowpass(0.5, 480, 0.707)"),
         ("noise", "noise(42)"),
     ] {
-        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-            let source = format!("let out = {call}; render 200ms;");
-            let program = linen::compile_with_config(
-                "legacy.ln",
-                &source,
-                CompileConfig {
-                    optimization,
-                    ..CompileConfig::default()
-                },
-                RenderConfig {
-                    block_size: BLOCK_SIZE,
-                    ..RenderConfig::default()
-                },
-            )
+        let source = format!("let out = {call}; render 1ms;");
+        let error = linen::compile(&source, RenderConfig::default())
             .unwrap()
             .result
-            .unwrap();
-            let (expected, expected_error) = vm_render(&program);
-            let (actual, actual_error, _) = kernel_render(&program);
-            assert_eq!(actual_error, None, "{name} {optimization:?} kernel error");
-            assert_eq!(expected_error, None, "{name} {optimization:?} VM error");
-            common::assert_bitwise(&actual, &expected);
-        }
+            .expect_err("the removed unqualified builtin must be rejected");
+        let diagnostic = error.as_diagnostic().unwrap();
+        assert_eq!(diagnostic.code(), ErrorCode::UnknownFunction, "{name}");
+        let span = diagnostic.primary().span();
+        let start = source.find(name).unwrap();
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + name.len()),
+            "{name}"
+        );
     }
 }
 

@@ -1,6 +1,6 @@
 # 0034. Source-only DSP и explicit-import breaking change
 
-- Статус: предложен для 7G.6; deletion не выполнялось. Performance-часть и universal 5% gate заменены ADR 0037, последовательность pre-8A gates — `SPEC.md` 0.20.0. Остальные source-only/explicit-import/oracle решения сохранены как цель, не как реализованный contract.
+- Статус: принят и реализован в 7G.6 по `SPEC.md` 0.24.0; идёт clean pre-8A acceptance. Performance-часть и universal 5% gate заменены ADR 0037, последовательность pre-8A gates — `SPEC.md` 0.20.0. Остальные source-only/explicit-import/oracle решения сохранены.
 - Дата: 2026-12-12.
 - Связанные документы: исходные `SPEC.md` 0.19.0, ADR 0019, 0024–0026, 0031–0033; актуализация — `SPEC.md` 0.20.0, ADR 0035 и 0037.
 

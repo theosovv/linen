@@ -7,28 +7,17 @@ use linen::ir::NodeOp;
 use linen::kernel::{FrameKernel, FrameKernelIr, resources};
 use linen::module::ModuleSourceSet;
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
-use linen::{CompileConfig, OptimizationLevel, RenderConfig, compile_modules, compile_with_config};
+use linen::{CompileConfig, OptimizationLevel, RenderConfig, compile_modules};
 
-fn programs(optimization: OptimizationLevel) -> (linen::CompiledProgram, linen::CompiledProgram) {
+fn program(optimization: OptimizationLevel) -> linen::CompiledProgram {
     let config = CompileConfig {
         optimization,
         ..CompileConfig::default()
     };
-    let render = RenderConfig::default();
-    let source = compile_modules(&stress::sources(), config, render)
+    compile_modules(&stress::sources(), config, RenderConfig::default())
         .unwrap()
         .result
-        .expect("source stress must compile");
-    let native = compile_with_config(
-        "source_dsp_stress_16_native.ln",
-        &stress::native_entry(),
-        config,
-        render,
-    )
-    .unwrap()
-    .result
-    .expect("native stress must compile");
-    (source, native)
+        .expect("source stress must compile")
 }
 
 fn render_vm(program: &linen::CompiledProgram) -> Vec<f32> {
@@ -67,8 +56,8 @@ fn render_with(
 #[test]
 fn spec_10_2_source_dsp_stress_16_matches_native_and_safe_vm_bitwise() {
     for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-        let (source, native) = programs(optimization);
-        let native = render_vm(&native);
+        let source = program(optimization);
+        let native = stress::native_samples(9_600);
         let source_vm = render_vm(&source);
         let source_kernel = render_kernel(&source);
         common::assert_bitwise(&source_vm, &native);

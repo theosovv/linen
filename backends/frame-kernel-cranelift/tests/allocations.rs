@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use linen::kernel::FrameKernelIr;
 use linen::module::ModuleSourceSet;
 use linen::vm::VmConfig;
-use linen::{RealtimeCallback, RenderConfig, compile, compile_executable, compile_modules};
+use linen::{RealtimeCallback, RenderConfig, compile, compile_executable_modules, compile_modules};
 use linen_frame_kernel_cranelift::{CompiledKernel, create_engine, create_owned_engine};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -136,14 +136,22 @@ fn spec_10_1_compiled_render_error_and_reset_have_zero_steady_state_allocations(
 #[test]
 fn spec_10_1_adapter_engine_and_callback_have_zero_steady_state_allocations() {
     let _guard = test_lock();
-    let program = Arc::new(
-        compile_executable(
-            "let out = sine(480) * 0.1; render 1ms;",
-            RenderConfig::default(),
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.1; render 1ms;",
+    )
+    .unwrap();
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
         )
-        .unwrap()
-        .result
-        .unwrap(),
+        .unwrap();
+    let program = Arc::new(
+        compile_executable_modules(&sources, Default::default(), RenderConfig::default())
+            .unwrap()
+            .result
+            .unwrap(),
     );
     let mut engine = create_engine(&program, Default::default()).unwrap();
     let mut output = [0.0; 128];

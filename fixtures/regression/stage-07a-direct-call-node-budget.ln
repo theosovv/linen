@@ -1,1 +1,1 @@
-let out = sine(1); render 1ms;
+let out = phase(1); render 1ms;

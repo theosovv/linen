@@ -1,1 +1,3 @@
-export let tone = (freq: Sig): Sig => sine(freq);
+use "stdlib/oscillators.ln" as oscillators;
+
+export let tone = (freq: Sig): Sig => oscillators.sine(freq);

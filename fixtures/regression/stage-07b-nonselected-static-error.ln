@@ -1,7 +1,9 @@
+use "stdlib/random.ln" as random;
+
 type Choice = | A | B;
 let choice = A;
 let out = match choice {
   | A => 0,
-  | B => noise(-1),
+  | B => random.noise(-1),
 };
 render 1ms;

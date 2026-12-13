@@ -1,4 +1,6 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 let twice = (x: Sig): Sig => x + x;
-let shared = sine(480);
+let shared = oscillators.sine(480);
 let out = twice(shared);
 render 1ms;

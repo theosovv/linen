@@ -19,8 +19,22 @@ use linen::sema::{
 };
 use linen::syntax::{TopDecl, TypeName, parse};
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
-use linen::{CompiledProgram, ErrorCode, RenderConfig, SourceMap, check, render};
-use reference::{ReferenceErrorKind, ReferenceFrame, ReferenceInterpreter};
+use linen::{
+    CompiledProgram, Diagnostic, ErrorCode, ModuleCheckOutcome, ModuleError, RenderConfig,
+    SourceMap, render,
+};
+use reference::native::{Oscillator, OscillatorKind, pan};
+
+fn check(source: &str) -> ModuleCheckOutcome {
+    common::check_with_stdlib(source)
+}
+
+fn diagnostic(source: &str) -> Diagnostic {
+    match check(source).result {
+        Err(ModuleError::Diagnostic(diagnostic)) => diagnostic,
+        other => panic!("expected a source diagnostic, got {other:?}"),
+    }
+}
 
 fn stereo_parts(frames: u64) -> (TypedProgram, Graph) {
     let typed = typed_program(
@@ -84,59 +98,12 @@ fn stereo_program(frames: u64) -> CompiledProgram {
 }
 
 fn pan_program(position: f64) -> CompiledProgram {
-    let typed = typed_program(
-        builtin(
-            linen::sema::BuiltinId::PAN,
-            vec![lift(number(0.5)), lift(number(position))],
-            Type::Stereo,
+    compile_program(
+        &format!(
+            "use \"stdlib/mixing.ln\" as mixing; let out = mixing.pan(0.5, {position}); render 1ms;"
         ),
-        1,
-    );
-    let origin = NodeOrigin::new(common::span());
-    let graph = Graph {
-        nodes: vec![
-            Node {
-                id: NodeId::new(0),
-                op: NodeOp::ConstFloat(0.5),
-                result_type: ValueType::Float,
-                origin: origin.clone(),
-            },
-            Node {
-                id: NodeId::new(1),
-                op: NodeOp::LiftFloatToSig(NodeId::new(0)),
-                result_type: ValueType::Sig,
-                origin: origin.clone(),
-            },
-            Node {
-                id: NodeId::new(2),
-                op: NodeOp::ConstFloat(position),
-                result_type: ValueType::Float,
-                origin: origin.clone(),
-            },
-            Node {
-                id: NodeId::new(3),
-                op: NodeOp::LiftFloatToSig(NodeId::new(2)),
-                result_type: ValueType::Sig,
-                origin: origin.clone(),
-            },
-            Node {
-                id: NodeId::new(4),
-                op: NodeOp::Pan(NodeId::new(1), NodeId::new(3)),
-                result_type: ValueType::Stereo,
-                origin,
-            },
-        ],
-        roots: vec![NodeId::new(4)],
-        output: NodeId::new(4),
-        render_samples: 1,
-    };
-    let bytecode = codegen(&graph, NodeOrigin::new(common::span()));
-    CompiledProgram {
-        typed,
-        ir: graph,
-        bytecode,
-        config: RenderConfig::default(),
-    }
+        3,
+    )
 }
 
 #[test]
@@ -144,7 +111,7 @@ fn spec_4_8_2_stereo_annotations_functions_lifts_and_contextual_identifier() {
     let source = include_str!("../fixtures/valid/stage-05-stereo.ln");
     let mut sources = SourceMap::new();
     let source_id = sources.add_source("stage-05-stereo.ln", source);
-    let parsed = parse(source, source_id).unwrap();
+    let parsed = common::parse_module_program(source, source_id);
     let output = parsed
         .declarations
         .iter()
@@ -154,16 +121,10 @@ fn spec_4_8_2_stereo_annotations_functions_lifts_and_contextual_identifier() {
         })
         .unwrap();
     assert_eq!(output.annotation.as_ref().unwrap().kind, TypeName::Stereo);
-    let mut symbols = SymbolStorage::new();
-    let typed = check_program(
-        &parsed,
-        &mut symbols,
-        48_000,
-        FunctionLimits::default(),
-        PatternLimits::default(),
-    )
-    .unwrap();
-    assert_eq!(typed.bindings().pop().unwrap().value.ty, Type::Stereo);
+    let typed = common::compile_with_stdlib(source, RenderConfig::default())
+        .result
+        .expect("the canonical stereo fixture must type-check");
+    assert_eq!(typed.typed.bindings().pop().unwrap().value.ty, Type::Stereo);
 
     let function_source =
         "let route = (x: Stereo): Stereo => x; let out = route(stereo(1, 2)); render 1ms;";
@@ -199,19 +160,18 @@ fn spec_4_8_2_stereo_rejects_arithmetic_and_invalid_output_conversions() {
     for (source, needle) in [
         ("let out: Stereo = 1; render 1ms;", "1"),
         ("let out: Sig = stereo(1, 2); render 1ms;", "stereo(1, 2)"),
-        ("let out: Stereo = sine(1); render 1ms;", "sine(1)"),
+        (
+            "use \"stdlib/oscillators.ln\" as oscillators; let out: Stereo = oscillators.sine(1); render 1ms;",
+            "oscillators.sine(1)",
+        ),
     ] {
-        let diagnostic = check(source)
-            .result
-            .expect_err("invalid Stereo conversion must fail");
+        let diagnostic = diagnostic(source);
         assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
         assert_primary(source, &diagnostic, needle);
     }
 
     let source = include_str!("../fixtures/invalid/stage-05-stereo-arithmetic.ln");
-    let diagnostic = check(source)
-        .result
-        .expect_err("Stereo arithmetic must fail");
+    let diagnostic = diagnostic(source);
     assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
     let start = source.rfind("pair").unwrap();
     assert_eq!(
@@ -326,11 +286,7 @@ fn adr_0014_reference_pan_matches_explicit_equal_power_vectors() {
         (1.0, [0.0, 0.5]),
         (2.0, [0.0, 0.5]),
     ] {
-        let program = pan_program(position);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        let ReferenceFrame::Stereo(actual) = reference.next_frame(0, 48_000).unwrap() else {
-            panic!("pan reference must return Stereo")
-        };
+        let actual = pan(0.5, position as f32).unwrap();
         assert_close(actual[0], expected[0], 0);
         assert_close(actual[1], expected[1], 0);
     }
@@ -341,10 +297,7 @@ fn adr_0014_production_pan_matches_reference_and_checks_position() {
     for position in [-2.0, -1.0, 0.0, 1.0, 2.0] {
         let program = pan_program(position);
         let actual = vm_values(&program);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        let ReferenceFrame::Stereo(expected) = reference.next_frame(0, 48_000).unwrap() else {
-            panic!("pan reference must return Stereo")
-        };
+        let expected = pan(0.5, position as f32).unwrap();
         assert_close(actual[0], expected[0], 0);
         assert_close(actual[1], expected[1], 1);
     }
@@ -373,15 +326,13 @@ fn adr_0014_production_pan_matches_reference_and_checks_position() {
                 lhs: Operand::Audio(AudioRegister::new(1)),
                 rhs: Operand::Audio(AudioRegister::new(1)),
             },
-            Instruction::Pan {
-                dst_left: AudioRegister::new(3),
-                dst_right: AudioRegister::new(4),
-                input: Operand::Audio(AudioRegister::new(0)),
-                position: Operand::Audio(AudioRegister::new(2)),
+            Instruction::EnsureFiniteAudio {
+                dst: AudioRegister::new(3),
+                src: Operand::Audio(AudioRegister::new(2)),
             },
             Instruction::SetStereoOutput {
-                src_left: AudioRegister::new(3),
-                src_right: AudioRegister::new(4),
+                src_left: AudioRegister::new(0),
+                src_right: AudioRegister::new(3),
             },
         ],
         scalar_register_count: 2,
@@ -402,18 +353,13 @@ fn adr_0014_production_pan_matches_reference_and_checks_position() {
         .unwrap_err();
     assert_eq!(
         error,
-        VmRuntimeError::NonFinitePosition {
+        VmRuntimeError::NonFiniteValue {
             instruction: 5,
             sample_index: 0
         }
     );
 
-    let invalid = pan_program(f64::NAN);
-    let mut reference = ReferenceInterpreter::new(&invalid.typed);
-    assert_eq!(
-        reference.next_frame(0, 48_000).unwrap_err().kind,
-        ReferenceErrorKind::NonFinitePosition
-    );
+    assert!(pan(0.5, f32::NAN).is_err());
 }
 
 #[test]
@@ -481,20 +427,25 @@ fn regression_stage_05_stereo_register_aliases_are_atomic_and_validated() {
     );
 
     let mut pan_duplicate = pan_program(1.0).bytecode;
-    let Instruction::Pan {
+    let instruction = pan_duplicate
+        .instructions
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::MakeStereo { .. }))
+        .expect("source pan lowers through the general stereo primitive");
+    let Instruction::MakeStereo {
         dst_left,
         dst_right,
         ..
-    } = &mut pan_duplicate.instructions[4]
+    } = &mut pan_duplicate.instructions[instruction]
     else {
-        panic!("Pan instruction expected")
+        panic!("MakeStereo instruction expected")
     };
     let duplicate = *dst_left;
     *dst_right = duplicate;
     assert_eq!(
         verify_bytecode(&pan_duplicate),
         Err(BytecodeVerifyError::DuplicateStereoDestination {
-            instruction: 4,
+            instruction,
             register: duplicate,
         })
     );
@@ -502,25 +453,26 @@ fn regression_stage_05_stereo_register_aliases_are_atomic_and_validated() {
 
 #[test]
 fn adr_0014_stereo_functions_preserve_sharing_fresh_state_and_reference() {
-    let source = "let pair = stereo(saw(100), saw(200)); let route = (x: Stereo): Stereo => x; let out = route(pair); render 1ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let pair = stereo(oscillators.saw(100), oscillators.saw(200)); let route = (x: Stereo): Stereo => x; let out = route(pair); render 1ms;";
     let program = compile_program(source, 3);
     assert_eq!(
         program
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Saw(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         2
     );
     assert_eq!(program.bytecode.state_count, 2);
     let actual = vm_values(&program);
-    let mut reference = ReferenceInterpreter::new(&program.typed);
+    let mut left = Oscillator::new(OscillatorKind::Saw);
+    let mut right = Oscillator::new(OscillatorKind::Saw);
     for frame in 0..program.typed.render.render_samples as usize {
-        let ReferenceFrame::Stereo(expected) = reference.next_frame(frame as u64, 48_000).unwrap()
-        else {
-            panic!("stereo output expected")
-        };
+        let expected = [
+            left.next_sample(100.0, 48_000).unwrap(),
+            right.next_sample(200.0, 48_000).unwrap(),
+        ];
         assert_close(actual[frame * 2], expected[0], frame * 2);
         assert_close(actual[frame * 2 + 1], expected[1], frame * 2 + 1);
     }
@@ -532,13 +484,9 @@ fn spec_7_5_generated_stage_5_stereo_corpus_matches_reference() {
         let source = generator::stage5_stereo_program(seed);
         let program = compile_program(&source, 1 + seed as usize % 7);
         let actual = vm_values(&program);
-        let mut reference = ReferenceInterpreter::new(&program.typed);
-        for frame in 0..program.typed.render.render_samples as usize {
-            let ReferenceFrame::Stereo(expected) =
-                reference.next_frame(frame as u64, 48_000).unwrap()
-            else {
-                panic!("generated output must be Stereo")
-            };
+        let expected =
+            generator::stage5_stereo_reference(seed, program.typed.render.render_samples as usize);
+        for (frame, expected) in expected.into_iter().enumerate() {
             assert_close(actual[frame * 2], expected[0], frame * 2);
             assert_close(actual[frame * 2 + 1], expected[1], frame * 2 + 1);
         }

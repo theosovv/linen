@@ -1,3 +1,6 @@
-let input = sine(480) * 0.2;
-let out = input |> pan(0);
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/mixing.ln" as mixing;
+
+let input = oscillators.sine(480) * 0.2;
+let out = input |> mixing.pan(0);
 render 1ms;
