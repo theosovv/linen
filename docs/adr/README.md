@@ -59,7 +59,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0036 — bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike](0036-frame-kernel-ir-backend-spike.md); реализован в 7G.4, Cranelift выбран candidate для 7G.5, safe production candidate отклонён.
 - [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
 - [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
-- [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); принят для 7G.5.
+- [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); реализован в 7G.5 с первым accepted source baseline.
 
 ### Решения о направлении Core 0.1 и продукта
 
@@ -69,4 +69,4 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
 - [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
 
-Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. ADR 0036 реализован в 7G.4 и выбирает Cranelift candidate для 7G.5 по commit-bound evidence; safe candidate отклонён по performance gates.
+Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. ADR 0036 реализован в 7G.4 и выбирает Cranelift candidate для 7G.5 по commit-bound evidence; safe candidate отклонён по performance gates. ADR 0039 реализован в 7G.5 и фиксирует supported executor/adapter, universal legacy lowering и первый accepted source baseline.

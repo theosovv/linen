@@ -8,6 +8,7 @@
 - [Правила работы ИИ-агентов](../AGENTS.md) — полномочия, ограничения и проверки.
 - [Процесс разработки и текущее состояние](development/README.md).
 - [Execution backends](execution.md) — reference VM, supported Cranelift adapter, defaults и target limitations.
+- [Завершённый corrective 7G.5](development/stages/stage-07g5-production-execution-canonical-source.md) — production execution, universal legacy lowering, canonical source и первый accepted baseline.
 
 ## Решения и планирование
 

@@ -82,3 +82,17 @@ Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM b
 ## Limits
 
 The compiled target is currently only x86-64 Linux. Cross-platform bitwise output, other architectures, production-grade realtime, real FM/voice workloads, VST3, and hardware readiness are not established by the synthetic stress benchmark. SIMD, fast-math, AOT artifacts, executable caching, serialization, hot reload, and stable backend ABI are outside this stage.
+
+
+## Accepted 7G.5 baseline
+
+Commit `a81a1f5b3b1133d684ad761988645779584f2727` was measured from a clean tree on Linux x86-64, AMD Ryzen 9 7945HX with 32 logical CPUs, Rust 1.99.1, bench profile, 48 kHz/128 frames. Micro/E2E used 5 warmup and 31 measured series; stress used 256 warmup and 4096 measured blocks. Root lock FNV-1a was `3f85e87369eba79f`, adapter lock `c553d5f30658f6f5`, stress graph hash `f2e952defd013452`.
+
+| Mode | Engine p50 | Engine p95 | Engine p99 | Offline 200 ms | A/A block/offline | Absolute budget |
+|---|---:|---:|---:|---:|---:|---|
+| `None` | 470.183 µs | 522.425 µs | 559.233 µs | 34.861 ms | 0.751% / 0.310% | pass |
+| `Baseline` | 471.365 µs | 497.486 µs | 560.414 µs | 34.514 ms | 1.858% / 4.700% | pass |
+
+Aggregate Engine improvement over the source reference VM is 91.094% in `None` and 91.315% in `Baseline`. Native block ratios are +28.880% and +78.078%; the 5% native diagnostic target is not met. All required Engine A/A comparisons are valid, so this is the first accepted source baseline under ADR 0037. The migration VM benchmark has 13/13 parity but only 6/26 valid A/A comparisons and is not an accepted baseline.
+
+Source compile was 133.499/153.993 ms, IR lowering 50.605/50.048 ms, JIT 61.052/58.240 ms, and full adapter creation excluding source compile 128.463/130.775 ms for `None`/`Baseline`. Stress machine code was 68,064 bytes; working memory was 53,940/54,712 bytes. These costs are excluded from steady-state timings.

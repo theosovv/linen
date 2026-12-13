@@ -1,6 +1,6 @@
 # Corrective 7G.5 — Production execution и canonical source migration
 
-- Статус: реализация; архитектура и allowlist согласованы пользователем 2026-12-13.
+- Статус: завершено 2026-12-13; полный DoD и clean commit-bound acceptance приняты, следующий этап только 7G.6.
 - Основной stage document: `docs/development/stages/stage-07g5-production-execution-canonical-source.md`.
 - Источники: `SPEC.md` 0.23.0 §5.20, §9 (7G.5), §10.2; source-first спека §4–§8; ADR 0039.
 - Входной HEAD: `d2a3ace`, ветка `stage-7G`, чистое рабочее дерево.
@@ -50,14 +50,14 @@ Expected не вызывает проверяемую implementation. Independen
 
 ## Критерии приёмки
 
-- [ ] Core/CLI сохраняют reference default; adapter supported path имеет documented target-based Auto и explicit reference/Cranelift.
-- [ ] Все legacy и canonical source algorithms работают через общий IR без native/VM fallback.
-- [ ] Samples/PCM/diagnostics/state/reset/partitions/resources/allocations проходят общий corpus.
-- [ ] Offline и fake/realtime host используют adapter-created OwnedEngine через общий bounded path.
-- [ ] Все 13 algorithms отмечены canonical source; public examples используют explicit imports.
-- [ ] Absolute stress и same-source gates приняты либо no-go явно останавливает 7G.6.
-- [ ] Полный root/adapter debug/release/general/static/doctest/rustdoc набор зелёный.
-- [ ] Создан один локальный commit без push; clean commit-bound benchmarks и фактический report записаны.
+- [x] Core/CLI сохраняют reference default; adapter supported path имеет documented target-based Auto и explicit reference/Cranelift.
+- [x] Все legacy и canonical source algorithms работают через общий IR без native/VM fallback.
+- [x] Samples/PCM/diagnostics/state/reset/partitions/resources/allocations проходят общий corpus.
+- [x] Offline и fake/realtime host используют adapter-created OwnedEngine через общий bounded path.
+- [x] Все 13 algorithms отмечены canonical source; public examples используют explicit imports.
+- [x] Absolute stress и same-source gates приняты либо no-go явно останавливает 7G.6.
+- [x] Полный root/adapter debug/release/general/static/doctest/rustdoc набор зелёный.
+- [x] Создан один локальный commit без push; clean commit-bound benchmarks и фактический report записаны.
 
 ## Обязательные команды
 
@@ -80,3 +80,9 @@ LINEN_BACKEND_BENCH=1 cargo bench --manifest-path backends/frame-kernel-cranelif
 # После финального commit: повторить оба release benchmark и проверить clean tree.
 git diff --check
 ```
+
+## Отчёт об исполнении
+
+Завершено в commit `a81a1f5b3b1133d684ad761988645779584f2727` без push. Core executor и отдельный supported Cranelift adapter работают через общие Engine/offline/realtime contracts; legacy instructions раскрываются в общий IR, все 13 algorithms canonical source. Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored; fmt/clippy/doctest/rustdoc зелёные.
+
+Clean commit-bound supported Engine stress: `None` p50/p95/p99 470.183/522.425/559.233 µs, offline 34.861 ms; `Baseline` 471.365/497.486/560.414 µs, offline 34.514 ms. Оба absolute budgets и все required Engine A/A пройдены; первый accepted source baseline зафиксирован. Migration benchmark имеет 13/13 parity, но 6/26 A/A и не принимается как baseline. Исправлены source one-pole Nyquist history и realtime error priority. Полный diff, commands, environment, compile/create costs, defects и limitations находятся в основном stage document.

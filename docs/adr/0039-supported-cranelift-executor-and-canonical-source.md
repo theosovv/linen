@@ -1,6 +1,6 @@
 # 0039. Supported Cranelift executor, adapter defaults и canonical source
 
-- Статус: принят для реализации corrective 7G.5.
+- Статус: принят и реализован в corrective 7G.5; commit-bound supported execution и первый accepted source baseline подтверждены.
 - Дата: 2026-12-13.
 - Связанные документы: `SPEC.md` 0.23.0 §5.20, §9 (7G.5), §10.2; ADR 0027, 0028, 0030, 0034, 0036, 0037 и 0038.
 
@@ -82,3 +82,19 @@ Canonical acceptance выполняется на adapter Cranelift path в `None
 - `None`/`Baseline`, debug stripping, partitions/empty/oversized/odd stereo, reset/poison, fresh/shared/two Engines и offline/fake-callback parity.
 - Exact/over delay/non-delay resources, compiled code cost и zero steady-state render/reset/callback allocations.
 - Root и adapter debug/release/static/doctest/rustdoc suites; commit-bound migration/backend stress с median/MAD/p50/p95/p99, compile/create, A/A, environment/graph/lock identity и same-source verdict.
+
+
+## Фактическая приёмка 7G.5
+
+Implementation commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает решение на чистом дереве. Root debug/release — по 555 tests, adapter — по 24, 0 failed/ignored; static/doctest/rustdoc зелёные. Canonical и legacy corpus проходит VM/safe/compiled parity, diagnostics/state/reset/partitions/resources и zero-allocation checks.
+
+На reference host AMD Ryzen 9 7945HX, Linux x86-64, Rust 1.99.1, 48 kHz/128 frames supported Engine проходит absolute stress:
+
+| Mode | p50 µs | p95 µs | p99 µs | Offline 200 ms | A/A block/offline |
+|---|---:|---:|---:|---:|---:|
+| `None` | 470.183 | 522.425 | 559.233 | 34.861 ms | 0.751% / 0.310% |
+| `Baseline` | 471.365 | 497.486 | 560.414 | 34.514 ms | 1.858% / 4.700% |
+
+Aggregate Engine improvement против source VM — 91.094%/91.315%. Native ratios +28.880%/+78.078% остаются diagnostic и не достигают 5%. Все required Engine A/A валидны; предыдущего accepted source baseline не было, поэтому этот clean result становится первым baseline по ADR 0037. Migration VM benchmark имеет 13/13 parity и 6/26 valid A/A, поэтому отдельным accepted baseline не является.
+
+Source one-pole получил record `step(output, next)` для Nyquist history clear; realtime start сохранил pre-creation mismatch priority. Полный report находится в `docs/development/stages/stage-07g5-production-execution-canonical-source.md`. Решение разрешает 7G.6, но само deletion не выполняет.
