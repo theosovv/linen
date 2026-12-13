@@ -1,8 +1,8 @@
 # 0031. Module-per-family source DSP migration, native mirrors и gated deletion
 
-- Статус: принят; migration и canonical-switch decisions завершены по slices, native deletion не sanctioned этим документом.
+- Статус: принят; historical migration и canonical-switch decisions 7G сохранены. Universal native/source 5% migration/deletion gate заменён ADR 0037 для roadmap 7G.2–7G.6; остальные dual implementation/oracle/compatibility правила действуют.
 - Дата: 2026-12-12.
-- Связанные документы: `SPEC.md` 0.18.0 §5.13–§5.15, §5.19, §7, §9 (7G), §10.2; ADR 0019, 0024, 0025, 0026, 0029 и 0030.
+- Связанные документы: `SPEC.md` 0.18.0 §5.13–§5.15, §5.19, §7, §9 (7G), §10.2; ADR 0019, 0024, 0025, 0026, 0029 и 0030. Актуализация 2026-12-13: `SPEC.md` 0.20.0 и ADR 0037.
 
 ## Контекст
 

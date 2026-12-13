@@ -51,10 +51,12 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0028 — CPAL reference backend, owned realtime Engine и fail-stop lifecycle](0028-cpal-realtime-owned-engine.md).
 - [0029 — correctness-first baseline optimizer и bitwise observability](0029-correctness-first-baseline-optimizer.md).
 - [0030 — `Sig64`/`U64`, typed math/select и generalized feedback для source DSP](0030-typed-wide-and-word-dsp-execution.md).
-- [0031 — module-per-family source migration, native mirrors и gated deletion](0031-measured-source-dsp-migration.md).
-- [0032 — typed lazy pure regions и generalized fused blocks](0032-typed-lazy-pure-regions-and-fused-blocks.md).
-- [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md).
-- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md).
+- [0031 — module-per-family source migration, native mirrors и gated deletion](0031-measured-source-dsp-migration.md); universal 5% migration/deletion gate заменён решением 0037 для roadmap 7G.2–7G.6.
+- [0032 — typed lazy pure regions и generalized fused blocks](0032-typed-lazy-pure-regions-and-fused-blocks.md); заменён решением 0035, fusion отклонён.
+- [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md); нереализованный proposal, требует superseding `Step.output`/`Step.next` решения в 7G.3.
+- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md); цель 7G.6, performance-часть заменена решением 0037.
+- [0035 — lazy pure regions как самостоятельный semantic contract и отказ от `FusedBlock`](0035-lazy-pure-regions.md).
+- [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
 
 ### Решения о направлении Core 0.1 и продукта
 
@@ -64,4 +66,4 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
 - [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
 
-Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029.
+Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. Номер 0036 зарезервирован roadmap для `FrameKernelIr`/backend решения 7G.4; документ не создаётся до отдельной задачи этого этапа.

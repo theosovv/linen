@@ -1115,9 +1115,6 @@ pub fn codegen_with_options(
     if options.buffer_reuse {
         super::reuse::reuse_audio_registers(&mut bytecode)?;
     }
-    if options.scalar_forwarding || options.buffer_reuse {
-        super::fuse::fuse_pure_blocks(&mut bytecode)?;
-    }
     super::verify(&bytecode)?;
     Ok(bytecode)
 }

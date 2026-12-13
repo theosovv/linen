@@ -1,5 +1,9 @@
 mod common;
 
+use linen::bytecode::{
+    AudioRegister, BytecodeVerifyError, GroupOperand, Instruction, PredicateRegister, WideRegister,
+};
+use linen::ir::NodeOp;
 use linen::module::ModuleSourceSet;
 use linen::syntax::{ExprKind, TokenKind, lex, parse};
 use linen::{
@@ -85,6 +89,56 @@ fn compile_with_options(
 fn analytic_sine(frequency: f64, frame: usize) -> f32 {
     let phase = (frequency * frame as f64 / 48_000.0).rem_euclid(1.0);
     ((2.0 * std::f64::consts::PI) * phase).sin() as f32
+}
+
+fn runtime_diagnostic(program: &linen::CompiledProgram) -> linen::Diagnostic {
+    let error = render(program, &mut Vec::new()).expect_err("the runtime source must fail");
+    let RenderError::Diagnostic(diagnostic) = error else {
+        panic!("runtime failure must preserve a source diagnostic");
+    };
+    diagnostic
+}
+
+fn lazy_instruction(program: &linen::CompiledProgram) -> (usize, &Instruction) {
+    program
+        .bytecode
+        .instructions
+        .iter()
+        .enumerate()
+        .find(|(_, instruction)| matches!(instruction, Instruction::LazySelect { .. }))
+        .expect("the lazy source must contain a top-level lazy select")
+}
+
+fn lazy_instruction_mut(program: &mut linen::CompiledProgram) -> (usize, &mut Instruction) {
+    program
+        .bytecode
+        .instructions
+        .iter_mut()
+        .enumerate()
+        .find(|(_, instruction)| matches!(instruction, Instruction::LazySelect { .. }))
+        .expect("the lazy source must contain a top-level lazy select")
+}
+
+fn assert_eager_fallback(source: &str) {
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert!(
+            !program
+                .ir
+                .nodes
+                .iter()
+                .any(|node| matches!(node.op, NodeOp::LazySelect { .. })),
+            "non-pure branch must not remain lazy in {optimization:?}: {source}"
+        );
+        assert!(
+            program
+                .ir
+                .nodes
+                .iter()
+                .any(|node| matches!(node.op, NodeOp::Select { .. })),
+            "non-pure branch must use eager select in {optimization:?}: {source}"
+        );
+    }
 }
 
 #[test]
@@ -485,22 +539,580 @@ fn spec_5_14_biquad_native_baseline_remains_available_during_state_deferral() {
 
 #[test]
 fn spec_4_8_8_lazy_select_skips_only_pure_work_and_eagerly_preserves_checked_errors() {
-    let actual = program(concat!(
+    let source = concat!(
         "let zero = sine(0); ",
         "let first = lazy_select64(true, 1, wide(zero / zero)); ",
         "let second = lazy_select64(false, wide(zero / zero), 2); ",
         "let out = narrow(first + second); render 1ms;"
-    ));
-    assert_eq!(common::vm_values(&actual), vec![3.0; 48]);
+    );
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        for block_size in [1, 3, 64, 128, 256] {
+            let actual = compile_with_options(source, false, optimization, block_size);
+            assert_eq!(common::vm_values(&actual), vec![3.0; 48]);
+            assert_eq!(variable_values(&actual, &[1, 7, 2, 16, 3]), vec![3.0; 48]);
+        }
+    }
 
-    let checked = program(concat!(
+    let checked_source = concat!(
         "let zero = sine(0); ",
         "let out = narrow(lazy_select64(true, 1, ensure_finite64(wide(zero / zero)))); render 1ms;"
+    );
+    assert_eager_fallback(checked_source);
+    let checked = compile_with_options(checked_source, false, OptimizationLevel::None, 128);
+    let expected = runtime_diagnostic(&checked);
+    assert_eq!(expected.code(), ErrorCode::NonFiniteOutput);
+    assert_eq!(expected.sample_index(), Some(0));
+    let needle = "ensure_finite64(wide(zero / zero))";
+    let start = checked_source.find(needle).unwrap();
+    let span = expected.primary().span();
+    assert_eq!(
+        (span.source().index(), span.start(), span.end()),
+        (0, start, start + needle.len())
+    );
+    assert!(expected.secondary().is_empty());
+
+    let mut vm = create_vm(&checked).unwrap();
+    let mut block = [7.0_f32; 48];
+    let first = vm.render_into(&mut block).unwrap_err();
+    assert!(matches!(
+        vm.render_into(&mut block),
+        Err(linen::vm::VmRuntimeError::Poisoned)
     ));
-    let error = render(&checked, &mut Vec::new()).expect_err("checked branch must stay eager");
-    let RenderError::Diagnostic(diagnostic) = error else {
-        panic!("checked lazy fallback must produce a diagnostic");
+    vm.reset();
+    assert_eq!(vm.render_into(&mut block).unwrap_err(), first);
+
+    for block_size in [1, 3, 64, 128, 256] {
+        let optimized = compile_with_options(
+            checked_source,
+            false,
+            OptimizationLevel::Baseline,
+            block_size,
+        );
+        assert_eq!(runtime_diagnostic(&optimized), expected);
+    }
+}
+
+#[test]
+fn spec_4_8_8_lazy_widths_nested_regions_and_condition_order_match_analytic_vectors() {
+    let source = concat!(
+        "let p = phase(12000); ",
+        "let nested = lazy_select64(p < 0.5, lazy_select64(p < 0.25, 1, 2), ",
+        "lazy_select64(p < 0.75, 3, 4)); ",
+        "let audio = lazy_select32(p < 0.5, 10, 20); ",
+        "let word = lazy_select_u64(p < 0.5, 0x5, 0x7); ",
+        "let out = audio + narrow(nested) + narrow_u64(word); render 1ms;"
+    );
+    let expected: Vec<f32> = (0..48)
+        .map(|frame| match frame % 4 {
+            0 => 16.0,
+            1 => 17.0,
+            2 => 30.0,
+            3 => 31.0,
+            _ => unreachable!(),
+        })
+        .collect();
+
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        for block_size in [1, 3, 64, 128, 256] {
+            let program = compile_with_options(source, false, optimization, block_size);
+            assert_eq!(common::vm_values(&program), expected);
+            assert_eq!(variable_values(&program, &[1, 7, 2, 16, 3]), expected);
+            common::assert_reset_repeats(&program, &expected);
+            assert_eq!(
+                program
+                    .ir
+                    .nodes
+                    .iter()
+                    .filter(|node| matches!(node.op, NodeOp::Phase(_)))
+                    .count(),
+                1
+            );
+            assert!(program.ir.nodes.iter().any(|node| {
+                let NodeOp::LazySelect {
+                    when_true,
+                    when_false,
+                    ..
+                } = &node.op
+                else {
+                    return false;
+                };
+                when_true
+                    .nodes
+                    .iter()
+                    .chain(&when_false.nodes)
+                    .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
+            }));
+
+            let (lazy_index, lazy) = lazy_instruction(&program);
+            let Instruction::LazySelect { condition, .. } = lazy else {
+                panic!("the helper returned a non-lazy instruction");
+            };
+            let condition_position = program
+                .bytecode
+                .instructions
+                .iter()
+                .position(|instruction| {
+                    matches!(
+                        instruction,
+                        Instruction::CompareWide { dst, .. } if dst == condition
+                    )
+                })
+                .expect("the lazy condition must be materialized before selection");
+            let phase_position = program
+                .bytecode
+                .instructions
+                .iter()
+                .position(|instruction| matches!(instruction, Instruction::Phase { .. }))
+                .expect("the dynamic condition must evaluate its phase");
+            assert!(phase_position < condition_position);
+            assert!(condition_position < lazy_index);
+        }
+    }
+}
+
+#[test]
+fn spec_4_8_8_lazy_regions_preserve_external_inputs_and_reset() {
+    let source = concat!(
+        "let p = phase(12000); let external = wide(sine(480)); ",
+        "let selected = lazy_select64(p < 0.5, external + 1, external + 2); ",
+        "let out = narrow(selected + external); render 1ms;"
+    );
+    let expected: Vec<f32> = (0..48)
+        .map(|frame| {
+            let external = f64::from(analytic_sine(480.0, frame));
+            if frame % 4 < 2 {
+                ((external + 1.0) + external) as f32
+            } else {
+                ((external + 2.0) + external) as f32
+            }
+        })
+        .collect();
+
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert_eq!(common::vm_values(&program), expected);
+        assert_eq!(variable_values(&program, &[1, 7, 2, 16, 3]), expected);
+        common::assert_reset_repeats(&program, &expected);
+        assert_eq!(common::vm_values(&program), common::vm_values(&program));
+
+        let mut stripped = program.clone();
+        stripped.bytecode.strip_debug_info();
+        assert_eq!(common::vm_values(&stripped), expected);
+    }
+}
+
+#[test]
+fn spec_4_8_8_lazy_captured_u64_conversions_use_enclosing_scalar_values() {
+    for expression in ["u64(seed)", "lazy_select_u64(false, 0x0, u64(seed))"] {
+        let source = format!(
+            "let seed = 42; let out = narrow_u64(lazy_select_u64(true, {expression}, 0x0)); render 1ms;"
+        );
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let program = compile_with_options(&source, false, optimization, 128);
+            lazy_instruction(&program);
+            assert_eq!(
+                common::vm_values(&program),
+                vec![42.0; 48],
+                "captured conversion failed for {expression} in {optimization:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spec_4_8_8_all_non_pure_lazy_branches_use_eager_fallback() {
+    for source in [
+        concat!(
+            "let zero = sine(0); ",
+            "let out = narrow(lazy_select64(true, 1, ensure_finite64(wide(zero / zero)))); render 1ms;"
+        ),
+        concat!(
+            "let zero = sine(0); ",
+            "let out = narrow(lazy_select64(true, 1, phase_step(zero / zero))); render 1ms;"
+        ),
+        concat!(
+            "let zero = sine(0); ",
+            "let out = narrow(lazy_select64(true, 1, phase(zero / zero))); render 1ms;"
+        ),
+        "let out = lazy_select32(true, 1, delay(0.5, 1 / 48000)); render 1ms;",
+        concat!(
+            "let out = narrow(lazy_select64(true, 1, ",
+            "feedback(previous: Sig64, 0) { previous + 1 })); render 1ms;"
+        ),
+        concat!(
+            "let passthrough = (input: Sig): Sig => { let panned = pan(input, 0); input }; ",
+            "let out = lazy_select32(true, 1, passthrough(0.5)); render 1ms;"
+        ),
+    ] {
+        assert_eager_fallback(source);
+    }
+
+    for name in ["phase", "phase_step"] {
+        let source = format!(
+            "let zero = sine(0); let out = narrow(lazy_select64(true, 1, {name}(zero / zero))); render 1ms;"
+        );
+        let expected = runtime_diagnostic(&compile_with_options(
+            &source,
+            false,
+            OptimizationLevel::None,
+            128,
+        ));
+        assert_eq!(expected.code(), ErrorCode::NonFiniteOutput);
+        assert_eq!(expected.sample_index(), Some(0));
+        let start = source.find("zero / zero").unwrap();
+        let span = expected.primary().span();
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + "zero / zero".len())
+        );
+        let optimized = compile_with_options(&source, false, OptimizationLevel::Baseline, 128);
+        assert_eq!(runtime_diagnostic(&optimized), expected);
+    }
+}
+
+#[test]
+fn spec_4_8_8_condition_failure_precedes_pure_regions() {
+    let source = concat!(
+        "let zero = sine(0); ",
+        "let out = lazy_select32(phase(zero / zero) < 0.5, 1, 0); render 1ms;"
+    );
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        lazy_instruction(&program);
+        let diagnostic = runtime_diagnostic(&program);
+        assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
+        assert_eq!(diagnostic.sample_index(), Some(0));
+        let start = source.find("zero / zero").unwrap();
+        let span = diagnostic.primary().span();
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + "zero / zero".len())
+        );
+    }
+}
+
+#[test]
+fn spec_4_8_8_unselected_pure_overflow_and_nonfinite_arithmetic_stay_unchecked() {
+    let source = concat!(
+        "let zero = sine(0); ",
+        "let overflow = lazy_select32(false, narrow(1e300), 1); ",
+        "let infinity = lazy_select32(true, 1, 1 / zero); ",
+        "let nan = lazy_select64(false, wide(zero / zero), 2); ",
+        "let out = overflow + infinity + narrow(nan); render 1ms;"
+    );
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert_eq!(common::vm_values(&program), vec![4.0; 48]);
+    }
+}
+
+#[test]
+fn spec_4_8_8_eager_lazy_fallback_preserves_fresh_and_shared_phase_state() {
+    let source = concat!(
+        "let make = (frequency: Sig): Sig64 => lazy_select64(false, 1, phase(frequency)); ",
+        "let shared = make(480); let first = make(480); let second = make(480); ",
+        "let out = narrow(shared + shared + first + second); render 1ms;"
+    );
+    let expected: Vec<f32> = (0..48)
+        .map(|frame| {
+            let phase = 480.0 * frame as f64 / 48_000.0;
+            (((phase + phase) + phase) + phase) as f32
+        })
+        .collect();
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert_eager_fallback(source);
+        assert_eq!(common::vm_values(&program), expected);
+        common::assert_reset_repeats(&program, &expected);
+        assert_eq!(common::vm_values(&program), common::vm_values(&program));
+    }
+}
+
+#[test]
+fn spec_4_8_8_lazy_verifier_rejects_non_pure_mismatched_and_leaked_regions() {
+    let source = concat!(
+        "let p = phase(480); ",
+        "let out = narrow(lazy_select64(p < 0.5, 1, 2)); render 1ms;"
+    );
+    let valid = program(source);
+    linen::bytecode::verify(&valid.bytecode).unwrap();
+
+    let mut nested = program(concat!(
+        "let out = narrow(lazy_select64(true, lazy_select64(true, 1, 2), 3)); ",
+        "render 1ms;"
+    ));
+    {
+        let (_, instruction) = lazy_instruction_mut(&mut nested);
+        let Instruction::LazySelect { when_true, .. } = instruction else {
+            panic!("the helper returned a non-lazy instruction");
+        };
+        let nested = when_true
+            .instructions
+            .iter_mut()
+            .find(|instruction| matches!(instruction, Instruction::LazySelect { .. }))
+            .expect("the outer region must contain nested lazy select");
+        let Instruction::LazySelect { when_true, .. } = nested else {
+            panic!("the nested instruction must remain lazy");
+        };
+        when_true.instructions[0] = Instruction::SetOutput {
+            src: AudioRegister::new(0),
+        };
+    }
+    assert_eq!(
+        linen::bytecode::verify(&nested.bytecode),
+        Err(BytecodeVerifyError::InvalidMathOperation { instruction: 0 })
+    );
+
+    let mut mismatched = valid.clone();
+    let (lazy_index, instruction) = lazy_instruction_mut(&mut mismatched);
+    let Instruction::LazySelect { dst, .. } = instruction else {
+        panic!("the helper returned a non-lazy instruction");
     };
-    assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
-    assert_eq!(diagnostic.sample_index(), Some(0));
+    *dst = GroupOperand::Audio(AudioRegister::new(0));
+    assert_eq!(
+        linen::bytecode::verify(&mismatched.bytecode),
+        Err(BytecodeVerifyError::InvalidLazySelect {
+            instruction: lazy_index
+        })
+    );
+
+    let mut bad_condition = valid.clone();
+    let (lazy_index, instruction) = lazy_instruction_mut(&mut bad_condition);
+    let Instruction::LazySelect { condition, .. } = instruction else {
+        panic!("the helper returned a non-lazy instruction");
+    };
+    *condition = PredicateRegister::new(usize::MAX);
+    assert_eq!(
+        linen::bytecode::verify(&bad_condition.bytecode),
+        Err(BytecodeVerifyError::UnknownPredicateRegister {
+            instruction: lazy_index,
+            register: PredicateRegister::new(usize::MAX),
+        })
+    );
+
+    let mut leaked = valid.clone();
+    let branch_output = {
+        let (_, instruction) = lazy_instruction_mut(&mut leaked);
+        let Instruction::LazySelect { when_true, .. } = instruction else {
+            panic!("the helper returned a non-lazy instruction");
+        };
+        let GroupOperand::Wide(register) = when_true.output else {
+            panic!("the wide lazy branch must have a wide output");
+        };
+        register
+    };
+    let (narrow_index, narrow) = leaked
+        .bytecode
+        .instructions
+        .iter_mut()
+        .enumerate()
+        .find(|(_, instruction)| matches!(instruction, Instruction::NarrowToAudio { .. }))
+        .expect("the lazy result must be narrowed");
+    let Instruction::NarrowToAudio { src, .. } = narrow else {
+        panic!("the selected instruction must be a narrowing conversion");
+    };
+    *src = branch_output;
+    assert_eq!(
+        linen::bytecode::verify(&leaked.bytecode),
+        Err(BytecodeVerifyError::UninitializedWideRegister {
+            instruction: narrow_index,
+            register: branch_output,
+        })
+    );
+
+    let mut wrong_dst = valid.clone();
+    let (_, instruction) = lazy_instruction_mut(&mut wrong_dst);
+    let Instruction::LazySelect {
+        when_false, dst, ..
+    } = instruction
+    else {
+        panic!("the helper returned a non-lazy instruction");
+    };
+    let GroupOperand::Wide(register) = *dst else {
+        panic!("the valid lazy select must have a wide destination");
+    };
+    when_false.output = GroupOperand::Wide(WideRegister::new(register.index() + 10_000));
+    assert!(matches!(
+        linen::bytecode::verify(&wrong_dst.bytecode),
+        Err(BytecodeVerifyError::UnknownWideRegister { .. })
+    ));
+}
+
+#[test]
+fn spec_4_8_8_lazy_verifier_rejects_writes_to_external_inputs() {
+    let source = concat!(
+        "let external = wide(sine(480)); ",
+        "let selected = lazy_select64(true, 1, 2); ",
+        "let out = narrow(selected + external); render 1ms;"
+    );
+    let mut malformed = program(source);
+    linen::bytecode::verify(&malformed.bytecode).unwrap();
+    let external = malformed
+        .bytecode
+        .instructions
+        .iter()
+        .find_map(|instruction| match instruction {
+            Instruction::WideFromAudio { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .expect("the source must materialize its external wide input");
+
+    let (_, instruction) = lazy_instruction_mut(&mut malformed);
+    let Instruction::LazySelect { when_true, .. } = instruction else {
+        panic!("the helper returned a non-lazy instruction");
+    };
+    let write_index = when_true
+        .instructions
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::LiftWide { .. }))
+        .expect("the constant branch must contain a wide lift");
+    let Instruction::LiftWide { dst, .. } = &mut when_true.instructions[write_index] else {
+        panic!("the recorded instruction must remain a wide lift");
+    };
+    *dst = external;
+    when_true.output = GroupOperand::Wide(external);
+
+    assert_eq!(
+        linen::bytecode::verify(&malformed.bytecode),
+        Err(BytecodeVerifyError::InvalidLazySelect {
+            instruction: write_index
+        })
+    );
+}
+
+#[test]
+fn spec_4_8_8_lazy_origin_verifier_rejects_invalid_nested_metadata() {
+    let source = concat!(
+        "let p = phase(480); ",
+        "let out = narrow(lazy_select64(p < 0.5, 1, 2)); render 1ms;"
+    );
+    let outcome = linen::compile_with_config(
+        "lazy-origin.ln",
+        source,
+        CompileConfig::default(),
+        RenderConfig::default(),
+    )
+    .unwrap();
+    let valid = outcome.result.as_ref().unwrap();
+    linen::bytecode::verify_origins(&valid.bytecode, &outcome.sources).unwrap();
+
+    let mut invalid = valid.clone();
+    let mut other = SourceMap::new();
+    other.add_source("zero.ln", "0");
+    let unknown = other.add_source("one.ln", "1");
+    {
+        let (_, instruction) = lazy_instruction_mut(&mut invalid);
+        let Instruction::LazySelect { when_true, .. } = instruction else {
+            panic!("the helper returned a non-lazy instruction");
+        };
+        when_true.origins[0] = linen::ir::NodeOrigin::new(linen::SourceSpan::empty(unknown, 0));
+    }
+    assert_eq!(
+        linen::bytecode::verify_origins(&invalid.bytecode, &outcome.sources),
+        Err(BytecodeVerifyError::InvalidOrigin { instruction: 0 })
+    );
+
+    let mut extra = valid.clone();
+    let expected_instructions = {
+        let (_, instruction) = lazy_instruction_mut(&mut extra);
+        let Instruction::LazySelect { when_true, .. } = instruction else {
+            panic!("the helper returned a non-lazy instruction");
+        };
+        when_true.origins.push(when_true.origins[0].clone());
+        when_true.instructions.len()
+    };
+    assert_eq!(
+        linen::bytecode::verify_origins(&extra.bytecode, &outcome.sources),
+        Err(BytecodeVerifyError::DebugOriginCount {
+            instructions: expected_instructions,
+            origins: expected_instructions + 1,
+        })
+    );
+
+    let mut stripped = valid.clone();
+    stripped.bytecode.strip_debug_info();
+    linen::bytecode::verify(&stripped.bytecode).unwrap();
+    linen::bytecode::verify_origins(&stripped.bytecode, &outcome.sources).unwrap();
+}
+
+#[test]
+fn spec_4_8_8_generated_nested_lazy_regions_match_independent_selected_values() {
+    fn region(depth: usize, seed: usize, value: f64) -> (String, f64) {
+        if depth == 0 {
+            return (value.to_string(), value);
+        }
+        let (selected, expected) = region(depth - 1, seed + 1, value);
+        if (depth + seed).is_multiple_of(2) {
+            (
+                format!("lazy_select64(true, {selected}, wide(zero / zero))"),
+                expected,
+            )
+        } else {
+            (
+                format!("lazy_select64(false, wide(zero / zero), {selected})"),
+                expected,
+            )
+        }
+    }
+
+    for depth in 1..=5 {
+        for seed in 0..5 {
+            let value = seed as f64 - 2.0;
+            let (expression, expected) = region(depth, seed, value);
+            let source = format!("let zero = sine(0); let out = narrow({expression}); render 1ms;");
+            for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+                for block_size in [1, 3, 128] {
+                    let program = compile_with_options(&source, false, optimization, block_size);
+                    lazy_instruction(&program);
+                    assert_eq!(
+                        common::vm_values(&program),
+                        vec![expected as f32; 48],
+                        "depth {depth}, seed {seed}, {optimization:?}, block {block_size}"
+                    );
+                    assert_eq!(
+                        variable_values(&program, &[1, 7, 2, 16, 3]),
+                        vec![expected as f32; 48]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn spec_4_8_8_generated_eager_error_positions_preserve_exact_diagnostics() {
+    let checked = "ensure_finite64(wide(zero / zero))";
+    for (condition, checked_in_true) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let (when_true, when_false) = if checked_in_true {
+            (checked, "1")
+        } else {
+            ("1", checked)
+        };
+        let source = format!(
+            "let zero = sine(0); let out = narrow(lazy_select64({condition}, {when_true}, {when_false})); render 1ms;"
+        );
+        assert_eager_fallback(&source);
+        let expected = runtime_diagnostic(&compile_with_options(
+            &source,
+            false,
+            OptimizationLevel::None,
+            128,
+        ));
+        assert_eq!(expected.code(), ErrorCode::NonFiniteOutput);
+        assert_eq!(expected.sample_index(), Some(0));
+        let start = source.find(checked).unwrap();
+        let span = expected.primary().span();
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + checked.len())
+        );
+        assert!(expected.secondary().is_empty());
+
+        for block_size in [1, 3, 128] {
+            let optimized =
+                compile_with_options(&source, false, OptimizationLevel::Baseline, block_size);
+            assert_eq!(runtime_diagnostic(&optimized), expected);
+        }
+    }
 }

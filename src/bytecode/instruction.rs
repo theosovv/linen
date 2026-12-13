@@ -422,11 +422,6 @@ pub enum Instruction {
         when_true: LazyBlock,
         when_false: LazyBlock,
     },
-    FusedBlock {
-        instructions: Vec<Instruction>,
-        origins: Vec<NodeOrigin>,
-        output: GroupOperand,
-    },
     SetOutput {
         src: AudioRegister,
     },

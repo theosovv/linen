@@ -1,5 +1,4 @@
 mod codegen;
-mod fuse;
 mod instruction;
 mod reuse;
 mod verify;
