@@ -1,0 +1,24 @@
+[package]
+name = "linen-frame-kernel-cranelift-spike"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99.1"
+publish = false
+
+[[bench]]
+name = "backend"
+harness = false
+
+[dependencies]
+linen = { path = "../.." }
+cranelift-codegen = "=0.138.0"
+cranelift-entity = "=0.138.0"
+cranelift-frontend = "=0.138.0"
+cranelift-jit = "=0.138.0"
+cranelift-module = "=0.138.0"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "deny"

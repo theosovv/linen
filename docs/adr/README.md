@@ -56,6 +56,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md); заменён решением 0038.
 - [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md); цель 7G.6, performance-часть заменена решением 0037.
 - [0035 — lazy pure regions как самостоятельный semantic contract и отказ от `FusedBlock`](0035-lazy-pure-regions.md).
+- [0036 — bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike](0036-frame-kernel-ir-backend-spike.md); принят для 7G.4, backend verdict фиксируется после measurements.
 - [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
 - [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
 
@@ -67,4 +68,4 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
 - [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
 
-Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. Номер 0036 зарезервирован roadmap для `FrameKernelIr`/backend решения 7G.4; документ не создаётся до отдельной задачи этого этапа.
+Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. ADR 0036 принят для `FrameKernelIr`/backend решения 7G.4; его окончательный backend verdict дополняется по фактическим measurements без изменения historical reports.

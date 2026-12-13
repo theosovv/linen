@@ -205,6 +205,12 @@ fn generate(
     emit_output: bool,
     initial_registers: BTreeMap<NodeId, ValueRegisters>,
 ) -> (Bytecode, ValueRegisters, BTreeMap<NodeId, ValueRegisters>) {
+    let node_slots = graph
+        .nodes
+        .iter()
+        .map(|node| node.id.index() + 1)
+        .max()
+        .unwrap_or(0);
     let mut codegen = Codegen {
         instructions: Vec::new(),
         registers: initial_registers,
@@ -215,14 +221,18 @@ fn generate(
         word_register_count: base.word,
         predicate_register_count: base.predicate,
         state_count: 0,
-        feedback_states: vec![None; graph.nodes.len()],
+        feedback_states: vec![None; node_slots],
     };
 
     let has_lazy = graph
         .nodes
         .iter()
         .any(|node| matches!(node.op, NodeOp::LazySelect { .. }));
-    let rates = infer_rates(graph);
+    let inferred_rates = infer_rates(graph);
+    let mut rates = vec![Rate::Audio; node_slots];
+    for (position, node) in graph.nodes.iter().enumerate() {
+        rates[node.id.index()] = inferred_rates[position];
+    }
     let lift_audio = lift_audio_requirements(graph);
 
     for node in &graph.nodes {
@@ -610,18 +620,25 @@ fn generate(
                 let fields = fields
                     .iter()
                     .map(|write| {
+                        let write_node = graph
+                            .nodes
+                            .iter()
+                            .find(|candidate| candidate.id == *write)
+                            .expect("verified group write must have a node");
                         let state = codegen.feedback_states[write.index()]
                             .expect("verified group commit must follow its writes");
-                        let value = feedback_operand(
-                            graph.nodes[write.index()].result_type,
-                            codegen.registers[write],
-                        );
+                        let value =
+                            feedback_operand(write_node.result_type, codegen.registers[write]);
                         FeedbackGroupField { state, value }
                     })
                     .collect();
                 let mut commit_outputs = Vec::new();
                 for output in outputs {
-                    let output_node = &graph.nodes[output.index()];
+                    let output_node = graph
+                        .nodes
+                        .iter()
+                        .find(|candidate| candidate.id == *output)
+                        .expect("verified group output must have a node");
                     if output_node.result_type == ValueType::Stereo {
                         let ValueRegisters::Stereo { left, right } = codegen.registers[output]
                         else {

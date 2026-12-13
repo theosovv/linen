@@ -6,6 +6,8 @@
 
 ### Added
 
+- Спецификация 0.22.0 и ADR 0036 для corrective 7G.4: bufferless typed `FrameKernelIr`, verifier/origin/resource contracts, safe scalar interpreter и отдельный x86-64 Cranelift spike crate с изолированной executable/FFI unsafe boundary. Production Engine/CLI/default и public native/source calls сохраняются; фактическая реализация, backend verdict и post-commit measurements фиксируются после завершения этапа.
+
 - Corrective 7G.3 завершён по спецификации 0.21.0 и ADR 0038: nonempty flat record State, contextual `step(output, next)`, structured/Stereo output, atomic typed group read/write/commit и source `stdlib/filters.ln::biquad_lowpass` реализованы. Добавлены independent naive/RBJ oracles, malformed protocol/generated/resource/error/reset/Engine/CLI coverage и zero-allocation acceptance. Debug/release all-targets — по **6 library unit + 11 allocation + 515 остальных integration = 532**, 0 failed/ignored. Benchmark имеет 13/13 parity; source RBJ остаётся explicit candidate, native canonical path сохранён. A/A noise выше 5% не позволяет принять same-source performance baseline. Следующий этап — только 7G.4.
 
 - Спецификация 0.21.0 и ADR 0038 для corrective 7G.3: nonempty flat record State, terminal `step(output, next)` с structured output, atomic group read/write/commit и source RBJ candidate. ADR 0033 заменён; native RBJ/public calls сохраняются. Production-реализация, фактические проверки и measurements фиксируются отдельно после завершения этапа.

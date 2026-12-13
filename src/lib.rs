@@ -28,6 +28,7 @@ pub mod diagnostic;
 pub mod dsp;
 pub mod engine;
 pub mod ir;
+pub mod kernel;
 pub mod module;
 pub mod realtime;
 pub mod render;

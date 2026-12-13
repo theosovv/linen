@@ -3,7 +3,7 @@
 > Единый источник правды для синтаксиса, семантики, diagnostics, внешних контрактов, текущего implementation status и roadmap до Linen Core 0.1.0. Любое изменение скоупа, архитектуры, синтаксиса, семантики и контрактов — сначала в этот документ, потом в код.
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
-- Версия спецификации: 0.21.0
+- Версия спецификации: 0.22.0
 - Дата: 2026-12-13
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
@@ -1822,7 +1822,7 @@ MIDI, live UI controls, parameter smoothing, events, hot reload и обрабо�
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F, ADR 0030 — typed `Sig64`/`U64` execution и generalized feedback 7G, ADR 0031 — historical module-per-family migration и measured canonical decisions 7G. ADR 0032 заменён ADR 0035: lazy pure regions являются самостоятельным semantic/optimization contract, а `FusedBlock` отклонён. ADR 0033 заменён ADR 0038: 7G.3 использует nonempty flat State, terminal `step(output, next)`, structured output и effect-only atomic group commit. ADR 0034 сохраняет source-only/explicit-import цель для 7G.6, а его universal 5% performance-часть заменена ADR 0037. ADR 0037 задаёт absolute product budgets и same-source regression gates. Номер 0036 зарезервирован для `FrameKernelIr`/backend ADR отдельного этапа 7G.4; пустые ADR-заготовки без решения текущего этапа не создаются.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F, ADR 0030 — typed `Sig64`/`U64` execution и generalized feedback 7G, ADR 0031 — historical module-per-family migration и measured canonical decisions 7G. ADR 0032 заменён ADR 0035: lazy pure regions являются самостоятельным semantic/optimization contract, а `FusedBlock` отклонён. ADR 0033 заменён ADR 0038: 7G.3 использует nonempty flat State, terminal `step(output, next)`, structured output и effect-only atomic group commit. ADR 0034 сохраняет source-only/explicit-import цель для 7G.6, а его universal 5% performance-часть заменена ADR 0037. ADR 0037 задаёт absolute product budgets и same-source regression gates. ADR 0036 принят для 7G.4: bufferless typed `FrameKernelIr`, safe scalar interpreter, verifier/origin/resource contracts и отдельный x86-64 Cranelift spike с изолированной unsafe boundary; окончательный backend verdict фиксируется после общего corpus и commit-bound measurements.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -3532,7 +3532,7 @@ ADR 0038 заменяет 0033 и фиксирует раздельные `Step.
 
 ### Corrective 7G.4 — `FrameKernelIr` и backend decision spike
 
-**Статус:** цель после 7G.3; не реализован.
+**Статус:** реализация и full pre-commit DoD завершены по спецификации 0.22.0 и ADR 0036; Cranelift выбран candidate для 7G.5. Требуется post-commit benchmark report. Production default и Engine/CLI integration не меняются.
 
 Принять ADR 0036 с bufferless `FrameKernelIr`, verifier, origin/error mapping и target/security profile по §5.20. Построить safe scalar interpreter из того же IR и покрыть все operations source algorithms, включая RBJ group commit. В отдельном experimental diff/feature проверить один Cranelift target profile без изменения Core `forbid(unsafe_code)` или pinned toolchain. Добавить deterministic `source_dsp_stress_16` и measurements ADR 0037. Зафиксировать production candidate либо no-go с evidence.
 
@@ -3885,6 +3885,15 @@ Pre-8A stress corpus 7G.4+ содержит deterministic `source_dsp_stress_16`
 11. Точные PM name/signature, event tie-order, voice stealing, stable serialization, FFT backend/API, UI toolkit, MIDI protocol, hot reload migration, VST SDK и hardware остаются открытыми до соответствующих этапов/ADR. Module syntax 7A зафиксирован §4.14/ADR 0022; numeric/phase representation — §5.15/ADR 0024; initial stdlib algorithms и shadowing — §5.13/ADR 0025; canonical stdlib provider и root-relative paths — ADR 0026.
 
 ## Changelog спецификации
+
+### 0.22.0 — 2026-12-13
+
+- Изменение: начат corrective 7G.4; ADR 0036 принят для bufferless typed `FrameKernelIr`, structural/origin/resource verification, safe scalar interpreter и отдельного x86-64 Cranelift spike crate.
+- Причина: текущая block VM хранит typed temporaries в per-register block buffers, а отклонённый `FusedBlock` не устранял buffer traffic/dynamic dispatch. До canonical migration требуется общий измеренный execution representation.
+- Затронутые контракты: §5.10, §5.20, §9 (7G.4) и §14. Experimental lowering обслуживает общие primitives/source algorithms и явно отклоняет native-only algorithm instructions. Core `forbid(unsafe_code)`, pinned Rust 1.99.1, reference VM и source origins сохраняются; adapter unsafe/executable-memory boundary изолируется отдельным crate.
+- Совместимость: `ExecutableProgram`/Engine/CLI, production default, native/source public calls, diagnostics, numeric semantics и optimization modes не меняются. Canonical migration и native deletion остаются 7G.5–7G.6; скрытый fallback запрещён.
+- Новые/изменённые тесты: fixed/generated all-width/lazy/state corpus, VM/safe/compiled parity, malformed IR, exact diagnostics, reset/poison/partitions/resources/allocations, Cranelift target/FFI/drop и `source_dsp_stress_16` с absolute/p50/p95/p99/compile/create/A-A measurements. Фактические результаты и backend verdict будут добавлены только после выполнения и post-commit benchmark.
+- Связанный ADR: `0036`.
 
 ### 0.21.0 — 2026-12-13
 

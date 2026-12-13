@@ -82,6 +82,17 @@ pub fn typed_program(value: TypedExpr, frames: u64) -> TypedProgram {
     }
 }
 
+pub fn assert_bitwise(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "sample {index}: actual {actual:?}, expected {expected:?}"
+        );
+    }
+}
+
 pub fn assert_close(actual: f32, expected: f32, sample_index: usize) {
     let tolerance = 2e-5 + 2e-5 * expected.abs();
     assert!(

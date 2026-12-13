@@ -106,6 +106,18 @@ fn exercise_vm(
     Ok(())
 }
 
+fn exercise_kernel(
+    kernel: &mut linen::kernel::FrameKernel,
+    block: &mut [f32],
+    lengths: &[usize],
+) -> Result<(), linen::kernel::KernelRuntimeError> {
+    for &length in lengths {
+        kernel.render_into(&mut block[..length])?;
+    }
+    kernel.reset();
+    Ok(())
+}
+
 fn exercise_engine(
     engine: &mut Engine<'_>,
     block: &mut [f32],
@@ -592,4 +604,75 @@ fn spec_10_1_stage7g3_record_feedback_and_source_rbj_have_zero_steady_state_allo
     exercise_vm(&mut vm, &mut block, &lengths).expect("source RBJ warm-up must succeed");
     let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
     assert_zero_allocations("stage-7G.3 source RBJ", measurement);
+}
+
+#[test]
+fn spec_10_1_stage7g4_safe_kernel_render_error_and_reset_have_zero_allocations() {
+    use linen::kernel::{FrameKernel, FrameKernelIr};
+    use linen::vm::VmConfig;
+
+    let _guard = test_lock();
+    let record = compile(
+        concat!(
+            "type State = { x1: Sig64, x2: Sig64 }; ",
+            "let out = narrow(feedback(previous: State, State { x1: 0, x2: 0 }) { ",
+            "step(previous.x1 + 1, State { x1: previous.x1 + 1, x2: previous.x2 + 1 }) ",
+            "}); render 1ms;"
+        ),
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("kernel record source must compile");
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; ",
+            "let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;"
+        ),
+    )
+    .unwrap();
+    sources
+        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
+        .unwrap();
+    let rbj = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("kernel RBJ source must compile");
+    let lengths = [1, 7, 2, 128, 3, 0];
+
+    for (label, program) in [("kernel record", record), ("kernel RBJ", rbj)] {
+        let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+        let mut kernel = FrameKernel::new(&ir, VmConfig::default()).unwrap();
+        let mut block = vec![0.0; program.config.block_size];
+        exercise_kernel(&mut kernel, &mut block, &lengths).expect("kernel warm-up must succeed");
+        let measurement = measure(|| exercise_kernel(&mut kernel, &mut block, &lengths));
+        assert_eq!(
+            measurement.after, measurement.before,
+            "{label}: steady-state allocated; before={}, after={}",
+            measurement.before, measurement.after
+        );
+        measurement
+            .result
+            .expect("kernel measured render must succeed");
+    }
+
+    let failing = compile(
+        "let value = narrow(0) / narrow(0); let out = ensure_finite32(value); render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&failing.bytecode).unwrap();
+    let mut kernel = FrameKernel::new(&ir, VmConfig::default()).unwrap();
+    let mut sample = [0.0];
+    kernel.render_into(&mut sample).unwrap_err();
+    kernel.reset();
+    let measurement = measure(|| {
+        kernel.render_into(&mut sample).unwrap_err();
+        kernel.render_into(&mut []).unwrap_err();
+        kernel.reset();
+    });
+    assert_eq!(measurement.after, measurement.before);
 }
