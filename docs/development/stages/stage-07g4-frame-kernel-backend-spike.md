@@ -1,6 +1,6 @@
 # Corrective 7G.4 — `FrameKernelIr` и backend decision spike
 
-- Статус: реализация и full pre-commit DoD завершены; Cranelift выбран candidate для 7G.5, ожидается commit-bound приёмка.
+- Статус: завершён 2026-12-13 по `SPEC.md` 0.22.0 и ADR 0036; Cranelift выбран candidate для 7G.5, commit-bound DoD принят.
 - Источник требований: `SPEC.md` 0.22.0 §5.20, §9 (7G.4), §10.2; source-first спека §5/§7.5/§8.4.
 - Связанные ADR: 0005, 0009, 0021, 0029, 0030, 0035, 0037, 0038.
 - Точный task/allowlist: `docs/development/tasks/stage-07g4-frame-kernel-backend-spike.md`.
@@ -34,7 +34,7 @@ Engine/API/CLI backend selection, production default, canonical migration, nativ
 4. [x] Добавлены fixed/generated/diagnostic/state/resource/allocation suites.
 5. [x] Реализован Cranelift adapter и общий compiled corpus.
 6. [x] Добавлены stress/backend benchmarks; focused debug suites выполнены, полный debug/release/static набор выполняется после measurements.
-7. [ ] Зафиксирован verdict, создан финальный commit, повторены benchmarks и обновлены current-state documents.
+7. [x] Зафиксирован Cranelift verdict, создан commit `6f926b0c70602342e3e613e6e1dce4e41da95bdf`, повторены benchmarks и обновлены current-state documents.
 
 ## Проверочная матрица
 
@@ -74,8 +74,8 @@ Engine/API/CLI backend selection, production default, canonical migration, nativ
 | Spike `cargo clippy --all-targets --locked -- -D warnings` | PASS |
 | `cargo test --all-targets --locked` | **552 total**, 0 failed/ignored |
 | `cargo test --all-targets --release --locked` | **552 total**, 0 failed/ignored |
-| Spike `cargo test --all-targets --locked` | **13 total**, 0 failed/ignored |
-| Spike `cargo test --all-targets --release --locked` | **13 total**, 0 failed/ignored |
+| Spike `cargo test --all-targets --locked` | **14 total**, 0 failed/ignored |
+| Spike `cargo test --all-targets --release --locked` | **14 total**, 0 failed/ignored |
 | `cargo test --doc --locked` | 1 passed |
 | Spike `cargo test --doc --locked` | 0 tests, PASS |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` | PASS |
@@ -87,7 +87,7 @@ Engine/API/CLI backend selection, production default, canonical migration, nativ
 
 Root per-profile aggregate: **6 library unit + 12 allocation + 534 other integration = 552**; integration включая allocation — 546. Historical 7G.3 total был 532, а добавлено 18 root tests, однако audited HEAD `0a5f947` уже содержал 13 `record_feedback` tests вместо 11 в historical report. Таким образом исходный текущий HEAD имел 534 tests, а новый total — 552. Historical verification results не переписываются; здесь зафиксирован фактический per-target list текущего HEAD.
 
-Cranelift per-profile aggregate: **1 allocation + 6 parity + 1 smoke + 4 state + 1 stress = 13**. Stress tests повторяют все 9600 frames на native/VM/safe/compiled в `None`/`Baseline`.
+Cranelift per-profile aggregate: **1 allocation + 1 host/PCM contract + 6 parity + 1 smoke + 4 state + 1 stress = 14**. Stress tests повторяют все 9600 frames на native/VM/safe/compiled в `None`/`Baseline`.
 
 ### Working-tree backend decision run
 
@@ -117,9 +117,41 @@ Stress source compile/lower/JIT для `None`/`Baseline`: 67.961/77.433 ms, 25.0
 
 Migration benchmark 13/13 parity, но только 4/26 A/A comparisons прошли все compile/create/VM/E2E 5% thresholds. Accepted same-source baseline не заявлен. Release signed-zero oracle был исправлен через runtime `black_box` values, поскольку Rust min/max допускает любой zero при равенстве; backends сравниваются по `to_bits()` в debug/release.
 
+### Post-commit acceptance
+
+Финальный implementation commit — `6f926b0c70602342e3e613e6e1dce4e41da95bdf`. Backend benchmark начался с clean tree и повторил все 28/28 workload/mode parity groups. Lock hashes и graph identity совпали с pre-commit run; host/toolchain/config неизменны.
+
+| Mode | Backend | Block median µs | p50/p95/p99 µs | Offline 200 ms µs | Absolute budget |
+|---|---|---:|---:|---:|---|
+| `None` | VM | 5988.943 | 5638.507 / 6434.000 / 7345.850 | 438424.843 | fail |
+| `None` | safe | 9329.383 | 9184.994 / 10073.099 / 10342.617 | 689441.665 | fail |
+| `None` | compiled | 433.023 | 432.179 / 473.735 / 517.665 | 32001.446 | pass |
+| `Baseline` | VM | 5528.439 | 5560.155 / 6292.723 / 6835.321 | 414731.886 | fail |
+| `Baseline` | safe | 9722.704 | 9668.240 / 10417.431 / 10683.388 | 740251.164 | fail |
+| `Baseline` | compiled | 420.937 | 422.682 / 474.923 / 587.717 | 32211.639 | pass |
+
+Post-commit aggregate:
+
+| Mode | VM µs | Safe µs | Compiled µs | Safe improvement | Compiled improvement |
+|---|---:|---:|---:|---:|---:|
+| `None` | 6271.957 | 9970.954 | 477.260 | −58.977% | +92.391% |
+| `Baseline` | 5776.029 | 10368.070 | 464.423 | −79.502% | +91.959% |
+
+Compiled/safe hard-stress A/A валиден в обоих modes; VM `None` получил 6.009% block A/A и не принят как baseline, VM `Baseline` валиден. Compiled candidate measurements и absolute acceptance валидны без изменения thresholds.
+
+Compiled/native stress block ratio — +20.181% `None`, +58.312% `Baseline`; native block/offline — 360.309 µs/27.336 ms и 265.892 µs/19.821 ms. Diagnostic 5% target не достигнут, absolute candidate gates пройдены.
+
+Stress source compile/lower/JIT `None`/`Baseline`: 135.250/147.740 ms, 47.625/49.959 ms, 61.999/57.836 ms. Compiled create — 19.297/19.188 ms; code size — 64 128 bytes; working memory — 50 644/51 416 bytes.
+
+Простые noisy A/A: `gain/None/safe` offline 10.193%, `gain/None/compiled` block 12.612%, `mix/None/safe` offline 5.686%. Остальные nine gain/mix A/A comparisons прошли 5%; noisy rows не приняты как hard baseline.
+
+Post-commit migration benchmark повторил 13/13 parity, но только 6/26 A/A comparisons прошли все thresholds. Он начался после добавления одного untracked test-only `host_contract.rs`; поэтому его `tree=dirty (1 status entries)` явно записан, а accepted same-source baseline не заявлен. Backend clean-start measurement завершился до изменения production/test binary; последующий test-only файл и documentation updates не меняют production code.
+
+После benchmark добавлен и прогнан `host_contract.rs`: WAV header/PCM16 bytes, empty/oversized/odd-interleaved block, pre-dispatch non-poisoning и reset совпадают для VM/safe/compiled. Финальный Cranelift suite — **14 tests в debug и release**, 0 failed/ignored. Root suite остаётся **552 tests в debug и release**, 0 failed/ignored.
+
 ### Backend verdict и оставшиеся ограничения
 
 - **Cranelift выбран production candidate для 7G.5** по correctness, 92% aggregate improvement и absolute stress headroom. Safe interpreter отклонён как production candidate по отрицательному improvement/simple/absolute gates и остаётся experimental test executor.
 - Supported Engine configuration, canonical source migration и reference fallback integration относятся к 7G.5. Текущий production Engine/CLI/default и public native/source calls не изменены.
 - Candidate ограничен `x86_64-unknown-linux-gnu`; другие targets, real FM/voice workload, cross-platform bitwise output и production-grade realtime не проверялись. Synthetic stress не является FM/polyphony/device guarantee.
-- Working-tree measurements не являются окончательной commit-bound приёмкой. После локального commit оба benchmark повторяются; report обновляется фактическими результатами. До завершения этого пункта этап не считается завершённым.
+- Commit-bound backend acceptance завершена; следующий production-этап — только **7G.5**. Native deletion остаётся 7G.6, а 8A заблокирована до его полного DoD. Финальные documentation updates и test-only `host_contract.rs` остаются post-commit reporting delta без второго commit, поскольку пользователь разрешил один локальный commit; production-код измеренного commit не изменён.

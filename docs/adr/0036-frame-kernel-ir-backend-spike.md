@@ -1,6 +1,6 @@
 # 0036. Bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike
 
-- Статус: принят для corrective 7G.4; Cranelift выбран как production candidate для 7G.5, safe interpreter отклонён как production candidate по performance gates. Окончательное завершение этапа требует post-commit benchmark report.
+- Статус: принят и реализован в corrective 7G.4; Cranelift выбран как production candidate для 7G.5, safe interpreter отклонён как production candidate по performance gates. Commit-bound verdict и measurements зафиксированы в stage report 7G.4.
 - Дата: 2026-12-13.
 - Связанные документы: `SPEC.md` 0.22.0 §5.10, §5.20, §9 (7G.4), §10.2; source-first спека §3–§5, §7–§9; ADR 0004, 0005, 0009, 0021, 0027, 0029, 0030, 0035, 0037 и 0038.
 
@@ -121,28 +121,30 @@ Performance methodology соответствует ADR 0037:
 
 ## Backend verdict
 
-Working-tree spike на базе `0a5f947ce600c7b6f97a88f67400e8c728977096` выполнен на AMD Ryzen 9 7945HX, Linux x86-64, Rust 1.99.1, 48 kHz/128 frames. Все 14 workload/mode groups прошли native/VM/safe/compiled bitwise parity; generated/state/error/resource/allocation suites прошли в debug/release.
+Commit-bound spike выполнен на `6f926b0c70602342e3e613e6e1dce4e41da95bdf`; backend benchmark начался с clean tree. Reference host — AMD Ryzen 9 7945HX, Linux x86-64, Rust 1.99.1, 48 kHz/128 frames. Все 28 workload/mode groups прошли native/VM/safe/compiled bitwise parity; generated/state/error/PCM/resource/allocation suites прошли в debug/release.
 
-**Safe interpreter отклонён как production candidate.** Aggregate block time против source VM изменился на −62.103% improvement в `None` и −74.175% в `Baseline`, то есть interpreter стал медленнее вместо требуемых не менее 25% улучшения. Он также не проходит absolute stress и существенно медленнее на `gain`/`mix`/simple paths. Safe executor остаётся experimental IR consumer и test oracle, но не выбран для supported production execution.
+**Safe interpreter отклонён как production candidate.** Aggregate block time против source VM изменился на −58.977% improvement в `None` и −79.502% в `Baseline`, то есть interpreter стал медленнее вместо требуемых не менее 25% улучшения. Он также не проходит absolute stress и существенно медленнее на `gain`/`mix`/simple paths. Safe executor остаётся experimental IR consumer и test oracle, но не выбран для supported production execution.
 
-**Cranelift выбран как candidate для 7G.5.** Aggregate block improvement против source VM — 92.289% в `None` и 92.093% в `Baseline`. На `source_dsp_stress_16`:
+**Cranelift выбран как candidate для 7G.5.** Aggregate block improvement против source VM — 92.391% в `None` и 91.959% в `Baseline`. На `source_dsp_stress_16`:
 
 | Mode | Backend | p50 µs | p95 µs | p99 µs | Offline 200 ms µs | Absolute budget |
 |---|---|---:|---:|---:|---:|---|
-| `None` | VM | 2900.586 | 3246.091 | 3829.058 | 210659.887 | fail |
-| `None` | safe | 4675.609 | 5031.801 | 5207.523 | 357435.869 | fail |
-| `None` | compiled | 216.090 | 261.207 | 311.074 | 16228.095 | pass |
-| `Baseline` | VM | 2666.689 | 2920.774 | 3198.603 | 214260.061 | fail |
-| `Baseline` | safe | 4878.643 | 5310.824 | 5455.674 | 365463.626 | fail |
-| `Baseline` | compiled | 214.903 | 258.833 | 270.706 | 16407.395 | pass |
+| `None` | VM | 5638.507 | 6434.000 | 7345.850 | 438424.843 | fail |
+| `None` | safe | 9184.994 | 10073.099 | 10342.617 | 689441.665 | fail |
+| `None` | compiled | 432.179 | 473.735 | 517.665 | 32001.446 | pass |
+| `Baseline` | VM | 5560.155 | 6292.723 | 6835.321 | 414731.886 | fail |
+| `Baseline` | safe | 9668.240 | 10417.431 | 10683.388 | 740251.164 | fail |
+| `Baseline` | compiled | 422.682 | 474.923 | 587.717 | 32211.639 | pass |
 
-Hard-stress A/A прошёл 5% для всех VM/safe/compiled в обоих modes. Compiled/native stress ratio — +12.377% в `None` и +53.993% в `Baseline`: diagnostic 5% native target не достигнут, особенно после native baseline optimization. ADR 0037 допускает выбор по correctness и absolute headroom; это не разрешает deletion и не скрывает native ceiling.
+Compiled и safe hard-stress A/A прошли 5% в обоих modes. Reference VM `None` получил 6.009% block A/A и не является accepted baseline; VM `Baseline` A/A валиден. Compiled candidate measurements и оба absolute stress results валидны без изменения thresholds.
 
-Stress compile/create costs остаются явными: source compile 67.961/77.433 ms, IR lowering 25.081/26.231 ms, Cranelift compile 33.408/30.724 ms, compiled state creation 9.477/9.843 ms для `None`/`Baseline`; machine code — 64 128 bytes, safe working memory — 50 644/51 416 bytes. Executable/FFI/dependency/target costs принимаются только для изолированного candidate; supported Engine configuration и fallback оформляются в 7G.5.
+Compiled/native stress ratio — +20.181% в `None` и +58.312% в `Baseline`: diagnostic 5% native target не достигнут, особенно после native baseline optimization. ADR 0037 допускает выбор по correctness и absolute headroom; это не разрешает deletion и не скрывает native ceiling.
 
-Четыре simple A/A comparisons превысили 5%: `gain/None/compiled` block, `mix/None/safe` block/offline, `mix/None/compiled` offline и `mix/Baseline/safe` block. Они не используются как accepted simple-path baseline. Migration benchmark независимо прошёл 13/13 parity, но только 4/26 A/A comparisons прошли все 5% thresholds; accepted same-source baseline не установлен.
+Stress compile/create costs остаются явными: source compile 135.250/147.740 ms, IR lowering 47.625/49.959 ms, Cranelift compile 61.999/57.836 ms, compiled state creation 19.297/19.188 ms для `None`/`Baseline`; machine code — 64 128 bytes, safe working memory — 50 644/51 416 bytes. Executable/FFI/dependency/target costs принимаются только для изолированного candidate; supported Engine configuration и fallback оформляются в 7G.5.
 
-Working-tree numbers являются decision-spike evidence, а не окончательной commit-bound приёмкой. Post-commit повтор обязан подтвердить verdict либо явно зафиксировать changed/no-go результат. Reference VM сохраняется как portability fallback и execution oracle; production default, canonical migration, native deletion и 8A этим verdict не изменяются.
+Три simple A/A comparisons превысили 5%: `gain/None/safe` offline 10.193%, `gain/None/compiled` block 12.612% и `mix/None/safe` offline 5.686%. Они не используются как accepted simple-path baseline. Migration benchmark независимо прошёл 13/13 parity, но только 6/26 A/A comparisons прошли все 5% thresholds; accepted same-source baseline не установлен. Migration начался с одним untracked test-only `host_contract.rs`, созданным после clean backend start; production source и measured binary не менялись.
+
+Reference VM сохраняется как portability fallback и execution oracle. Production default, canonical migration, native deletion и 8A этим verdict не изменяются. 7G.5 должен реализовать explicit supported configuration/fallback и заново пройти canonical-source absolute/same-source gates перед 7G.6.
 
 ## Последствия
 

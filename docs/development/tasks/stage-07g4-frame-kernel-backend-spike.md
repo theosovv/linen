@@ -1,6 +1,6 @@
 # Corrective 7G.4 — `FrameKernelIr` и backend decision spike
 
-- Статус: реализация, full debug/release/static DoD и working-tree backend verdict завершены; ожидаются локальный commit и post-commit measurements.
+- Статус: завершено 2026-12-13; полный DoD и commit-bound Cranelift verdict приняты, следующий этап только 7G.5.
 - Основной stage document: `docs/development/stages/stage-07g4-frame-kernel-backend-spike.md`.
 - Источники: `SPEC.md` 0.22.0 §5.20, §9 (7G.4), §10.2; source-first спека §5, §7.5, §8.4, §9; ADR 0036.
 
@@ -64,7 +64,7 @@ Expected не вызывает проверяемую implementation. Audio pari
 - [x] `source_dsp_stress_16` и hard/simple benchmarks публикуют absolute timings, p50/p95/p99, compile/create, A/A, parity и resource deltas.
 - [x] ADR 0036 содержит evidence-based Cranelift candidate для 7G.5; safe candidate отклонён, ни один spike не является production default.
 - [x] Полный debug/release/general/compatibility/differential/properties/allocation/static/doctest/rustdoc набор зелёный.
-- [ ] Финальный локальный commit создан без push; benchmarks повторены на нём, report и current-state docs содержат фактические результаты.
+- [x] Финальный локальный commit `6f926b0c70602342e3e613e6e1dce4e41da95bdf` создан без push; backend benchmark повторён с clean start, migration limitations и фактические результаты записаны.
 
 ## Обязательные команды
 
@@ -94,4 +94,4 @@ git diff --check
 
 ## Отчёт об исполнении
 
-Заполняется по факту в основном stage document. До завершения проверок и post-commit measurements этап не считается завершённым.
+Завершено. `FrameKernelIr`, safe interpreter и отдельный Cranelift candidate проходят общий fixed/generated/state/PCM/resource/allocation corpus. Root debug/release — по **552 tests**, Cranelift — по **14 tests**, 0 failed/ignored. Commit-bound Cranelift stress проходит absolute budgets в `None`/`Baseline`; safe production candidate отклонён. Полный diff, defects, timings, A/A limitations и post-commit reporting delta находятся в основном stage document 7G.4. Следующий этап — только 7G.5.
