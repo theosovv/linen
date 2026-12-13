@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use super::{AudioRegister, Bytecode, BytecodeVerifyError, Instruction, Operand, OutputLayout};
+use super::{
+    AudioRegister, Bytecode, BytecodeVerifyError, FeedbackOperand, GroupOperand, Instruction,
+    Operand, OutputLayout,
+};
 
 #[derive(Clone, Copy)]
 struct Lifetime {
@@ -18,6 +21,22 @@ fn read_register(lifetimes: &mut [Option<Lifetime>], register: AudioRegister, in
 fn read_operand(lifetimes: &mut [Option<Lifetime>], operand: Operand, instruction: usize) {
     if let Operand::Audio(register) = operand {
         read_register(lifetimes, register, instruction);
+    }
+}
+
+fn read_feedback_operand(
+    lifetimes: &mut [Option<Lifetime>],
+    operand: FeedbackOperand,
+    instruction: usize,
+) {
+    if let FeedbackOperand::Audio(operand) = operand {
+        read_operand(lifetimes, operand, instruction);
+    }
+}
+
+fn define_group_dst(lifetimes: &mut [Option<Lifetime>], dst: GroupOperand, instruction: usize) {
+    if let GroupOperand::Audio(register) = dst {
+        define_register(lifetimes, register, instruction);
     }
 }
 
@@ -172,6 +191,23 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWideWrite { .. }
             | Instruction::FeedbackWordRead { .. }
             | Instruction::FeedbackWordWrite { .. } => {}
+            Instruction::FeedbackGroupRead { dst, .. } => {
+                define_group_dst(&mut lifetimes, *dst, index);
+            }
+            Instruction::FeedbackGroupWrite { dst, value, .. } => {
+                read_feedback_operand(&mut lifetimes, *value, index);
+                define_group_dst(&mut lifetimes, *dst, index);
+            }
+            Instruction::FeedbackGroupCommit {
+                fields, outputs, ..
+            } => {
+                for output in outputs {
+                    read_feedback_operand(&mut lifetimes, *output, index);
+                }
+                for field in fields {
+                    read_feedback_operand(&mut lifetimes, field.value, index);
+                }
+            }
             Instruction::LazySelect { .. } => {}
             Instruction::SetOutput { src } => {
                 read_register(&mut lifetimes, *src, index);
@@ -198,6 +234,19 @@ fn remap_instruction(
     let operand = |operand| match operand {
         Operand::Scalar(scalar) => Operand::Scalar(scalar),
         Operand::Audio(audio) => Operand::Audio(register(audio)),
+    };
+    let feedback_operand = |value| match value {
+        FeedbackOperand::Audio(value) => FeedbackOperand::Audio(operand(value)),
+        FeedbackOperand::Wide(register) => FeedbackOperand::Wide(register),
+        FeedbackOperand::Word(register) => FeedbackOperand::Word(register),
+        FeedbackOperand::Predicate(register) => FeedbackOperand::Predicate(register),
+    };
+    let group_dst = |dst| match dst {
+        GroupOperand::Audio(audio) => GroupOperand::Audio(register(audio)),
+        GroupOperand::Scalar(scalar) => GroupOperand::Scalar(scalar),
+        GroupOperand::Wide(wide) => GroupOperand::Wide(wide),
+        GroupOperand::Word(word) => GroupOperand::Word(word),
+        GroupOperand::Predicate(predicate) => GroupOperand::Predicate(predicate),
     };
 
     match instruction {
@@ -392,6 +441,50 @@ fn remap_instruction(
             dst: *dst,
             lhs: operand(*lhs),
             rhs: operand(*rhs),
+        },
+        Instruction::FeedbackGroupRead {
+            group,
+            field,
+            dst,
+            initial,
+            state,
+        } => Instruction::FeedbackGroupRead {
+            group: *group,
+            field: *field,
+            dst: group_dst(*dst),
+            initial: *initial,
+            state: *state,
+        },
+        Instruction::FeedbackGroupWrite {
+            group,
+            field,
+            dst,
+            value,
+            state,
+        } => Instruction::FeedbackGroupWrite {
+            group: *group,
+            field: *field,
+            dst: group_dst(*dst),
+            value: feedback_operand(*value),
+            state: *state,
+        },
+        Instruction::FeedbackGroupCommit {
+            group,
+            fields,
+            outputs,
+        } => Instruction::FeedbackGroupCommit {
+            group: *group,
+            fields: fields
+                .iter()
+                .map(|field| super::FeedbackGroupField {
+                    state: field.state,
+                    value: feedback_operand(field.value),
+                })
+                .collect(),
+            outputs: outputs
+                .iter()
+                .map(|output| feedback_operand(*output))
+                .collect(),
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),

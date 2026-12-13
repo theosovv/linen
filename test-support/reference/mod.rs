@@ -483,6 +483,9 @@ fn lower_expr(
         TypedExprKind::Bool(_) | TypedExprKind::U64(_) | TypedExprKind::LiftFloatToSig64(_) => {
             panic!("stage 7G typed execution uses the dedicated migration oracle")
         }
+        TypedExprKind::RecordFeedback { .. } | TypedExprKind::Step { .. } => {
+            panic!("stage 7G.3 record feedback uses the dedicated atomic state oracle")
+        }
         TypedExprKind::Record { .. }
         | TypedExprKind::Variant { .. }
         | TypedExprKind::FieldAccess { .. }

@@ -6,8 +6,10 @@ use std::{
 
 use crate::{
     SourceMap,
-    bytecode::{Instruction, Operand, OutputLayout},
-    ir::NodeOrigin,
+    bytecode::{
+        FeedbackGroupField, FeedbackInitial, FeedbackOperand, Instruction, Operand, OutputLayout,
+    },
+    ir::{NodeOrigin, StateGroupId},
 };
 
 use super::{
@@ -86,6 +88,13 @@ pub enum BytecodeVerifyError {
         state: StateId,
     },
     MissingFeedbackWrite(StateId),
+    InvalidFeedbackGroup {
+        instruction: usize,
+        group: StateGroupId,
+    },
+    MissingFeedbackGroupCommit {
+        group: StateGroupId,
+    },
     MissingState(StateId),
     InvalidNoiseStream {
         instruction: usize,
@@ -371,6 +380,50 @@ fn check_group_dst(
     }
 }
 
+#[derive(Clone, Copy)]
+struct FeedbackRegisters<'a> {
+    scalar: &'a BTreeSet<usize>,
+    audio: &'a BTreeSet<usize>,
+    wide: &'a BTreeSet<usize>,
+    word: &'a BTreeSet<usize>,
+    predicate: &'a BTreeSet<usize>,
+}
+
+fn check_feedback_operand(
+    bytecode: &Bytecode,
+    registers: FeedbackRegisters<'_>,
+    instruction: usize,
+    operand: FeedbackOperand,
+) -> Result<(), BytecodeVerifyError> {
+    match operand {
+        FeedbackOperand::Audio(operand) => check_operand(
+            bytecode,
+            registers.scalar,
+            registers.audio,
+            instruction,
+            operand,
+        ),
+        FeedbackOperand::Wide(register) => {
+            check_wide(bytecode, registers.wide, instruction, register)
+        }
+        FeedbackOperand::Word(register) => {
+            check_word(bytecode, registers.word, instruction, register)
+        }
+        FeedbackOperand::Predicate(register) => {
+            check_predicate(bytecode, registers.predicate, instruction, register)
+        }
+    }
+}
+
+fn materialized_feedback_operand(dst: GroupOperand) -> Option<FeedbackOperand> {
+    match dst {
+        GroupOperand::Audio(register) => Some(FeedbackOperand::Audio(Operand::Audio(register))),
+        GroupOperand::Wide(register) => Some(FeedbackOperand::Wide(register)),
+        GroupOperand::Word(register) => Some(FeedbackOperand::Word(register)),
+        GroupOperand::Scalar(_) | GroupOperand::Predicate(_) => None,
+    }
+}
+
 pub(crate) fn lazy_instruction_is_pure(instruction: &Instruction) -> bool {
     matches!(
         instruction,
@@ -552,6 +605,8 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         | Instruction::CompareAudio { dst, .. }
         | Instruction::CompareWord { dst, .. } => Some(GroupOperand::Predicate(*dst)),
         Instruction::LazySelect { dst, .. } => Some(*dst),
+        Instruction::FeedbackGroupRead { dst, .. }
+        | Instruction::FeedbackGroupWrite { dst, .. } => Some(*dst),
         _ => None,
     }
 }
@@ -601,6 +656,14 @@ fn initialize_instruction_outputs(
     }
 }
 
+#[derive(Default)]
+struct BytecodeGroupProtocol {
+    reads: BTreeMap<usize, StateId>,
+    writes: BTreeMap<usize, (StateId, GroupOperand)>,
+    commits: Vec<(usize, Vec<FeedbackGroupField>)>,
+    commit_position: Option<usize>,
+}
+
 pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     verify_with_initializers(bytecode, &RegisterInitialization::default())
 }
@@ -620,6 +683,8 @@ fn verify_with_initializers(
     let mut wide_feedback_reads = Vec::new();
     let mut word_feedback_reads = Vec::new();
     let mut feedback_writes = Vec::new();
+    let mut groups: BTreeMap<StateGroupId, BytecodeGroupProtocol> = BTreeMap::new();
+    let mut group_states = BTreeMap::new();
     let mut delay_buffer_bytes = 0_usize;
 
     check_output_registers(bytecode)?;
@@ -1201,6 +1266,182 @@ fn verify_with_initializers(
                 feedback_writes.push(state.index());
                 word_initialized.insert(dst.index());
             }
+            Instruction::FeedbackGroupRead {
+                group,
+                field,
+                dst,
+                initial,
+                state,
+            } => {
+                let protocol = groups.entry(*group).or_default();
+                if protocol.commit_position.is_some()
+                    || *field != protocol.reads.len()
+                    || materialized_feedback_operand(*dst).is_none()
+                {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                check_group_dst(bytecode, instruction_index, *dst)?;
+                let type_matches = matches!(
+                    (dst, initial),
+                    (GroupOperand::Audio(_), FeedbackInitial::Audio(_))
+                        | (GroupOperand::Wide(_), FeedbackInitial::Wide(_))
+                        | (GroupOperand::Word(_), FeedbackInitial::Word(_))
+                );
+                if !type_matches {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                let finite = match initial {
+                    FeedbackInitial::Audio(value) => value.is_finite(),
+                    FeedbackInitial::Wide(value) => value.is_finite(),
+                    FeedbackInitial::Word(_) => true,
+                };
+                if !finite {
+                    return Err(BytecodeVerifyError::NonFiniteFeedbackInitial {
+                        instruction: instruction_index,
+                    });
+                }
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                if protocol.reads.insert(*field, *state).is_some() {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                group_states.insert(state.index(), (*group, *field, *dst));
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::FeedbackGroupWrite {
+                group,
+                field,
+                dst,
+                value,
+                state,
+            } => {
+                let protocol = groups.entry(*group).or_default();
+                if protocol.commit_position.is_some()
+                    || *field != protocol.writes.len()
+                    || materialized_feedback_operand(*dst).is_none()
+                    || !matches!(
+                        (materialized_feedback_operand(*dst), value),
+                        (Some(FeedbackOperand::Audio(_)), FeedbackOperand::Audio(_))
+                            | (Some(FeedbackOperand::Wide(_)), FeedbackOperand::Wide(_))
+                            | (Some(FeedbackOperand::Word(_)), FeedbackOperand::Word(_))
+                    )
+                {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                check_group_dst(bytecode, instruction_index, *dst)?;
+                let registers = FeedbackRegisters {
+                    scalar: &scalar_initialized,
+                    audio: &audio_initialized,
+                    wide: &wide_initialized,
+                    word: &word_initialized,
+                    predicate: &predicate_initialized,
+                };
+                check_feedback_operand(bytecode, registers, instruction_index, *value)?;
+                let state_matches = group_states.get(&state.index()).is_some_and(
+                    |(read_group, read_field, read_dst)| {
+                        read_group == group
+                            && read_field == field
+                            && std::mem::discriminant(read_dst) == std::mem::discriminant(dst)
+                    },
+                );
+                if !state_matches {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                if protocol.writes.insert(*field, (*state, *dst)).is_some() {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::FeedbackGroupCommit {
+                group,
+                fields,
+                outputs,
+            } => {
+                let protocol = groups.entry(*group).or_default();
+                if protocol.commit_position.is_some() || fields.is_empty() || outputs.is_empty() {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                let registers = FeedbackRegisters {
+                    scalar: &scalar_initialized,
+                    audio: &audio_initialized,
+                    wide: &wide_initialized,
+                    word: &word_initialized,
+                    predicate: &predicate_initialized,
+                };
+                for output in outputs {
+                    check_feedback_operand(bytecode, registers, instruction_index, *output)?;
+                }
+                if protocol.reads.len() != fields.len() || protocol.writes.len() != fields.len() {
+                    return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                        instruction: instruction_index,
+                        group: *group,
+                    });
+                }
+                for (field_index, field) in fields.iter().enumerate() {
+                    let state_matches = group_states.get(&field.state.index()).is_some_and(
+                        |(read_group, read_field, _)| {
+                            read_group == group && *read_field == field_index
+                        },
+                    );
+                    if !state_matches {
+                        return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                            instruction: instruction_index,
+                            group: *group,
+                        });
+                    }
+                    check_feedback_operand(bytecode, registers, instruction_index, field.value)?;
+                    let Some((write_state, write_dst)) = protocol.writes.get(&field_index) else {
+                        return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                            instruction: instruction_index,
+                            group: *group,
+                        });
+                    };
+                    if *write_state != field.state
+                        || materialized_feedback_operand(*write_dst) != Some(field.value)
+                    {
+                        return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                            instruction: instruction_index,
+                            group: *group,
+                        });
+                    }
+                }
+                protocol.commits.push((instruction_index, fields.clone()));
+                protocol.commit_position = Some(instruction_index);
+            }
             Instruction::LazySelect {
                 condition,
                 dst,
@@ -1272,6 +1513,28 @@ fn verify_with_initializers(
                 audio_initialized.insert(left.index());
                 audio_initialized.insert(right.index());
             }
+        }
+    }
+
+    for (expected, (group, protocol)) in groups.iter().enumerate() {
+        if group.index() != expected {
+            return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                instruction: protocol
+                    .commits
+                    .first()
+                    .map(|(instruction, _)| *instruction)
+                    .unwrap_or(0),
+                group: *group,
+            });
+        }
+        let Some(_) = protocol.commits.first() else {
+            return Err(BytecodeVerifyError::MissingFeedbackGroupCommit { group: *group });
+        };
+        if protocol.commits.len() != 1 {
+            return Err(BytecodeVerifyError::InvalidFeedbackGroup {
+                instruction: protocol.commits[1].0,
+                group: *group,
+            });
         }
     }
 

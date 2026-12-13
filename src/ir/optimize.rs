@@ -76,7 +76,8 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::SawPolyblep(input)
         | NodeOp::SquarePolyblep(input)
         | NodeOp::Triangle(input)
-        | NodeOp::FeedbackRead { initial: input } => visit(*input),
+        | NodeOp::FeedbackRead { initial: input }
+        | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
         | NodeOp::Compare { left, right, .. }
@@ -97,6 +98,17 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         } => {
             visit(*left);
             visit(*right);
+        }
+        NodeOp::FeedbackGroupWrite { state, value, .. } => {
+            visit(*state);
+            visit(*value);
+        }
+        NodeOp::FeedbackGroupCommit {
+            fields, outputs, ..
+        } => {
+            for input in fields.iter().chain(outputs) {
+                visit(*input);
+            }
         }
         NodeOp::Select {
             condition,
@@ -233,6 +245,41 @@ pub(crate) fn remap_op(
         NodeOp::FeedbackWrite { state, value } => NodeOp::FeedbackWrite {
             state: remap(*state)?,
             value: remap(*value)?,
+        },
+        NodeOp::FeedbackGroupRead {
+            group,
+            field,
+            initial,
+        } => NodeOp::FeedbackGroupRead {
+            group: *group,
+            field: *field,
+            initial: remap(*initial)?,
+        },
+        NodeOp::FeedbackGroupWrite {
+            group,
+            field,
+            state,
+            value,
+        } => NodeOp::FeedbackGroupWrite {
+            group: *group,
+            field: *field,
+            state: remap(*state)?,
+            value: remap(*value)?,
+        },
+        NodeOp::FeedbackGroupCommit {
+            group,
+            fields,
+            outputs,
+        } => NodeOp::FeedbackGroupCommit {
+            group: *group,
+            fields: fields
+                .iter()
+                .map(|field| remap(*field))
+                .collect::<Result<_, _>>()?,
+            outputs: outputs
+                .iter()
+                .map(|output| remap(*output))
+                .collect::<Result<_, _>>()?,
         },
     };
     Ok(remapped)

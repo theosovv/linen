@@ -1,4 +1,4 @@
-use crate::ir::{CompareOp, NodeOrigin, RandomStreamId, WordOp};
+use crate::ir::{CompareOp, NodeOrigin, RandomStreamId, StateGroupId, WordOp};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ScalarRegister(usize);
@@ -92,6 +92,27 @@ pub struct LazyBlock {
     pub instructions: Vec<Instruction>,
     pub origins: Vec<NodeOrigin>,
     pub output: GroupOperand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FeedbackOperand {
+    Audio(Operand),
+    Wide(WideRegister),
+    Word(WordRegister),
+    Predicate(PredicateRegister),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FeedbackInitial {
+    Audio(f32),
+    Wide(f64),
+    Word(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FeedbackGroupField {
+    pub state: StateId,
+    pub value: FeedbackOperand,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -415,6 +436,25 @@ pub enum Instruction {
         dst: WordRegister,
         value: WordRegister,
         state: StateId,
+    },
+    FeedbackGroupRead {
+        group: StateGroupId,
+        field: usize,
+        dst: GroupOperand,
+        initial: FeedbackInitial,
+        state: StateId,
+    },
+    FeedbackGroupWrite {
+        group: StateGroupId,
+        field: usize,
+        dst: GroupOperand,
+        value: FeedbackOperand,
+        state: StateId,
+    },
+    FeedbackGroupCommit {
+        group: StateGroupId,
+        fields: Vec<FeedbackGroupField>,
+        outputs: Vec<FeedbackOperand>,
     },
     LazySelect {
         condition: PredicateRegister,

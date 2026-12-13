@@ -199,3 +199,19 @@ Source modules `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln` 
 Compile и Engine creation измерялись отдельно от VM-only и `CompiledProgram → Engine → WAV`: source compile median составил 54.616–251.709 µs, native 7.123–11.874 µs; source create 2.374–10.686 µs, native 1.188–2.375 µs. Полный CSV с per-algorithm compile/create/resource counts воспроизводится `LINEN_MIGRATION_BENCH=1 cargo bench --bench migration --locked`.
 
 Все source alternatives сохраняют explicit A/B imports и independent acceptance. Native production paths, descriptors и old unqualified programs не удалены. RBJ может быть пересмотрен только после отдельного atomic multi-state contract либо оставлен native по этой причине.
+
+
+## 7. Corrective 7G.3 — RBJ candidate acceptance
+
+`SPEC.md` 0.21.0 и ADR 0038 заменяют historical RBJ deferral реальным dual implementation: `stdlib/filters.ln::biquad_lowpass` использует четыре `Sig64` histories и atomic record feedback. Native builtin и `stdlib/native/filters.ln` сохранены; old unqualified calls работают. Независимый test-only oracle находится в `test-support/reference/record.rs` и не вызывает production DSP.
+
+Source/native samples совпадают bitwise на impulse, high-Q long render и dynamic zero/Nyquist/above-Nyquist histories; independent transcendental comparison сохраняет прежний `2e-5 + 2e-5*abs(expected)` tolerance. Input/cutoff/q diagnostics, checked output/narrow, каждый failed history field, reset, partitions, repeated CLI processes, exact/over VM resources и zero steady-state allocations прошли.
+
+Working-tree benchmark 2026-12-13 на базе `d301ccb`, Linux x86_64, AMD Ryzen 9 7945HX, Rust 1.99.1, 48 kHz/128 frames, 5 warmup + 31 measured series:
+
+| Mode | Source VM µs/block | Native VM µs/block | Source E2E µs/200 ms | Native E2E µs/200 ms | Source/native VM |
+|---|---:|---:|---:|---:|---:|
+| `None` | 77.768 | 7.189 | 6359.193 | 594.839 | +981.806% |
+| `Baseline` | 71.730 | 5.649 | 5618.316 | 490.356 | +1169.787% |
+
+Source Baseline compile/create — 472.546/10.686 µs; absolute VM time — 2.689867% 128-frame block interval. Все 13 workloads прошли WAV parity. A/A RBJ превысил 5% (`None` VM 12.617%, `Baseline` E2E 7.192%), поэтому benchmark не является accepted same-source baseline. **Решение 7G.3: source candidate принят по correctness/resource gates, native RBJ retained canonical; canonical migration отложена в 7G.5, deletion — в 7G.6.**

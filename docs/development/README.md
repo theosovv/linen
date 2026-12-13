@@ -47,7 +47,9 @@ Post-review pre-7E corrective завершён по `SPEC.md` 0.15.1. Partially-
 
 **Corrective 7G.1 остановлен для аудита.** Lazy pure regions и fused blocks реализованы как эксперимент, но performance gate не пройден. Незавершённый record feedback удалён, RBJ и native deletion не реализованы. Подход, measurements и вопросы для обсуждения находятся в [`stage 7G.1`](stages/stage-07g1-source-execution-and-native-removal.md).
 
-**Corrective 7G.2 завершён по `SPEC.md` 0.20.0 и ADR 0035/0037.** `FusedBlock` и nested executor удалены; lazy pure regions прошли отдельную semantic/verifier/generated приёмку с regression fixes для destination/branch types, branch-local initialization и nested origins. Debug/release all-targets — по **5 library unit + 10 allocation + 496 остальных integration = 511**, 0 failed/ignored. Benchmark зафиксировал absolute timings и 12/12 parity; 10/24 A/A comparisons прошли все 5% diagnostic thresholds, поэтому accepted performance baseline не заявлен. Отчёты: [`task 7G.2`](tasks/stage-07g2-cleanup-semantic-stabilization.md), [`stage 7G.2`](stages/stage-07g2-cleanup-semantic-stabilization.md). Следующий этап — только 7G.3.
+**Corrective 7G.2 завершён по `SPEC.md` 0.20.0 и ADR 0035/0037.** `FusedBlock` и nested executor удалены; lazy pure regions прошли отдельную semantic/verifier/generated приёмку с regression fixes для destination/branch types, branch-local initialization и nested origins. Debug/release all-targets — по **5 library unit + 10 allocation + 496 остальных integration = 511**, 0 failed/ignored. Benchmark зафиксировал absolute timings и 12/12 parity; 10/24 A/A comparisons прошли все 5% diagnostic thresholds, поэтому accepted performance baseline не заявлен. Отчёты: [`task 7G.2`](tasks/stage-07g2-cleanup-semantic-stabilization.md), [`stage 7G.2`](stages/stage-07g2-cleanup-semantic-stabilization.md).
+
+**Corrective 7G.3 завершён по `SPEC.md` 0.21.0 и ADR 0038.** Nonempty flat record State, terminal `step(output, next)`, structured output, atomic typed group commit и source RBJ candidate реализованы; native baseline сохранён. Debug/release all-targets — по **6 library unit + 11 allocation + 515 остальных integration = 532**, 0 failed/ignored. Benchmark имеет 13/13 parity, но A/A превысил 5%, поэтому accepted same-source baseline не заявлен. Документы: [`task 7G.3`](tasks/stage-07g3-atomic-record-feedback-source-rbj.md), [`stage 7G.3`](stages/stage-07g3-atomic-record-feedback-source-rbj.md). Следующий этап — только 7G.4.
 
 Roadmap: **7A–7G → 7G.2 cleanup → 7G.3 record/RBJ → 7G.4 kernel/backend → 7G.5 production/canonical source → 7G.6 deletion/pre-8A → 8A–8D → 9A–9C → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Точный нормативный план находится только в `SPEC.md`; здесь он не дублируется подробно.
 
@@ -62,7 +64,7 @@ Roadmap: **7A–7G → 7G.2 cleanup → 7G.3 record/RBJ → 7G.4 kernel/backend 
 - [этап 7A](stages/stage-07a-minimal-modules.md), [этап 7B](stages/stage-07b-structured-graph-construction.md), [этап 7C](stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1](stages/stage-07c1-canonical-stdlib-provider.md);
 - [этап 7D](stages/stage-07d-executable-engine-offline-host.md);
 - [этап 7E](stages/stage-07e-minimal-realtime-output.md);
-- [этап 7F](stages/stage-07f-baseline-optimizer.md), [этап 7G](stages/stage-07g-dual-source-dsp-migration.md), [corrective 7G.2](stages/stage-07g2-cleanup-semantic-stabilization.md);
+- [этап 7F](stages/stage-07f-baseline-optimizer.md), [этап 7G](stages/stage-07g-dual-source-dsp-migration.md), [corrective 7G.2](stages/stage-07g2-cleanup-semantic-stabilization.md), [corrective 7G.3](stages/stage-07g3-atomic-record-feedback-source-rbj.md);
 - [post-review pre-7E corrective](stages/stage-pre-7e-corrective.md).
 
 ## Цикл работы

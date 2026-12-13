@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     SourceSpan,
     ir::{
-        CallOrigin, CompareOp, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, ValueType, WordOp,
+        CallOrigin, CompareOp, Node, NodeId, NodeOp, NodeOrigin, RandomStreamId, StateGroupId,
+        ValueType, WordOp,
     },
     module::ModuleId,
     sema::{
@@ -54,6 +55,7 @@ struct Lowering<'a> {
     call_stack: Vec<CallOrigin>,
     modules: Option<ModuleLowering<'a>>,
     sample_rate: u32,
+    next_feedback_group: usize,
 }
 
 fn push_node(
@@ -270,6 +272,160 @@ fn lower_feedback(
     restore_bindings(lowering, vec![(id, previous)]);
 
     write
+}
+
+fn record_value_type(ty: Type) -> ValueType {
+    match ty {
+        Type::Sig => ValueType::Sig,
+        Type::Sig64 => ValueType::Sig64,
+        Type::U64 => ValueType::U64,
+        _ => panic!("checked record feedback state must be numeric"),
+    }
+}
+
+fn push_group_output_nodes(value: &LoweredValue, outputs: &mut Vec<NodeId>) {
+    match value {
+        LoweredValue::Node(id) => outputs.push(*id),
+        LoweredValue::Record { fields, .. } => {
+            for (_, value) in fields {
+                push_group_output_nodes(value, outputs);
+            }
+        }
+        LoweredValue::Variant { .. } => panic!("record feedback output cannot be a variant"),
+    }
+}
+
+fn lower_record_feedback(
+    value: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let TypedExprKind::RecordFeedback {
+        id,
+        record,
+        fields,
+        initial,
+        body,
+        ..
+    } = &value.kind
+    else {
+        panic!("record feedback expression was required");
+    };
+    let group = StateGroupId::new(lowering.next_feedback_group);
+    lowering.next_feedback_group += 1;
+    let TypedExprKind::Record {
+        fields: initial_fields,
+        ..
+    } = &initial.kind
+    else {
+        panic!("checked record feedback initial must remain a constructor");
+    };
+    let mut initial_values = Vec::with_capacity(initial_fields.len());
+    for field in initial_fields {
+        let initial_expression = match &field.value.kind {
+            TypedExprKind::LiftFloatToSig(inner) | TypedExprKind::LiftFloatToSig64(inner) => inner,
+            _ => &field.value,
+        };
+        initial_values.push((
+            field.field,
+            lower_expr(initial_expression, program, lowering),
+        ));
+    }
+
+    let mut previous_fields = Vec::with_capacity(fields.len());
+    let mut read_states = Vec::with_capacity(fields.len());
+    for (field_index, field) in fields.iter().enumerate() {
+        let initial = initial_values
+            .iter()
+            .find(|(id, _)| *id == field.id)
+            .expect("checked initial must contain every state field")
+            .1
+            .clone()
+            .into_node();
+        let read = push_node(
+            lowering,
+            NodeOp::FeedbackGroupRead {
+                group,
+                field: field_index,
+                initial,
+            },
+            record_value_type(field.ty),
+            value.span,
+        );
+        previous_fields.push((field.id, LoweredValue::Node(read)));
+        read_states.push(read);
+    }
+
+    let mut saved = vec![(
+        *id,
+        lowering.bindings.insert(
+            *id,
+            LoweredValue::Record {
+                record: *record,
+                fields: previous_fields,
+            },
+        ),
+    )];
+    let TypedExprKind::Block { bindings, result } = &body.kind else {
+        panic!("checked record feedback body must remain a block");
+    };
+    for binding in bindings {
+        let binding_value = lower_expr(&binding.value, program, lowering);
+        let previous = lowering.bindings.insert(binding.id, binding_value.clone());
+        saved.push((binding.id, previous));
+        push_roots(&binding_value, lowering);
+    }
+    let TypedExprKind::Step { output, next } = &result.kind else {
+        panic!("checked record feedback body must end with step");
+    };
+    let output = lower_expr(output, program, lowering);
+    let next_span = next.span;
+    let next = lower_expr(next, program, lowering);
+    let LoweredValue::Record {
+        record: next_record,
+        fields: next_fields,
+    } = &next
+    else {
+        panic!("checked record feedback next must remain a record");
+    };
+    assert_eq!(*next_record, *record, "checked next state type must match");
+
+    let mut outputs = Vec::new();
+    push_group_output_nodes(&output, &mut outputs);
+    let mut writes = Vec::with_capacity(fields.len());
+    for (field_index, field) in fields.iter().enumerate() {
+        let next_value = next_fields
+            .iter()
+            .find(|(id, _)| *id == field.id)
+            .expect("checked next must contain every state field")
+            .1
+            .clone()
+            .into_node();
+        writes.push(push_node(
+            lowering,
+            NodeOp::FeedbackGroupWrite {
+                group,
+                field: field_index,
+                state: read_states[field_index],
+                value: next_value,
+            },
+            record_value_type(field.ty),
+            next_span,
+        ));
+    }
+    let commit = push_node(
+        lowering,
+        NodeOp::FeedbackGroupCommit {
+            group,
+            fields: writes,
+            outputs,
+        },
+        ValueType::Unit,
+        result.span,
+    );
+    lowering.roots.push(commit);
+    restore_bindings(lowering, saved);
+    output
 }
 
 fn lower_builtin(
@@ -574,6 +730,7 @@ fn lower_lazy_region(
         call_stack: lowering.call_stack.clone(),
         modules: None,
         sample_rate: lowering.sample_rate,
+        next_feedback_group: lowering.next_feedback_group,
     };
     let output = lower_expr(expression, program, &mut nested).into_node();
     LazyRegion {
@@ -874,6 +1031,10 @@ fn bind_lowered_pattern(
 
 fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering) -> LoweredValue {
     match &value.kind {
+        TypedExprKind::RecordFeedback { .. } => lower_record_feedback(value, program, lowering),
+        TypedExprKind::Step { .. } => {
+            panic!("step must be lowered by its enclosing record feedback")
+        }
         TypedExprKind::Record { .. }
         | TypedExprKind::Variant { .. }
         | TypedExprKind::FieldAccess { .. }
@@ -895,6 +1056,9 @@ fn lower_primitive_expr(
     program: &TypedProgram,
     lowering: &mut Lowering,
 ) -> NodeId {
+    if matches!(value.kind, TypedExprKind::RecordFeedback { .. }) {
+        return lower_record_feedback(value, program, lowering).into_node();
+    }
     let ty = match value.ty {
         Type::Float => ValueType::Float,
         Type::Sig => ValueType::Sig,
@@ -1032,6 +1196,12 @@ fn lower_primitive_expr(
             initial,
             body,
         } => lower_feedback(value, *id, initial, body, program, lowering),
+        crate::sema::TypedExprKind::RecordFeedback { .. } => {
+            panic!("record feedback was already lowered")
+        }
+        crate::sema::TypedExprKind::Step { .. } => {
+            panic!("record feedback must be lowered as a structured value")
+        }
         crate::sema::TypedExprKind::Record { .. }
         | crate::sema::TypedExprKind::Variant { .. }
         | crate::sema::TypedExprKind::FieldAccess { .. }
@@ -1077,6 +1247,7 @@ pub fn lower_modules(program: &TypedModuleGraph, sample_rate: u32) -> Graph {
             instantiated: BTreeSet::new(),
         }),
         sample_rate,
+        next_feedback_group: 0,
     };
     ensure_module(program.entry, &entry_program, &mut lowering);
     let output = lowering
@@ -1105,6 +1276,7 @@ pub fn lower(program: &TypedProgram, sample_rate: u32) -> Graph {
         call_stack: Vec::new(),
         modules: None,
         sample_rate,
+        next_feedback_group: 0,
     };
 
     for declaration in &program.declarations {

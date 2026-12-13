@@ -549,3 +549,47 @@ fn spec_10_1_stage7g_typed_source_render_and_reset_have_zero_steady_state_alloca
     let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
     assert_zero_allocations("stage-7G typed source", measurement);
 }
+
+#[test]
+fn spec_10_1_stage7g3_record_feedback_and_source_rbj_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let record = compile(
+        concat!(
+            "type State = { x1: Sig64, x2: Sig64 }; ",
+            "let out = narrow(feedback(previous: State, State { x1: 0, x2: 0 }) { ",
+            "step(previous.x1 + 1, State { x1: previous.x1 + 1, x2: previous.x2 + 1 }) ",
+            "}); render 1ms;"
+        ),
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("record feedback allocation source must compile");
+    let mut vm = create_vm(&record).unwrap();
+    let mut block = vec![0.0; record.config.block_size];
+    let lengths = [1, 7, 2, 128, 3, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("record feedback warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G.3 record feedback", measurement);
+
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; ",
+            "let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;"
+        ),
+    )
+    .unwrap();
+    sources
+        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
+        .unwrap();
+    let rbj = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("source RBJ allocation source must compile");
+    let mut vm = create_vm(&rbj).unwrap();
+    let mut block = vec![0.0; rbj.config.block_size];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("source RBJ warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G.3 source RBJ", measurement);
+}

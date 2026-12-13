@@ -16,6 +16,19 @@ impl NodeId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct StateGroupId(usize);
+
+impl StateGroupId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RandomStreamId(u64);
 
@@ -37,6 +50,7 @@ pub enum ValueType {
     U64,
     Bool,
     Stereo,
+    Unit,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,6 +194,22 @@ pub enum NodeOp {
         state: NodeId,
         value: NodeId,
     },
+    FeedbackGroupRead {
+        group: StateGroupId,
+        field: usize,
+        initial: NodeId,
+    },
+    FeedbackGroupWrite {
+        group: StateGroupId,
+        field: usize,
+        state: NodeId,
+        value: NodeId,
+    },
+    FeedbackGroupCommit {
+        group: StateGroupId,
+        fields: Vec<NodeId>,
+        outputs: Vec<NodeId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -233,8 +263,11 @@ impl NodeOp {
             | Self::OnePoleLowpass { .. }
             | Self::BiquadLowpass { .. }
             | Self::Delay { .. }
-            | Self::FeedbackRead { .. } => OptimizationClass::Stateful,
-            Self::FeedbackWrite { .. } => OptimizationClass::StateMutation,
+            | Self::FeedbackRead { .. }
+            | Self::FeedbackGroupRead { .. } => OptimizationClass::Stateful,
+            Self::FeedbackWrite { .. }
+            | Self::FeedbackGroupWrite { .. }
+            | Self::FeedbackGroupCommit { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -376,12 +409,25 @@ impl NodeOp {
                 for_result(1, state_bytes)
             }
             Self::FeedbackWrite { .. } => for_result(0, 0),
+            Self::FeedbackGroupRead { .. } => {
+                let state_bytes = match result_type {
+                    ValueType::Sig => size_of::<f32>(),
+                    ValueType::Sig64 => size_of::<f64>(),
+                    ValueType::U64 => 2 * size_of::<u64>(),
+                    _ => panic!("verified group feedback has a numeric state type"),
+                };
+                for_result(1, state_bytes)
+            }
+            Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
         };
         let capability = match self {
             Self::Stereo(..) | Self::Pan(..) => RuntimeCapability::Multichannel,
-            Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackWrite { .. } => {
-                RuntimeCapability::Delay
-            }
+            Self::Delay { .. }
+            | Self::FeedbackRead { .. }
+            | Self::FeedbackWrite { .. }
+            | Self::FeedbackGroupRead { .. }
+            | Self::FeedbackGroupWrite { .. }
+            | Self::FeedbackGroupCommit { .. } => RuntimeCapability::Delay,
             _ => RuntimeCapability::CoreAudio,
         };
 

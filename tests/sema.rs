@@ -77,6 +77,25 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
             assert_expression_spans(initial, sources);
             assert_expression_spans(body, sources);
         }
+        TypedExprKind::RecordFeedback {
+            name,
+            fields,
+            initial,
+            body,
+            ..
+        } => {
+            assert_valid_span(name.span, sources);
+            for field in fields {
+                assert_valid_span(field.span, sources);
+                assert_valid_span(field.annotation.span, sources);
+            }
+            assert_expression_spans(initial, sources);
+            assert_expression_spans(body, sources);
+        }
+        TypedExprKind::Step { output, next } => {
+            assert_expression_spans(output, sources);
+            assert_expression_spans(next, sources);
+        }
         TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => {
             for field in fields {
                 assert_valid_span(field.name.span, sources);

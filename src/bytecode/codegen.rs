@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::{
     bytecode::{
-        AudioRegister, BinaryOp, BytecodeVerifyError, GroupOperand, Instruction, LazyBlock,
-        MinMaxOp, Operand, OutputLayout, PredicateRegister, ScalarRegister, StateId, UnaryMathOp,
-        WideRegister, WordRegister,
+        AudioRegister, BinaryOp, BytecodeVerifyError, FeedbackGroupField, FeedbackInitial,
+        FeedbackOperand, GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout,
+        PredicateRegister, ScalarRegister, StateId, UnaryMathOp, WideRegister, WordRegister,
     },
     ir::{
         Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value,
@@ -57,6 +57,7 @@ enum ValueRegisters {
         left: AudioRegister,
         right: AudioRegister,
     },
+    Unit,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -140,6 +141,25 @@ fn audio_operand(registers: ValueRegisters) -> Operand {
         ValueRegisters::Lift { scalar, .. } => Operand::Scalar(scalar),
         ValueRegisters::Audio(register) => Operand::Audio(register),
         _ => panic!("verified audio operand must have scalar or audio representation"),
+    }
+}
+
+fn feedback_operand(ty: ValueType, registers: ValueRegisters) -> FeedbackOperand {
+    match ty {
+        ValueType::Sig => FeedbackOperand::Audio(audio_operand(registers)),
+        ValueType::Sig64 => match registers {
+            ValueRegisters::Wide(register) => FeedbackOperand::Wide(register),
+            _ => panic!("verified wide feedback operand must have a wide register"),
+        },
+        ValueType::U64 => match registers {
+            ValueRegisters::Word(register) => FeedbackOperand::Word(register),
+            _ => panic!("verified word feedback operand must have a word register"),
+        },
+        ValueType::Bool => match registers {
+            ValueRegisters::Predicate(register) => FeedbackOperand::Predicate(register),
+            _ => panic!("verified predicate feedback operand must have a predicate register"),
+        },
+        _ => panic!("feedback operand must have a primitive runtime type"),
     }
 }
 
@@ -470,6 +490,159 @@ fn generate(
                 (
                     ValueRegisters::Audio(dst),
                     Instruction::FeedbackWrite { dst, value, state },
+                )
+            }
+            NodeOp::FeedbackGroupRead {
+                group,
+                field,
+                initial,
+            } => {
+                let state = alloc_state(&mut codegen);
+                codegen.feedback_states[node.id.index()] = Some(state);
+                match node.result_type {
+                    ValueType::Sig => {
+                        let initial = const_float_value(&graph.nodes, *initial)
+                            .expect("verified group feedback initial must be constant")
+                            as f32;
+                        let dst = alloc_audio(&mut codegen);
+                        (
+                            ValueRegisters::Audio(dst),
+                            Instruction::FeedbackGroupRead {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Audio(dst),
+                                initial: FeedbackInitial::Audio(initial),
+                                state,
+                            },
+                        )
+                    }
+                    ValueType::Sig64 => {
+                        let initial = const_float_value(&graph.nodes, *initial)
+                            .expect("verified wide group feedback initial must be constant");
+                        let dst = alloc_wide(&mut codegen);
+                        (
+                            ValueRegisters::Wide(dst),
+                            Instruction::FeedbackGroupRead {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Wide(dst),
+                                initial: FeedbackInitial::Wide(initial),
+                                state,
+                            },
+                        )
+                    }
+                    ValueType::U64 => {
+                        let initial = const_u64_value(&graph.nodes, *initial)
+                            .expect("verified word group feedback initial must be constant");
+                        let dst = alloc_word(&mut codegen);
+                        (
+                            ValueRegisters::Word(dst),
+                            Instruction::FeedbackGroupRead {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Word(dst),
+                                initial: FeedbackInitial::Word(initial),
+                                state,
+                            },
+                        )
+                    }
+                    _ => panic!("verified group feedback read must have numeric result"),
+                }
+            }
+            NodeOp::FeedbackGroupWrite {
+                group,
+                field,
+                state: read,
+                value,
+            } => {
+                let state = codegen.feedback_states[read.index()]
+                    .expect("verified group feedback write must follow its read");
+                codegen.feedback_states[node.id.index()] = Some(state);
+                let value = feedback_operand(node.result_type, codegen.registers[value]);
+                match node.result_type {
+                    ValueType::Sig => {
+                        let dst = alloc_audio(&mut codegen);
+                        (
+                            ValueRegisters::Audio(dst),
+                            Instruction::FeedbackGroupWrite {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Audio(dst),
+                                value,
+                                state,
+                            },
+                        )
+                    }
+                    ValueType::Sig64 => {
+                        let dst = alloc_wide(&mut codegen);
+                        (
+                            ValueRegisters::Wide(dst),
+                            Instruction::FeedbackGroupWrite {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Wide(dst),
+                                value,
+                                state,
+                            },
+                        )
+                    }
+                    ValueType::U64 => {
+                        let dst = alloc_word(&mut codegen);
+                        (
+                            ValueRegisters::Word(dst),
+                            Instruction::FeedbackGroupWrite {
+                                group: *group,
+                                field: *field,
+                                dst: GroupOperand::Word(dst),
+                                value,
+                                state,
+                            },
+                        )
+                    }
+                    _ => panic!("verified group feedback write must have numeric result"),
+                }
+            }
+            NodeOp::FeedbackGroupCommit {
+                group,
+                fields,
+                outputs,
+            } => {
+                let fields = fields
+                    .iter()
+                    .map(|write| {
+                        let state = codegen.feedback_states[write.index()]
+                            .expect("verified group commit must follow its writes");
+                        let value = feedback_operand(
+                            graph.nodes[write.index()].result_type,
+                            codegen.registers[write],
+                        );
+                        FeedbackGroupField { state, value }
+                    })
+                    .collect();
+                let mut commit_outputs = Vec::new();
+                for output in outputs {
+                    let output_node = &graph.nodes[output.index()];
+                    if output_node.result_type == ValueType::Stereo {
+                        let ValueRegisters::Stereo { left, right } = codegen.registers[output]
+                        else {
+                            panic!("verified stereo output must have two audio registers");
+                        };
+                        commit_outputs.push(FeedbackOperand::Audio(Operand::Audio(left)));
+                        commit_outputs.push(FeedbackOperand::Audio(Operand::Audio(right)));
+                    } else {
+                        commit_outputs.push(feedback_operand(
+                            output_node.result_type,
+                            codegen.registers[output],
+                        ));
+                    }
+                }
+                (
+                    ValueRegisters::Unit,
+                    Instruction::FeedbackGroupCommit {
+                        group: *group,
+                        fields,
+                        outputs: commit_outputs,
+                    },
                 )
             }
             _ => generate_stage7g_node(graph, node, &mut codegen),

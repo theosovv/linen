@@ -56,7 +56,7 @@ struct Workload {
     native_call: &'static str,
 }
 
-const WORKLOADS: [Workload; 12] = [
+const WORKLOADS: [Workload; 13] = [
     Workload {
         name: "gain",
         family: Family::Mixing,
@@ -122,6 +122,12 @@ const WORKLOADS: [Workload; 12] = [
         family: Family::Filters,
         source_call: "filters.one_pole_lowpass(0.5, 480)",
         native_call: "one_pole_lowpass(0.5, 480)",
+    },
+    Workload {
+        name: "biquad_lowpass",
+        family: Family::Filters,
+        source_call: "filters.biquad_lowpass(0.5, 480, 0.707)",
+        native_call: "biquad_lowpass(0.5, 480, 0.707)",
     },
     Workload {
         name: "noise",

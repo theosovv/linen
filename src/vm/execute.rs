@@ -2,8 +2,9 @@ use std::{error::Error, fmt, sync::Arc};
 
 use crate::{
     bytecode::{
-        self, BinaryOp, Bytecode, BytecodeVerifyError, GroupOperand, Instruction, LazyBlock,
-        MinMaxOp, Operand, OutputLayout, StateId, UnaryMathOp,
+        self, BinaryOp, Bytecode, BytecodeVerifyError, FeedbackInitial, FeedbackOperand,
+        GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout, StateId,
+        UnaryMathOp,
     },
     dsp::{
         self, BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phase, Phasor, Saw,
@@ -189,6 +190,38 @@ fn group_read(
         GroupOperand::Predicate(register) => {
             GroupValue::Predicate(runtime.predicate_registers[register.index()][sample_offset])
         }
+    }
+}
+
+fn feedback_read(
+    runtime: &LazyRuntime<'_>,
+    operand: FeedbackOperand,
+    sample_offset: usize,
+) -> GroupValue {
+    match operand {
+        FeedbackOperand::Audio(operand) => GroupValue::Audio(operand_at(
+            operand,
+            sample_offset,
+            runtime.scalar_registers,
+            runtime.audio_registers,
+        )),
+        FeedbackOperand::Wide(register) => {
+            group_read(runtime, GroupOperand::Wide(register), sample_offset)
+        }
+        FeedbackOperand::Word(register) => {
+            group_read(runtime, GroupOperand::Word(register), sample_offset)
+        }
+        FeedbackOperand::Predicate(register) => {
+            group_read(runtime, GroupOperand::Predicate(register), sample_offset)
+        }
+    }
+}
+
+fn group_value_is_nonfinite(value: GroupValue) -> bool {
+    match value {
+        GroupValue::Scalar(value) | GroupValue::Wide(value) => !value.is_finite(),
+        GroupValue::Audio(value) => !value.is_finite(),
+        GroupValue::Word(_) | GroupValue::Predicate(_) => false,
     }
 }
 
@@ -430,6 +463,25 @@ impl<'program> Vm<'program> {
                 Instruction::FeedbackWordRead { initial, state, .. } => {
                     states[state.index()] =
                         Some(NodeState::WordFeedback(WordFeedback::new(*initial)));
+                }
+                Instruction::FeedbackGroupRead {
+                    dst,
+                    initial,
+                    state,
+                    ..
+                } => {
+                    states[state.index()] = Some(match (dst, initial) {
+                        (GroupOperand::Audio(_), FeedbackInitial::Audio(initial)) => {
+                            NodeState::Feedback(Feedback::new(*initial))
+                        }
+                        (GroupOperand::Wide(_), FeedbackInitial::Wide(initial)) => {
+                            NodeState::WideFeedback(WideFeedback::new(*initial))
+                        }
+                        (GroupOperand::Word(_), FeedbackInitial::Word(initial)) => {
+                            NodeState::WordFeedback(WordFeedback::new(*initial))
+                        }
+                        _ => panic!("verified group feedback initial must match its destination"),
+                    });
                 }
                 _ => {}
             }
@@ -1363,6 +1415,114 @@ impl<'program> Vm<'program> {
                             feedback.write(value);
                             self.word_registers[dst.index()][sample_offset] = value;
                         }
+                        Instruction::FeedbackGroupRead { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_ref()
+                                .expect("verified group state slot must be initialized");
+                            let value = match node_state {
+                                NodeState::Feedback(feedback) => GroupValue::Audio(feedback.read()),
+                                NodeState::WideFeedback(feedback) => {
+                                    GroupValue::Wide(feedback.current())
+                                }
+                                NodeState::WordFeedback(feedback) => {
+                                    GroupValue::Word(feedback.current())
+                                }
+                                _ => panic!("verified group read must match its state"),
+                            };
+                            let mut runtime = LazyRuntime {
+                                scalar_registers: &mut self.scalar_registers,
+                                audio_registers: &mut self.audio_registers,
+                                wide_registers: &mut self.wide_registers,
+                                word_registers: &mut self.word_registers,
+                                predicate_registers: &mut self.predicate_registers,
+                                sample_rate: self.config.sample_rate,
+                            };
+                            group_write(&mut runtime, *dst, sample_offset, value);
+                        }
+                        Instruction::FeedbackGroupWrite { dst, value, .. } => {
+                            let mut runtime = LazyRuntime {
+                                scalar_registers: &mut self.scalar_registers,
+                                audio_registers: &mut self.audio_registers,
+                                wide_registers: &mut self.wide_registers,
+                                word_registers: &mut self.word_registers,
+                                predicate_registers: &mut self.predicate_registers,
+                                sample_rate: self.config.sample_rate,
+                            };
+                            let value = feedback_read(&runtime, *value, sample_offset);
+                            group_write(&mut runtime, *dst, sample_offset, value);
+                        }
+                        Instruction::FeedbackGroupCommit {
+                            fields, outputs, ..
+                        } => {
+                            {
+                                let runtime = LazyRuntime {
+                                    scalar_registers: &mut self.scalar_registers,
+                                    audio_registers: &mut self.audio_registers,
+                                    wide_registers: &mut self.wide_registers,
+                                    word_registers: &mut self.word_registers,
+                                    predicate_registers: &mut self.predicate_registers,
+                                    sample_rate: self.config.sample_rate,
+                                };
+                                for output in outputs {
+                                    let value = feedback_read(&runtime, *output, sample_offset);
+                                    if group_value_is_nonfinite(value) {
+                                        return Err(VmRuntimeError::NonFiniteState {
+                                            instruction: instruction_index,
+                                            state: fields[0].state,
+                                            sample_index,
+                                        });
+                                    }
+                                }
+                                for field in fields {
+                                    let value = feedback_read(&runtime, field.value, sample_offset);
+                                    if group_value_is_nonfinite(value) {
+                                        return Err(VmRuntimeError::NonFiniteState {
+                                            instruction: instruction_index,
+                                            state: field.state,
+                                            sample_index,
+                                        });
+                                    }
+                                }
+                            }
+                            for field in fields {
+                                let value = {
+                                    let runtime = LazyRuntime {
+                                        scalar_registers: &mut self.scalar_registers,
+                                        audio_registers: &mut self.audio_registers,
+                                        wide_registers: &mut self.wide_registers,
+                                        word_registers: &mut self.word_registers,
+                                        predicate_registers: &mut self.predicate_registers,
+                                        sample_rate: self.config.sample_rate,
+                                    };
+                                    feedback_read(&runtime, field.value, sample_offset)
+                                };
+                                let node_state = self.states[field.state.index()]
+                                    .as_mut()
+                                    .expect("verified group state slot must be initialized");
+                                match (node_state, value) {
+                                    (NodeState::Feedback(feedback), GroupValue::Audio(value)) => {
+                                        feedback.write(value).expect(
+                                            "validated group audio value must commit successfully",
+                                        );
+                                    }
+                                    (
+                                        NodeState::WideFeedback(feedback),
+                                        GroupValue::Wide(value),
+                                    ) => {
+                                        feedback.write(value).expect(
+                                            "validated group wide value must commit successfully",
+                                        );
+                                    }
+                                    (
+                                        NodeState::WordFeedback(feedback),
+                                        GroupValue::Word(value),
+                                    ) => {
+                                        feedback.write(value);
+                                    }
+                                    _ => panic!("verified group commit must match its state"),
+                                }
+                            }
+                        }
                         Instruction::LazySelect {
                             condition,
                             dst,
@@ -1437,5 +1597,63 @@ impl<'program> Vm<'program> {
 
         self.sample_index = next_sample_index;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RenderConfig, compile};
+
+    #[test]
+    fn spec_4_8_9_failed_last_group_field_leaves_all_current_slots_unchanged() {
+        let source = r#"
+type State = { a: Sig64, b: Sig64 };
+let invalid = wide(1 / sine(0));
+let out = narrow(feedback(previous: State, State { a: 1, b: 2 }) {
+  step(previous.a, State { a: previous.a + 1, b: invalid })
+});
+render 1ms;
+"#;
+        let program = compile(source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("record feedback source must compile");
+        let states: Vec<_> = program
+            .bytecode
+            .instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::FeedbackGroupRead { field, state, .. } => Some((*field, *state)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states.len(), 2);
+        let mut vm = Vm::new(&program.bytecode, VmConfig::default()).unwrap();
+        assert_eq!(
+            vm.render_into(&mut [0.0]),
+            Err(VmRuntimeError::NonFiniteState {
+                instruction: program
+                    .bytecode
+                    .instructions
+                    .iter()
+                    .position(|instruction| matches!(
+                        instruction,
+                        Instruction::FeedbackGroupCommit { .. }
+                    ))
+                    .unwrap(),
+                state: states[1].1,
+                sample_index: 0,
+            })
+        );
+        for (field, state) in states {
+            let NodeState::WideFeedback(feedback) = vm.states[state.index()]
+                .as_ref()
+                .expect("group state must remain initialized")
+            else {
+                panic!("Sig64 group field must use wide feedback");
+            };
+            assert_eq!(feedback.current(), if field == 0 { 1.0 } else { 2.0 });
+        }
     }
 }

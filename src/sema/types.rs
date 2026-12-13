@@ -457,6 +457,18 @@ pub enum TypedExprKind {
         initial: Box<TypedExpr>,
         body: Box<TypedExpr>,
     },
+    RecordFeedback {
+        id: BindingId,
+        name: Identifier,
+        record: TypeId,
+        fields: Vec<TypedFieldDecl>,
+        initial: Box<TypedExpr>,
+        body: Box<TypedExpr>,
+    },
+    Step {
+        output: Box<TypedExpr>,
+        next: Box<TypedExpr>,
+    },
     Record {
         record: TypeId,
         fields: Vec<TypedFieldValue>,

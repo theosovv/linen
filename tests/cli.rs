@@ -1280,3 +1280,51 @@ fn spec_9_stage7g_embedded_source_and_native_migration_have_identical_wav() {
     assert_eq!(conflict.status.code(), Some(2));
     assert!(stderr(&conflict).contains("error[E2204]"));
 }
+
+#[test]
+fn spec_9_stage7g3_source_rbj_repeated_processes_match_native_wav() {
+    let source = TempSource::new(
+        "stage-07g3-source-rbj",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; ",
+            "let out = filters.biquad_lowpass(sine(480), 1000, 0.75); render 20ms;"
+        ),
+    );
+    let native = TempSource::new(
+        "stage-07g3-native-rbj",
+        "let out = biquad_lowpass(sine(480), 1000, 0.75); render 20ms;",
+    );
+    let native_wav = native.directory.join("native.wav");
+    let native_output = run(&[
+        "render",
+        native.path().to_str().unwrap(),
+        "--output",
+        native_wav.to_str().unwrap(),
+    ]);
+    assert!(
+        native_output.status.success(),
+        "stderr: {}",
+        stderr(&native_output)
+    );
+    let expected = fs::read(native_wav).unwrap();
+    assert_eq!(expected.len(), 44 + 960 * 2);
+
+    for block_size in ["1", "128", "256"] {
+        let output_path = source.directory.join(format!("source-{block_size}.wav"));
+        let output = run(&[
+            "render",
+            source.path().to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains("samples: 960"));
+        assert_eq!(
+            fs::read(output_path).unwrap(),
+            expected,
+            "block {block_size}"
+        );
+    }
+}

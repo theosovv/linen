@@ -15,3 +15,58 @@ export let one_pole_lowpass = (input: Sig, cutoff: Sig): Sig => {
     checked_next
   })
 };
+
+type BiquadState = {
+  x1: Sig64,
+  x2: Sig64,
+  y1: Sig64,
+  y2: Sig64,
+};
+
+export let biquad_lowpass = (input: Sig, cutoff: Sig, q: Sig): Sig => {
+  let x = wide(ensure_finite32(input));
+  let c = wide(ensure_finite32(cutoff));
+  let q64 = max64(wide(ensure_finite32(q)), 0.000000119925289154052734375);
+  let rate = sample_rate();
+  let nyquist = rate / 2;
+
+  feedback(previous: BiquadState, BiquadState {
+    x1: 0,
+    x2: 0,
+    y1: 0,
+    y2: 0,
+  }) {
+    let w0 = 2 * 3.141592653589793 * c / rate;
+    let alpha = sin64(w0) / (2 * q64);
+    let cos_w0 = cos64(w0);
+    let a0 = 1 + alpha;
+    let b0 = (1 - cos_w0) / 2 / a0;
+    let b1 = (1 - cos_w0) / a0;
+    let b2 = b0;
+    let a1 = -2 * cos_w0 / a0;
+    let a2 = (1 - alpha) / a0;
+    let filtered = b0 * x + b1 * previous.x1 + b2 * previous.x2
+      - a1 * previous.y1 - a2 * previous.y2;
+    let output = select64(
+      c <= 0,
+      0,
+      select64(c >= nyquist, x, filtered)
+    );
+    let checked_output = ensure_finite64(output);
+    let checked_sample = ensure_finite32(narrow(checked_output));
+    let next_x1 = select64(c <= 0, 0, select64(c >= nyquist, 0, x));
+    let next_x2 = select64(c <= 0, 0, select64(c >= nyquist, 0, previous.x1));
+    let next_y1 = select64(c <= 0, 0, select64(c >= nyquist, 0, checked_output));
+    let next_y2 = select64(c <= 0, 0, select64(c >= nyquist, 0, previous.y1));
+    let checked_x1 = ensure_finite64(next_x1);
+    let checked_x2 = ensure_finite64(next_x2);
+    let checked_y1 = ensure_finite64(next_y1);
+    let checked_y2 = ensure_finite64(next_y2);
+    step(checked_sample, BiquadState {
+      x1: checked_x1,
+      x2: checked_x2,
+      y1: checked_y1,
+      y2: checked_y2,
+    })
+  }
+};
