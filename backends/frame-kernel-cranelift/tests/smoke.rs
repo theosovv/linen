@@ -1,7 +1,7 @@
 use linen::kernel::{FrameKernel, FrameKernelIr};
 use linen::vm::VmConfig;
 use linen::{RenderConfig, compile};
-use linen_frame_kernel_cranelift_spike::CompiledKernel;
+use linen_frame_kernel_cranelift::CompiledKernel;
 
 #[test]
 fn spec_5_20_compiled_constant_kernel_executes_and_resets() {

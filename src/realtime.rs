@@ -290,15 +290,19 @@ impl RealtimeCallback {
         program: &Arc<ExecutableProgram>,
         config: EngineConfig,
     ) -> Result<(Self, CallbackMonitor), EngineCreateError> {
-        Self::with_stop(program, config, Arc::new(AtomicBool::new(false)))
+        let engine = program.create_owned_engine(config)?;
+        Self::with_stop(engine, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub fn from_engine(engine: OwnedEngine) -> Result<(Self, CallbackMonitor), EngineCreateError> {
+        Self::with_stop(engine, Arc::new(AtomicBool::new(false)))
     }
 
     fn with_stop(
-        program: &Arc<ExecutableProgram>,
-        config: EngineConfig,
+        engine: OwnedEngine,
         stop: Arc<AtomicBool>,
     ) -> Result<(Self, CallbackMonitor), EngineCreateError> {
-        let engine = program.create_owned_engine(config)?;
+        let config = engine.config();
         let channels = engine.program().bytecode.output.channels();
         let chunk_samples = config
             .block_size
@@ -452,6 +456,18 @@ impl From<EngineCreateError> for RealtimeError {
     }
 }
 
+fn start_configuration_matches(
+    negotiated: &cpal::StreamConfig,
+    channels: u16,
+    config: EngineConfig,
+) -> bool {
+    let block_matches = match negotiated.buffer_size {
+        cpal::BufferSize::Fixed(frames) => u32::try_from(config.block_size).ok() == Some(frames),
+        cpal::BufferSize::Default => false,
+    };
+    config.sample_rate == negotiated.sample_rate && channels == negotiated.channels && block_matches
+}
+
 #[derive(Debug)]
 pub struct RealtimeDevice {
     device: cpal::Device,
@@ -546,24 +562,32 @@ impl RealtimeDevice {
         config: EngineConfig,
         stop: Arc<AtomicBool>,
     ) -> Result<RealtimeStream, RealtimeError> {
-        let requested_block_size = config.block_size;
         let channels = match program.as_compiled().bytecode.output {
             crate::bytecode::OutputLayout::Mono(_) => 1,
             crate::bytecode::OutputLayout::Stereo { .. } => 2,
         };
-        let block_matches = match self.config.buffer_size {
-            cpal::BufferSize::Fixed(frames) => {
-                u32::try_from(config.block_size).ok() == Some(frames)
-            }
-            cpal::BufferSize::Default => false,
-        };
-        if config.sample_rate != self.config.sample_rate
-            || channels != self.config.channels
-            || !block_matches
-        {
+        if !start_configuration_matches(&self.config, channels, config) {
             return Err(RealtimeError::ConfigurationMismatch);
         }
-        let (mut callback, monitor) = RealtimeCallback::with_stop(program, config, stop)?;
+        let engine = program.create_owned_engine(config)?;
+        self.start_with_engine(engine, stop)
+    }
+
+    pub fn start_with_engine(
+        self,
+        engine: OwnedEngine,
+        stop: Arc<AtomicBool>,
+    ) -> Result<RealtimeStream, RealtimeError> {
+        let config = engine.config();
+        let requested_block_size = config.block_size;
+        let channels = match engine.program().bytecode.output {
+            crate::bytecode::OutputLayout::Mono(_) => 1,
+            crate::bytecode::OutputLayout::Stereo { .. } => 2,
+        };
+        if !start_configuration_matches(&self.config, channels, config) {
+            return Err(RealtimeError::ConfigurationMismatch);
+        }
+        let (mut callback, monitor) = RealtimeCallback::with_stop(engine, stop)?;
         let error_monitor = monitor.clone();
         let stream = self
             .device

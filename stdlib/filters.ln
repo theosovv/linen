@@ -1,19 +1,34 @@
+type OnePoleState = {
+  history: Sig64,
+};
+
 export let one_pole_lowpass = (input: Sig, cutoff: Sig): Sig => {
   let x = wide(ensure_finite32(input));
   let c = wide(ensure_finite32(cutoff));
   let rate = sample_rate();
 
-  narrow(feedback(previous: Sig64, 0) {
+  feedback(previous: OnePoleState, OnePoleState {
+    history: 0,
+  }) {
     let coefficient = 1 - exp64(-2 * 3.141592653589793 * c / rate);
+    let interior = previous.history + coefficient * (x - previous.history);
+    let output = select64(
+      c <= 0,
+      0,
+      select64(c >= rate / 2, x, interior)
+    );
     let next = select64(
       c <= 0,
       0,
-      select64(c >= rate / 2, x, previous + coefficient * (x - previous))
+      select64(c >= rate / 2, 0, interior)
     );
+    let checked_output = ensure_finite64(output);
     let checked_next = ensure_finite64(next);
-    let checked_sample = ensure_finite32(narrow(next));
-    checked_next
-  })
+    let checked_sample = ensure_finite32(narrow(checked_output));
+    step(checked_sample, OnePoleState {
+      history: checked_next,
+    })
+  }
 };
 
 type BiquadState = {

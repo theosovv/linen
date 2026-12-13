@@ -3,7 +3,7 @@
 use linen::kernel::{FrameKernel, FrameKernelIr};
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
 use linen::{CompiledProgram, RenderConfig};
-use linen_frame_kernel_cranelift_spike::CompiledKernel;
+use linen_frame_kernel_cranelift::CompiledKernel;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {

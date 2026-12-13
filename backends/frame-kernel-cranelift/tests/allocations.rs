@@ -3,12 +3,21 @@
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use linen::kernel::FrameKernelIr;
 use linen::module::ModuleSourceSet;
 use linen::vm::VmConfig;
-use linen::{RenderConfig, compile, compile_modules};
-use linen_frame_kernel_cranelift_spike::CompiledKernel;
+use linen::{RealtimeCallback, RenderConfig, compile, compile_executable, compile_modules};
+use linen_frame_kernel_cranelift::{CompiledKernel, create_engine, create_owned_engine};
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn test_lock() -> MutexGuard<'static, ()> {
+    TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 struct CountingAllocator;
 
@@ -80,6 +89,7 @@ fn exercise(kernel: &mut CompiledKernel, output: &mut [f32]) {
 
 #[test]
 fn spec_10_1_compiled_render_error_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
     let mut sources = ModuleSourceSet::new(
         "main.ln",
         "use \"stdlib/filters.ln\" as filters; let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;",
@@ -118,6 +128,47 @@ fn spec_10_1_compiled_render_error_and_reset_have_zero_steady_state_allocations(
             kernel.render_into(&mut sample).unwrap_err();
             kernel.render_into(&mut []).unwrap_err();
             kernel.reset();
+        }),
+        0
+    );
+}
+
+#[test]
+fn spec_10_1_adapter_engine_and_callback_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = Arc::new(
+        compile_executable(
+            "let out = sine(480) * 0.1; render 1ms;",
+            RenderConfig::default(),
+        )
+        .unwrap()
+        .result
+        .unwrap(),
+    );
+    let mut engine = create_engine(&program, Default::default()).unwrap();
+    let mut output = [0.0; 128];
+    for length in [1, 7, 2, 128, 3, 0] {
+        engine.render_into(&mut output[..length]).unwrap();
+    }
+    engine.reset();
+    assert_eq!(
+        measure(|| {
+            for length in [1, 7, 2, 128, 3, 0] {
+                engine.render_into(&mut output[..length]).unwrap();
+            }
+            engine.reset();
+        }),
+        0
+    );
+
+    let owned = create_owned_engine(&program, Default::default()).unwrap();
+    let (mut callback, _monitor) = RealtimeCallback::from_engine(owned).unwrap();
+    callback.render_output(&mut output);
+    callback.reset();
+    assert_eq!(
+        measure(|| {
+            callback.render_output(&mut output);
+            callback.reset();
         }),
         0
     );

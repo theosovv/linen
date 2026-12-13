@@ -1,6 +1,6 @@
 mod common;
 
-use linen::kernel::{FrameKernel, FrameKernelIr, KernelLowerError, KernelRuntimeError};
+use linen::kernel::{FrameKernel, FrameKernelIr, KernelRuntimeError};
 use linen::module::ModuleSourceSet;
 use linen::render::runtime_error_diagnostic;
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
@@ -214,19 +214,46 @@ fn spec_5_20_all_source_algorithms_match_reference_vm_bitwise() {
 }
 
 #[test]
-fn spec_5_20_native_only_instructions_are_rejected_before_execution() {
-    let source = "let out = sine(440); render 1s;";
-    let program = linen::compile(source, RenderConfig::default())
-        .unwrap()
-        .result
-        .unwrap();
-    assert!(matches!(
-        FrameKernelIr::lower(&program.bytecode),
-        Err(KernelLowerError::UnsupportedInstruction {
-            instruction: _,
-            name: "Sine"
-        })
-    ));
+fn spec_5_20_legacy_algorithms_lower_and_match_reference_vm_bitwise() {
+    for (name, call) in [
+        ("gain", "gain(0.5, 0.25)"),
+        ("mix", "mix(0.5, 0.25, 0.5)"),
+        ("pan", "pan(0.5, 0)"),
+        ("sine", "sine(480)"),
+        ("phasor", "phasor(480)"),
+        ("saw", "saw(480)"),
+        ("square", "square(480)"),
+        ("triangle", "triangle(480)"),
+        ("saw_polyblep", "saw_polyblep(480)"),
+        ("square_polyblep", "square_polyblep(480)"),
+        ("one_pole", "one_pole_lowpass(0.5, 480)"),
+        ("biquad", "biquad_lowpass(0.5, 480, 0.707)"),
+        ("noise", "noise(42)"),
+    ] {
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let source = format!("let out = {call}; render 200ms;");
+            let program = linen::compile_with_config(
+                "legacy.ln",
+                &source,
+                CompileConfig {
+                    optimization,
+                    ..CompileConfig::default()
+                },
+                RenderConfig {
+                    block_size: BLOCK_SIZE,
+                    ..RenderConfig::default()
+                },
+            )
+            .unwrap()
+            .result
+            .unwrap();
+            let (expected, expected_error) = vm_render(&program);
+            let (actual, actual_error, _) = kernel_render(&program);
+            assert_eq!(actual_error, None, "{name} {optimization:?} kernel error");
+            assert_eq!(expected_error, None, "{name} {optimization:?} VM error");
+            common::assert_bitwise(&actual, &expected);
+        }
+    }
 }
 
 #[test]

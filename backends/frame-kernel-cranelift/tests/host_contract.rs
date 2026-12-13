@@ -6,7 +6,7 @@ use linen::module::ModuleSourceSet;
 use linen::render::{quantize_pcm16, write_wav_header_with_channels};
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
 use linen::{CompileConfig, OptimizationLevel, compile_modules};
-use linen_frame_kernel_cranelift_spike::CompiledKernel;
+use linen_frame_kernel_cranelift::CompiledKernel;
 
 fn wav(values: &[f32]) -> Vec<u8> {
     let frames = values.len() / 2;

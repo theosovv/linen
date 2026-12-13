@@ -1,0 +1,4 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = oscillators.sine(440) * 0.1;
+render 2s;

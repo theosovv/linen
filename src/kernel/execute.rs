@@ -158,6 +158,13 @@ pub fn map_runtime_error(ir: &FrameKernelIr, error: super::KernelRuntimeError) -
             instruction: instruction(operation),
             sample_index,
         },
+        KernelRuntimeError::NonFinitePosition {
+            operation,
+            sample_index,
+        } => VmRuntimeError::NonFinitePosition {
+            instruction: instruction(operation),
+            sample_index,
+        },
         KernelRuntimeError::NonFiniteState {
             operation,
             state,
@@ -259,6 +266,31 @@ fn execute_operation(
             if !value.is_finite() {
                 return Err(KernelRuntimeError::NonFiniteValue {
                     operation,
+                    sample_index,
+                });
+            }
+            state.write_value(*dst, value);
+        }
+        KernelOp::EnsureFinitePosition { dst, src } => {
+            let value = state.read_value(*src);
+            if !value.is_finite() {
+                return Err(KernelRuntimeError::NonFinitePosition {
+                    operation,
+                    sample_index,
+                });
+            }
+            state.write_value(*dst, value);
+        }
+        KernelOp::EnsureFiniteState {
+            dst,
+            src,
+            state: state_id,
+        } => {
+            let value = state.read_value(*src);
+            if !value.is_finite() {
+                return Err(KernelRuntimeError::NonFiniteState {
+                    operation,
+                    state: *state_id,
                     sample_index,
                 });
             }

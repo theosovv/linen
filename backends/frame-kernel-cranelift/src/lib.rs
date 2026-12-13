@@ -1,7 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod compiler;
+mod engine;
 mod helpers;
+
+pub use engine::{
+    CreateError, ExecutionBackend, create_cranelift_engine_from_compiled, create_engine,
+    create_engine_with_backend, create_owned_engine, create_owned_engine_with_backend, target,
+};
 
 use std::{error::Error, ffi::c_void, fmt};
 
@@ -31,7 +37,9 @@ pub enum CompiledError {
 impl fmt::Display for CompiledError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedTarget => write!(formatter, "Cranelift spike supports only {TARGET}"),
+            Self::UnsupportedTarget => {
+                write!(formatter, "Cranelift backend supports only {TARGET}")
+            }
             Self::InvalidKernel(error) => error.fmt(formatter),
             Self::Module(error) => write!(formatter, "Cranelift compilation failed: {error}"),
             Self::Create(error) => error.fmt(formatter),

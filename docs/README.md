@@ -7,6 +7,7 @@
 - [Explainable FM](explainable-fm.md) — продуктовая концепция, Observe/Explain/Explore, FM Lab и post-0.1 product tracks.
 - [Правила работы ИИ-агентов](../AGENTS.md) — полномочия, ограничения и проверки.
 - [Процесс разработки и текущее состояние](development/README.md).
+- [Execution backends](execution.md) — reference VM, supported Cranelift adapter, defaults и target limitations.
 
 ## Решения и планирование
 

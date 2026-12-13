@@ -180,6 +180,10 @@ pub enum KernelRuntimeError {
         operation: OperationId,
         sample_index: u64,
     },
+    NonFinitePosition {
+        operation: OperationId,
+        sample_index: u64,
+    },
     NonFiniteState {
         operation: OperationId,
         state: StateId,

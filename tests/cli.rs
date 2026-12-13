@@ -1328,3 +1328,36 @@ fn spec_9_stage7g3_source_rbj_repeated_processes_match_native_wav() {
         );
     }
 }
+
+#[test]
+fn spec_9_stage7g5_canonical_examples_use_embedded_stdlib_and_preserve_beep_wav() {
+    let canonical = TempSource::new(
+        "stage-07g5-canonical-beep",
+        include_str!("../fixtures/valid/stage-07g5/beep.ln"),
+    );
+    let legacy = TempSource::new(
+        "stage-07g5-legacy-beep",
+        include_str!("../fixtures/valid/stage-01-beep.ln"),
+    );
+    let check = run(&["check", canonical.path().to_str().unwrap()]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    let fm_check = run(&["check", "fixtures/valid/stage-07g5/fm-building-blocks.ln"]);
+    assert!(fm_check.status.success(), "stderr: {}", stderr(&fm_check));
+
+    let (canonical_output, canonical_wav) = run_output(&canonical, "canonical.wav", &[]);
+    assert!(
+        canonical_output.status.success(),
+        "stderr: {}",
+        stderr(&canonical_output)
+    );
+    let (legacy_output, legacy_wav) = run_output(&legacy, "legacy.wav", &[]);
+    assert!(
+        legacy_output.status.success(),
+        "stderr: {}",
+        stderr(&legacy_output)
+    );
+    let canonical_bytes = fs::read(canonical_wav).expect("canonical Beep WAV must exist");
+    let legacy_bytes = fs::read(legacy_wav).expect("legacy Beep WAV must exist");
+    assert_eq!(canonical_bytes.len(), 44 + 96_000 * 2);
+    assert_eq!(canonical_bytes, legacy_bytes);
+}

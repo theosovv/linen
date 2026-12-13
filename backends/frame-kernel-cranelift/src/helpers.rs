@@ -44,6 +44,10 @@ impl FrameContext {
                 sample_index,
             },
             4 => KernelRuntimeError::NonFiniteOutput { sample_index },
+            5 => KernelRuntimeError::NonFinitePosition {
+                operation,
+                sample_index,
+            },
             _ => panic!("generated failure code must be known"),
         }
     }

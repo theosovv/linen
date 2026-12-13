@@ -10,10 +10,12 @@ use linen::module::ModuleSourceSet;
 use linen::render::{quantize_pcm16, write_wav_header_with_channels};
 use linen::vm::{Vm, VmConfig};
 use linen::{
-    CompileConfig, CompiledProgram, OptimizationLevel, RenderConfig, compile_modules,
+    CompileConfig, CompiledProgram, EngineConfig, OptimizationLevel, RenderConfig, compile_modules,
     compile_with_config,
 };
-use linen_frame_kernel_cranelift_spike::{CompiledKernel, CompiledProgram as JitProgram};
+use linen_frame_kernel_cranelift::{
+    CompiledKernel, CompiledProgram as JitProgram, create_cranelift_engine_from_compiled,
+};
 
 const MEASURED_SERIES: usize = 31;
 const WARMUP_SERIES: usize = 5;
@@ -159,16 +161,18 @@ enum Backend {
     Vm,
     Safe,
     Compiled,
+    Adapter,
 }
 
 impl Backend {
-    const ALL: [Self; 3] = [Self::Vm, Self::Safe, Self::Compiled];
+    const ALL: [Self; 4] = [Self::Vm, Self::Safe, Self::Compiled, Self::Adapter];
 
     fn name(self) -> &'static str {
         match self {
             Self::Vm => "vm",
             Self::Safe => "safe",
             Self::Compiled => "compiled",
+            Self::Adapter => "engine",
         }
     }
 }
@@ -255,6 +259,7 @@ enum Runtime<'a> {
     Vm(Vm<'a>),
     Safe(Box<FrameKernel>),
     Compiled(Box<CompiledKernel>),
+    Adapter(linen::Engine<'a>),
 }
 
 impl Runtime<'_> {
@@ -263,6 +268,7 @@ impl Runtime<'_> {
             Self::Vm(runtime) => runtime.render_into(output).unwrap(),
             Self::Safe(runtime) => runtime.render_into(output).unwrap(),
             Self::Compiled(runtime) => runtime.render_into(output).unwrap(),
+            Self::Adapter(runtime) => runtime.render_into(output).unwrap(),
         }
     }
 
@@ -271,6 +277,7 @@ impl Runtime<'_> {
             Self::Vm(runtime) => runtime.reset(),
             Self::Safe(runtime) => runtime.reset(),
             Self::Compiled(runtime) => runtime.reset(),
+            Self::Adapter(runtime) => runtime.reset(),
         }
     }
 }
@@ -286,6 +293,9 @@ fn create_runtime<'a>(
         Backend::Compiled => {
             Runtime::Compiled(Box::new(CompiledKernel::new(ir, config()).unwrap()))
         }
+        Backend::Adapter => Runtime::Adapter(
+            create_cranelift_engine_from_compiled(program, EngineConfig::default()).unwrap(),
+        ),
     }
 }
 
@@ -399,6 +409,9 @@ fn create_timing(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend
         Backend::Vm => creation_series(|| Vm::new(&program.bytecode, config()).unwrap()),
         Backend::Safe => creation_series(|| FrameKernel::new(ir, config()).unwrap()),
         Backend::Compiled => unreachable!("compiled creation is measured above"),
+        Backend::Adapter => creation_series(|| {
+            create_cranelift_engine_from_compiled(program, EngineConfig::default()).unwrap()
+        }),
     }
 }
 
@@ -571,7 +584,7 @@ fn environment() {
     println!("ENV,commit={}", command("git", &["rev-parse", "HEAD"]));
     println!("ENV,tree={}", command("git", &["status", "--porcelain"]));
     println!(
-        "ENV,profile=bench,root_lock={:016x},spike_lock={:016x}",
+        "ENV,profile=bench,root_lock={:016x},adapter_lock={:016x}",
         fnv1a64(&root_lock),
         fnv1a64(&spike_lock)
     );
@@ -629,6 +642,13 @@ fn main() {
                 render_values(&pair.source, &ir, Backend::Compiled),
                 source_values,
                 "compiled parity {}/{}",
+                workload.name,
+                optimization_name(optimization)
+            );
+            assert_eq!(
+                render_values(&pair.source, &ir, Backend::Adapter),
+                source_values,
+                "adapter Engine parity {}/{}",
                 workload.name,
                 optimization_name(optimization)
             );

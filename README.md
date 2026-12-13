@@ -47,13 +47,13 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
 - A default correctness-first baseline optimizer with finite scalar folding/hoisting, pure CSE and safe compaction, constant-rate scalar forwarding/lift elimination, and checked audio-register reuse. `OptimizationLevel::None` retains the unoptimized differential oracle; optimized/unoptimized samples, PCM, and source diagnostics preserve the documented bitwise/exact contract.
-- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks over the shared VM execution path.
+- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks. Core uses the reference VM by default; the separate supported Cranelift adapter creates Engines through the same contract on x86-64 Linux and provides explicit reference selection. See [execution backends](docs/execution.md).
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
 - Typed `Sig64`, `U64`, and `Bool` execution with exact hexadecimal literals, width-specific conversions/math, comparisons, eager and pure-region lazy select, `phase`/`phase_step`/`sample_rate`, and typed `Sig64`/`U64` feedback. Wide/word/predicate register banks are verified, preallocated, reset deterministically, and included in the checked VM memory budget.
 - Atomic flat record feedback with ordered `Sig`/`Sig64`/`U64` state, contextual terminal `step(output, next)`, structured and Stereo output, typed group read/write/commit, verified malformed-protocol rejection, and unchanged current state on failed commits.
-- Source `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln`, and `stdlib/random.ln` with explicit native mirrors and root-relative embedded CLI imports. `gain` passed the historical 7G optimization-mode performance gates and is canonical; the other source algorithms remain available explicit alternatives with native canonical baselines from that acceptance. Future canonical/deletion decisions use ADR 0037 correctness, absolute workload, and same-source regression gates. The source RBJ candidate is implemented and accepted for correctness; native RBJ remains canonical after the measured 7G.3 diagnostic run.
+- Source `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln`, and `stdlib/random.ln` with explicit native mirrors and root-relative embedded CLI imports. Corrective 7G.5 makes all 13 inventory algorithms canonical source; public examples use explicit imports. Native builtins and mirrors remain available for compatibility until the separate 7G.6 deletion and explicit-import break.
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
@@ -133,11 +133,11 @@ A stage must not be marked complete with failing, newly ignored, or flaky checks
 
 ## Current CLI
 
-Check and render the Beep fixture:
+Check and render the canonical Beep fixture through the embedded source stdlib:
 
 ```bash
-cargo run -- check fixtures/valid/stage-01-beep.ln
-cargo run -- render fixtures/valid/stage-01-beep.ln --output beep.wav
+cargo run -- check fixtures/valid/stage-07g5/beep.ln
+cargo run -- render fixtures/valid/stage-07g5/beep.ln --output beep.wav
 ```
 
 The standard-library fixture works directly through the embedded CLI provider:
@@ -225,6 +225,7 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Explainable FM product concept](docs/explainable-fm.md).
 - [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
 - [Development process and current state](docs/development/README.md).
+- [Execution backends, adapter defaults, and target limitations](docs/execution.md).
 - [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
 - [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
 - [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).

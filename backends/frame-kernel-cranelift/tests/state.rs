@@ -5,7 +5,7 @@ use linen::bytecode::{Instruction, StateId};
 use linen::kernel::{FrameKernelIr, KernelRuntimeError, ScalarValue};
 use linen::vm::VmConfig;
 use linen::{CompileConfig, OptimizationLevel, compile, compile_with_config};
-use linen_frame_kernel_cranelift_spike::CompiledKernel;
+use linen_frame_kernel_cranelift::CompiledKernel;
 
 fn compile_record(source: &str, optimization: OptimizationLevel) -> linen::CompiledProgram {
     compile_with_config(
@@ -154,7 +154,9 @@ fn spec_5_20_compiled_program_and_create_split_rejects_bad_ir_before_jit() {
     let mut ir = FrameKernelIr::lower(&program.bytecode).unwrap();
     ir.value_counts.f32_values = usize::MAX;
     assert!(matches!(
-        linen_frame_kernel_cranelift_spike::CompiledProgram::compile(&ir),
-        Err(linen_frame_kernel_cranelift_spike::CompiledError::InvalidKernel(_))
+        linen_frame_kernel_cranelift::CompiledProgram::compile(&ir),
+        Err(linen_frame_kernel_cranelift::CompiledError::InvalidKernel(
+            _
+        ))
     ));
 }

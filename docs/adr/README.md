@@ -59,6 +59,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0036 — bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike](0036-frame-kernel-ir-backend-spike.md); реализован в 7G.4, Cranelift выбран candidate для 7G.5, safe production candidate отклонён.
 - [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
 - [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
+- [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); принят для 7G.5.
 
 ### Решения о направлении Core 0.1 и продукта
 

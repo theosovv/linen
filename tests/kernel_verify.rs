@@ -412,3 +412,56 @@ fn spec_10_2_kernel_resource_budget_is_exact_and_checked() {
     ir.value_counts.f32_values = usize::MAX;
     assert_eq!(verify(&ir), Err(KernelVerifyError::ResourceOverflow));
 }
+
+#[test]
+fn spec_7g5_legacy_biquad_has_four_checked_feedback_slots_and_exact_budget() {
+    let program = linen::compile(
+        "let out = biquad_lowpass(0.5, 480, 0.707); render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+    assert_eq!(ir.states.len(), 4);
+    assert_eq!(resources(&ir).unwrap().state_slots, 4);
+    let config = VmConfig::default();
+    let required = KernelMemoryRequirements::for_ir(&ir, config).unwrap();
+    FrameKernel::new(
+        &ir,
+        VmConfig {
+            max_vm_memory_bytes: required.working_bytes,
+            max_delay_buffer_bytes: required.delay_bytes,
+            ..config
+        },
+    )
+    .expect("exact legacy RBJ budget must succeed");
+    assert!(matches!(
+        FrameKernel::new(
+            &ir,
+            VmConfig {
+                max_vm_memory_bytes: required.working_bytes - 1,
+                ..config
+            }
+        ),
+        Err(KernelCreateError::KernelMemoryLimit { requested, limit })
+            if requested == required.working_bytes && limit == required.working_bytes - 1
+    ));
+
+    let mut malformed = ir;
+    let invalid_state = StateId::new(99);
+    let operation = malformed
+        .blocks
+        .iter_mut()
+        .flat_map(|block| block.operations.iter_mut())
+        .find_map(|operation| match &mut operation.kind {
+            KernelOp::EnsureFiniteState { state, .. } => Some(state),
+            _ => None,
+        })
+        .expect("legacy RBJ must contain checked state operations");
+    *operation = invalid_state;
+    assert!(matches!(
+        verify(&malformed),
+        Err(KernelVerifyError::UnknownState { state, .. }) if state == invalid_state
+    ));
+}

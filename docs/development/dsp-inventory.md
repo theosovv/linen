@@ -215,3 +215,21 @@ Working-tree benchmark 2026-12-13 на базе `d301ccb`, Linux x86_64, AMD Ryz
 | `Baseline` | 71.730 | 5.649 | 5618.316 | 490.356 | +1169.787% |
 
 Source Baseline compile/create — 472.546/10.686 µs; absolute VM time — 2.689867% 128-frame block interval. Все 13 workloads прошли WAV parity. A/A RBJ превысил 5% (`None` VM 12.617%, `Baseline` E2E 7.192%), поэтому benchmark не является accepted same-source baseline. **Решение 7G.3: source candidate принят по correctness/resource gates, native RBJ retained canonical; canonical migration отложена в 7G.5, deletion — в 7G.6.**
+
+
+## 8. Corrective 7G.5 — canonical source migration
+
+`SPEC.md` 0.23.0 и ADR 0039 назначают canonical source все 13 algorithm candidates. Исторические `migrated`/`retained native`/`deferred` записи выше сохраняются как evidence соответствующих этапов. Новое решение не удаляет native implementations и не меняет old unqualified resolution до 7G.6.
+
+| Algorithm | Canonical implementation | Pre-7G.6 compatibility |
+|---|---|---|
+| `gain`, `mix`, `pan` | `stdlib/mixing.ln` | Native builtins и `stdlib/native/mixing.ln` сохранены |
+| `sine`, `phasor`, naive `saw`/`square`/`triangle`, PolyBLEP pair | `stdlib/oscillators.ln` | Native builtins и `stdlib/native/oscillators.ln` сохранены |
+| `one_pole_lowpass`, `biquad_lowpass` | `stdlib/filters.ln` | Native builtins и `stdlib/native/filters.ln` сохранены |
+| `noise` | `stdlib/random.ln` | Native builtin и `stdlib/native/random.ln` сохранены |
+
+Public canonical examples находятся в `fixtures/valid/stage-07g5/beep.ln` и `fixtures/valid/stage-07g5/fm-building-blocks.ln` и используют explicit imports. Старые fixtures остаются compatibility corpus и мигрируются per-fixture только в 7G.6.
+
+Legacy bytecode instructions поддерживаются общим `FrameKernelIr` lowering через `Phase`, scalar math/select/conversions и checked feedback без вызова production native DSP. Reference VM, safe experimental interpreter и Cranelift adapter сравниваются на одном legacy/canonical corpus. Backend defaults и target boundary описаны в `docs/execution.md`.
+
+При canonical migration исправлен source one-pole endpoint transition: при `cutoff >= Nyquist` output остаётся pass-through, а next history очищается. Source использует одно record-feedback field и terminal `step(output, next)`; regression проверяет Nyquist → interior transition против native и independent coefficient. Полная performance/acceptance запись добавляется после commit-bound benchmark.

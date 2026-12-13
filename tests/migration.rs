@@ -291,6 +291,31 @@ fn spec_5_14_source_one_pole_matches_native_impulse_and_endpoints() {
 }
 
 #[test]
+fn spec_7g5_source_one_pole_nyquist_clears_history_before_next_interior_frame() {
+    let entry = concat!(
+        "use \"stdlib/filters.ln\" as source; ",
+        "let t = narrow(phase(24000)); ",
+        "let cutoff = select32(t < 0.5, 30000, 1000); ",
+        "let out = source.one_pole_lowpass(1, cutoff); render 1ms;"
+    );
+    let native_entry = entry
+        .replace("use \"stdlib/filters.ln\" as source; ", "")
+        .replace("source.one_pole_lowpass", "one_pole_lowpass");
+    let actual = common::vm_values(&compile_with_stdlib(entry, false));
+    let expected_native = common::vm_values(&program(&native_entry));
+    assert_eq!(actual, expected_native);
+    let coefficient = 1.0 - (-2.0 * std::f64::consts::PI * 1000.0 / 48_000.0).exp();
+    for (frame, actual) in actual.into_iter().enumerate() {
+        if frame % 2 == 0 {
+            assert_eq!(actual, 1.0, "pass-through frame {frame}");
+        } else {
+            common::assert_close(actual, coefficient as f32, frame);
+            assert_ne!(actual, 1.0, "history must be cleared at Nyquist");
+        }
+    }
+}
+
+#[test]
 fn spec_5_14_source_splitmix64_matches_native_and_independent_state() {
     for seed in [0, 1, 42, 9_007_199_254_740_991] {
         let entry = format!(

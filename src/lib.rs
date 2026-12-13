@@ -48,7 +48,7 @@ pub use diagnostic::{
     Diagnostic, DiagnosticLabel, DiagnosticRenderError, ErrorCode, Severity, render_diagnostic,
 };
 pub use engine::{
-    CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineRuntimeError,
+    CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineExecutor, EngineRuntimeError,
     ExecutableProgram, OwnedEngine, RenderConfig, RenderConfigError,
 };
 pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};

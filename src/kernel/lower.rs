@@ -2,8 +2,9 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     bytecode::{
-        self, BinaryOp, Bytecode, BytecodeVerifyError, FeedbackInitial, FeedbackOperand,
-        GroupOperand, Instruction, LazyBlock, Operand, OutputLayout, PredicateRegister, StateId,
+        self, AudioRegister, BinaryOp, Bytecode, BytecodeVerifyError, FeedbackInitial,
+        FeedbackOperand, GroupOperand, Instruction, LazyBlock, Operand, OutputLayout,
+        PredicateRegister, StateId,
     },
     ir::NodeOrigin,
 };
@@ -17,10 +18,6 @@ use super::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum KernelLowerError {
     InvalidBytecode(BytecodeVerifyError),
-    UnsupportedInstruction {
-        instruction: usize,
-        name: &'static str,
-    },
     MissingState(StateId),
     InvalidKernel(KernelVerifyError),
 }
@@ -29,10 +26,6 @@ impl fmt::Display for KernelLowerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidBytecode(error) => error.fmt(formatter),
-            Self::UnsupportedInstruction { instruction, name } => write!(
-                formatter,
-                "bytecode instruction {instruction} ({name}) is not supported by FrameKernelIr"
-            ),
             Self::MissingState(state) => {
                 write!(formatter, "missing kernel state {}", state.index())
             }
@@ -46,7 +39,7 @@ impl Error for KernelLowerError {
         match self {
             Self::InvalidBytecode(error) => Some(error),
             Self::InvalidKernel(error) => Some(error),
-            Self::UnsupportedInstruction { .. } | Self::MissingState(_) => None,
+            Self::MissingState(_) => None,
         }
     }
 }
@@ -99,6 +92,17 @@ struct LazyOperands<'a> {
     dst: GroupOperand,
     when_true: &'a LazyBlock,
     when_false: &'a LazyBlock,
+}
+
+#[derive(Clone, Copy)]
+enum LegacyOscillator {
+    Sine,
+    Phasor,
+    Saw,
+    Square,
+    Triangle,
+    SawPolyblep,
+    SquarePolyblep,
 }
 
 struct Lower {
@@ -186,8 +190,10 @@ impl Lower {
         self.states[state.index()] = Some(descriptor);
     }
 
-    fn unsupported(instruction: usize, name: &'static str) -> KernelLowerError {
-        KernelLowerError::UnsupportedInstruction { instruction, name }
+    fn allocate_state(&mut self, descriptor: StateDescriptor) -> StateId {
+        let state = StateId::new(self.states.len());
+        self.states.push(Some(descriptor));
+        state
     }
 
     fn lower_lazy(
@@ -917,42 +923,804 @@ impl Lower {
                         KernelOp::SetStereoOutput { left, right },
                     );
                 }
-                Instruction::Sine { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Sine"));
-                }
-                Instruction::Phasor { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Phasor"));
-                }
-                Instruction::Saw { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Saw"));
-                }
-                Instruction::Square { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Square"));
-                }
-                Instruction::SawPolyblep { .. } => {
-                    return Err(Self::unsupported(source_instruction, "SawPolyblep"));
-                }
-                Instruction::SquarePolyblep { .. } => {
-                    return Err(Self::unsupported(source_instruction, "SquarePolyblep"));
-                }
-                Instruction::Triangle { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Triangle"));
-                }
-                Instruction::Pan { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Pan"));
-                }
-                Instruction::Noise { .. } => {
-                    return Err(Self::unsupported(source_instruction, "Noise"));
-                }
-                Instruction::OnePoleLowpass { .. } => {
-                    return Err(Self::unsupported(source_instruction, "OnePoleLowpass"));
-                }
-                Instruction::BiquadLowpass { .. } => {
-                    return Err(Self::unsupported(source_instruction, "BiquadLowpass"));
-                }
+                Instruction::Sine { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::Sine,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::Phasor { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::Phasor,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::Saw { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::Saw,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::Square { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::Square,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::SawPolyblep { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::SawPolyblep,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::SquarePolyblep { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::SquarePolyblep,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::Triangle { dst, freq, state } => self.lower_legacy_oscillator(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    LegacyOscillator::Triangle,
+                    *dst,
+                    *freq,
+                    *state,
+                ),
+                Instruction::Pan {
+                    dst_left,
+                    dst_right,
+                    input,
+                    position,
+                } => self.lower_legacy_pan(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    *dst_left,
+                    *dst_right,
+                    *input,
+                    *position,
+                ),
+                Instruction::Noise { dst, stream, state } => self.lower_legacy_noise(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    *dst,
+                    stream.seed(),
+                    *state,
+                ),
+                Instruction::OnePoleLowpass {
+                    dst,
+                    input,
+                    cutoff,
+                    state,
+                } => self.lower_legacy_one_pole(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    *dst,
+                    *input,
+                    *cutoff,
+                    *state,
+                ),
+                Instruction::BiquadLowpass {
+                    dst,
+                    input,
+                    cutoff,
+                    q,
+                    state,
+                } => self.lower_legacy_biquad(
+                    block,
+                    source_instruction,
+                    origin,
+                    registers,
+                    *dst,
+                    *input,
+                    *cutoff,
+                    *q,
+                    *state,
+                ),
             }
         }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_legacy_oscillator(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        kind: LegacyOscillator,
+        dst: AudioRegister,
+        freq: Operand,
+        state: StateId,
+    ) {
+        let frequency = self.audio_operand(block, source, origin, registers, freq);
+        let phase = self.alloc(ScalarType::F64);
+        self.set_state(state, StateDescriptor::Phase);
+        self.push(
+            block,
+            source,
+            origin,
+            KernelOp::Phase {
+                dst: phase,
+                frequency,
+                state,
+            },
+        );
+        let sample = match kind {
+            LegacyOscillator::Sine => {
+                let tau = self.const_value(
+                    block,
+                    source,
+                    origin,
+                    ScalarValue::F64(2.0 * std::f64::consts::PI),
+                );
+                let angle = self.binary(block, source, origin, BinaryOp::Multiply, tau, phase);
+                self.unary_math(
+                    block,
+                    source,
+                    origin,
+                    crate::bytecode::UnaryMathOp::Sin,
+                    angle,
+                    ScalarType::F64,
+                )
+            }
+            LegacyOscillator::Phasor => phase,
+            LegacyOscillator::Saw => {
+                let two = self.const_value(block, source, origin, ScalarValue::F64(2.0));
+                let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+                let doubled = self.binary(block, source, origin, BinaryOp::Multiply, two, phase);
+                self.binary(block, source, origin, BinaryOp::Subtract, doubled, one)
+            }
+            LegacyOscillator::Square => {
+                let half = self.const_value(block, source, origin, ScalarValue::F64(0.5));
+                let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+                let minus_one = self.const_value(block, source, origin, ScalarValue::F64(-1.0));
+                let before_half = self.compare(
+                    block,
+                    source,
+                    origin,
+                    crate::ir::CompareOp::Less,
+                    phase,
+                    half,
+                );
+                self.select(block, source, origin, before_half, one, minus_one)
+            }
+            LegacyOscillator::Triangle => {
+                let half = self.const_value(block, source, origin, ScalarValue::F64(0.5));
+                let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+                let three = self.const_value(block, source, origin, ScalarValue::F64(3.0));
+                let four = self.const_value(block, source, origin, ScalarValue::F64(4.0));
+                let before_half = self.compare(
+                    block,
+                    source,
+                    origin,
+                    crate::ir::CompareOp::Less,
+                    phase,
+                    half,
+                );
+                let four_phase =
+                    self.binary(block, source, origin, BinaryOp::Multiply, four, phase);
+                let rising =
+                    self.binary(block, source, origin, BinaryOp::Subtract, four_phase, one);
+                let falling =
+                    self.binary(block, source, origin, BinaryOp::Subtract, three, four_phase);
+                self.select(block, source, origin, before_half, rising, falling)
+            }
+            LegacyOscillator::SawPolyblep | LegacyOscillator::SquarePolyblep => {
+                let step = self.alloc(ScalarType::F64);
+                self.push(
+                    block,
+                    source,
+                    origin,
+                    KernelOp::PhaseStep {
+                        dst: step,
+                        frequency,
+                    },
+                );
+                let dt = self.unary_math(
+                    block,
+                    source,
+                    origin,
+                    crate::bytecode::UnaryMathOp::Abs,
+                    step,
+                    ScalarType::F64,
+                );
+                let correction = self.lower_legacy_polyblep(block, source, origin, phase, dt);
+                let two = self.const_value(block, source, origin, ScalarValue::F64(2.0));
+                let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+                let half = self.const_value(block, source, origin, ScalarValue::F64(0.5));
+                if matches!(kind, LegacyOscillator::SawPolyblep) {
+                    let doubled =
+                        self.binary(block, source, origin, BinaryOp::Multiply, two, phase);
+                    let naive =
+                        self.binary(block, source, origin, BinaryOp::Subtract, doubled, one);
+                    self.binary(block, source, origin, BinaryOp::Subtract, naive, correction)
+                } else {
+                    let before_half = self.compare(
+                        block,
+                        source,
+                        origin,
+                        crate::ir::CompareOp::Less,
+                        phase,
+                        half,
+                    );
+                    let minus_one = self.const_value(block, source, origin, ScalarValue::F64(-1.0));
+                    let naive = self.select(block, source, origin, before_half, one, minus_one);
+                    let forward = self.binary(block, source, origin, BinaryOp::Add, phase, half);
+                    let backward =
+                        self.binary(block, source, origin, BinaryOp::Subtract, phase, half);
+                    let shifted =
+                        self.select(block, source, origin, before_half, forward, backward);
+                    let shifted_correction =
+                        self.lower_legacy_polyblep(block, source, origin, shifted, dt);
+                    let corrected =
+                        self.binary(block, source, origin, BinaryOp::Add, naive, correction);
+                    self.binary(
+                        block,
+                        source,
+                        origin,
+                        BinaryOp::Subtract,
+                        corrected,
+                        shifted_correction,
+                    )
+                }
+            }
+        };
+        let sample = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F64ToF32,
+            sample,
+            ScalarType::F32,
+        );
+        registers.audio.insert(dst.index(), sample);
+    }
+
+    fn lower_legacy_polyblep(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        phase: ValueId,
+        dt: ValueId,
+    ) -> ValueId {
+        let zero = self.const_value(block, source, origin, ScalarValue::F64(0.0));
+        let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+        let two = self.const_value(block, source, origin, ScalarValue::F64(2.0));
+        let half = self.const_value(block, source, origin, ScalarValue::F64(0.5));
+
+        let end_x = self.binary(block, source, origin, BinaryOp::Subtract, phase, one);
+        let end_x = self.binary(block, source, origin, BinaryOp::Divide, end_x, dt);
+        let end_square = self.binary(block, source, origin, BinaryOp::Multiply, end_x, end_x);
+        let end_double = self.binary(block, source, origin, BinaryOp::Multiply, two, end_x);
+        let end_sum = self.binary(block, source, origin, BinaryOp::Add, end_square, end_double);
+        let end_correction = self.binary(block, source, origin, BinaryOp::Add, end_sum, one);
+        let one_minus_dt = self.binary(block, source, origin, BinaryOp::Subtract, one, dt);
+        let after_end = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::Greater,
+            phase,
+            one_minus_dt,
+        );
+        let tail = self.select(block, source, origin, after_end, end_correction, zero);
+
+        let start_x = self.binary(block, source, origin, BinaryOp::Divide, phase, dt);
+        let start_double = self.binary(block, source, origin, BinaryOp::Multiply, two, start_x);
+        let start_square = self.binary(block, source, origin, BinaryOp::Multiply, start_x, start_x);
+        let start_difference = self.binary(
+            block,
+            source,
+            origin,
+            BinaryOp::Subtract,
+            start_double,
+            start_square,
+        );
+        let start_correction = self.binary(
+            block,
+            source,
+            origin,
+            BinaryOp::Subtract,
+            start_difference,
+            one,
+        );
+        let before_start =
+            self.compare(block, source, origin, crate::ir::CompareOp::Less, phase, dt);
+        let correction = self.select(block, source, origin, before_start, start_correction, tail);
+        let above_half = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::Greater,
+            dt,
+            half,
+        );
+        let correction = self.select(block, source, origin, above_half, zero, correction);
+        let zero_dt = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::EqualEqual,
+            dt,
+            zero,
+        );
+        self.select(block, source, origin, zero_dt, zero, correction)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_legacy_pan(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        dst_left: AudioRegister,
+        dst_right: AudioRegister,
+        input: Operand,
+        position: Operand,
+    ) {
+        let input = self.audio_operand(block, source, origin, registers, input);
+        let position = self.audio_operand(block, source, origin, registers, position);
+        let position = self.ensure_finite_position(block, source, origin, position);
+        let minus_one = self.const_value(block, source, origin, ScalarValue::F32(-1.0));
+        let one = self.const_value(block, source, origin, ScalarValue::F32(1.0));
+        let below = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::Less,
+            position,
+            minus_one,
+        );
+        let above = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::Greater,
+            position,
+            one,
+        );
+        let upper = self.select(block, source, origin, above, one, position);
+        let clamped = self.select(block, source, origin, below, minus_one, upper);
+        let shifted = self.binary(block, source, origin, BinaryOp::Add, clamped, one);
+        let pi = self.const_value(
+            block,
+            source,
+            origin,
+            ScalarValue::F32(std::f32::consts::PI),
+        );
+        let scaled = self.binary(block, source, origin, BinaryOp::Multiply, shifted, pi);
+        let four = self.const_value(block, source, origin, ScalarValue::F32(4.0));
+        let angle = self.binary(block, source, origin, BinaryOp::Divide, scaled, four);
+        let cos = self.unary_math(
+            block,
+            source,
+            origin,
+            crate::bytecode::UnaryMathOp::Cos,
+            angle,
+            ScalarType::F32,
+        );
+        let left = self.binary(block, source, origin, BinaryOp::Multiply, input, cos);
+        let sin = self.unary_math(
+            block,
+            source,
+            origin,
+            crate::bytecode::UnaryMathOp::Sin,
+            angle,
+            ScalarType::F32,
+        );
+        let right = self.binary(block, source, origin, BinaryOp::Multiply, input, sin);
+        registers.audio.insert(dst_left.index(), left);
+        registers.audio.insert(dst_right.index(), right);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_legacy_noise(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        dst: AudioRegister,
+        seed: u64,
+        state: StateId,
+    ) {
+        let previous = self.feedback_read(block, source, origin, ScalarValue::U64(seed), state);
+        let increment =
+            self.const_value(block, source, origin, ScalarValue::U64(0x9E3779B97F4A7C15));
+        let next = self.binary(block, source, origin, BinaryOp::Add, previous, increment);
+        let next = self.feedback_write(block, source, origin, next, state);
+
+        let shift_30 = self.const_value(block, source, origin, ScalarValue::U64(30));
+        let shifted = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::ShiftRight,
+            next,
+            shift_30,
+        );
+        let first = self.word_binary(block, source, origin, crate::ir::WordOp::Xor, next, shifted);
+        let multiplier =
+            self.const_value(block, source, origin, ScalarValue::U64(0xBF58476D1CE4E5B9));
+        let first = self.binary(block, source, origin, BinaryOp::Multiply, first, multiplier);
+
+        let shift_27 = self.const_value(block, source, origin, ScalarValue::U64(27));
+        let shifted = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::ShiftRight,
+            first,
+            shift_27,
+        );
+        let second = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::Xor,
+            first,
+            shifted,
+        );
+        let multiplier =
+            self.const_value(block, source, origin, ScalarValue::U64(0x94D049BB133111EB));
+        let second = self.binary(
+            block,
+            source,
+            origin,
+            BinaryOp::Multiply,
+            second,
+            multiplier,
+        );
+        let shift_31 = self.const_value(block, source, origin, ScalarValue::U64(31));
+        let shifted = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::ShiftRight,
+            second,
+            shift_31,
+        );
+        let mixed = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::Xor,
+            second,
+            shifted,
+        );
+        let shift_40 = self.const_value(block, source, origin, ScalarValue::U64(40));
+        let upper = self.word_binary(
+            block,
+            source,
+            origin,
+            crate::ir::WordOp::ShiftRight,
+            mixed,
+            shift_40,
+        );
+        let upper = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::U64ToF32,
+            upper,
+            ScalarType::F32,
+        );
+        let scale = self.const_value(block, source, origin, ScalarValue::F32(8_388_608.0));
+        let one = self.const_value(block, source, origin, ScalarValue::F32(1.0));
+        let scaled = self.binary(block, source, origin, BinaryOp::Divide, upper, scale);
+        let sample = self.binary(block, source, origin, BinaryOp::Subtract, scaled, one);
+        registers.audio.insert(dst.index(), sample);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_legacy_one_pole(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        dst: AudioRegister,
+        input: Operand,
+        cutoff: Operand,
+        state: StateId,
+    ) {
+        let input = self.audio_operand(block, source, origin, registers, input);
+        let input = self.ensure_finite_state(block, source, origin, input, state);
+        let cutoff = self.audio_operand(block, source, origin, registers, cutoff);
+        let cutoff = self.ensure_finite_state(block, source, origin, cutoff, state);
+        let input = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F32ToF64,
+            input,
+            ScalarType::F64,
+        );
+        let cutoff = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F32ToF64,
+            cutoff,
+            ScalarType::F64,
+        );
+        let rate = self.alloc(ScalarType::F64);
+        self.push(block, source, origin, KernelOp::SampleRate { dst: rate });
+        let two = self.const_value(block, source, origin, ScalarValue::F64(2.0));
+        let nyquist = self.binary(block, source, origin, BinaryOp::Divide, rate, two);
+        let previous = self.feedback_read(block, source, origin, ScalarValue::F64(0.0), state);
+
+        let minus_tau = self.const_value(
+            block,
+            source,
+            origin,
+            ScalarValue::F64(-2.0 * std::f64::consts::PI),
+        );
+        let exponent = self.binary(block, source, origin, BinaryOp::Multiply, minus_tau, cutoff);
+        let exponent = self.binary(block, source, origin, BinaryOp::Divide, exponent, rate);
+        let exponent = self.unary_math(
+            block,
+            source,
+            origin,
+            crate::bytecode::UnaryMathOp::Exp,
+            exponent,
+            ScalarType::F64,
+        );
+        let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+        let coefficient = self.binary(block, source, origin, BinaryOp::Subtract, one, exponent);
+        let difference = self.binary(block, source, origin, BinaryOp::Subtract, input, previous);
+        let change = self.binary(
+            block,
+            source,
+            origin,
+            BinaryOp::Multiply,
+            coefficient,
+            difference,
+        );
+        let interior = self.binary(block, source, origin, BinaryOp::Add, previous, change);
+        let zero = self.const_value(block, source, origin, ScalarValue::F64(0.0));
+        let nonpositive = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::LessEqual,
+            cutoff,
+            zero,
+        );
+        let above_nyquist = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::GreaterEqual,
+            cutoff,
+            nyquist,
+        );
+        let output = self.select(block, source, origin, above_nyquist, input, interior);
+        let output = self.select(block, source, origin, nonpositive, zero, output);
+        let next = self.select(block, source, origin, above_nyquist, zero, interior);
+        let next = self.select(block, source, origin, nonpositive, zero, next);
+        let output = self.ensure_finite_state(block, source, origin, output, state);
+        let next = self.ensure_finite_state(block, source, origin, next, state);
+        let sample = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F64ToF32,
+            output,
+            ScalarType::F32,
+        );
+        let sample = self.ensure_finite_state(block, source, origin, sample, state);
+        self.feedback_write(block, source, origin, next, state);
+        registers.audio.insert(dst.index(), sample);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_legacy_biquad(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        dst: AudioRegister,
+        input: Operand,
+        cutoff: Operand,
+        q: Operand,
+        state: StateId,
+    ) {
+        let input = self.audio_operand(block, source, origin, registers, input);
+        let input = self.ensure_finite_state(block, source, origin, input, state);
+        let cutoff = self.audio_operand(block, source, origin, registers, cutoff);
+        let cutoff = self.ensure_finite_state(block, source, origin, cutoff, state);
+        let q = self.audio_operand(block, source, origin, registers, q);
+        let q = self.ensure_finite_state(block, source, origin, q, state);
+        let input = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F32ToF64,
+            input,
+            ScalarType::F64,
+        );
+        let cutoff = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F32ToF64,
+            cutoff,
+            ScalarType::F64,
+        );
+        let q = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F32ToF64,
+            q,
+            ScalarType::F64,
+        );
+        let epsilon = self.const_value(
+            block,
+            source,
+            origin,
+            ScalarValue::F64(f64::from(f32::EPSILON)),
+        );
+        let q = self.min_max(
+            block,
+            source,
+            origin,
+            crate::bytecode::MinMaxOp::Max,
+            q,
+            epsilon,
+        );
+        let rate = self.alloc(ScalarType::F64);
+        self.push(block, source, origin, KernelOp::SampleRate { dst: rate });
+        let two = self.const_value(block, source, origin, ScalarValue::F64(2.0));
+        let nyquist = self.binary(block, source, origin, BinaryOp::Divide, rate, two);
+
+        let x2_state = self.allocate_state(StateDescriptor::Feedback {
+            initial: ScalarValue::F64(0.0),
+        });
+        let y1_state = self.allocate_state(StateDescriptor::Feedback {
+            initial: ScalarValue::F64(0.0),
+        });
+        let y2_state = self.allocate_state(StateDescriptor::Feedback {
+            initial: ScalarValue::F64(0.0),
+        });
+        let x1 = self.feedback_read(block, source, origin, ScalarValue::F64(0.0), state);
+        let x2 = self.feedback_read(block, source, origin, ScalarValue::F64(0.0), x2_state);
+        let y1 = self.feedback_read(block, source, origin, ScalarValue::F64(0.0), y1_state);
+        let y2 = self.feedback_read(block, source, origin, ScalarValue::F64(0.0), y2_state);
+
+        let tau = self.const_value(
+            block,
+            source,
+            origin,
+            ScalarValue::F64(2.0 * std::f64::consts::PI),
+        );
+        let w0 = self.binary(block, source, origin, BinaryOp::Multiply, tau, cutoff);
+        let w0 = self.binary(block, source, origin, BinaryOp::Divide, w0, rate);
+        let sin_w0 = self.unary_math(
+            block,
+            source,
+            origin,
+            crate::bytecode::UnaryMathOp::Sin,
+            w0,
+            ScalarType::F64,
+        );
+        let two_q = self.binary(block, source, origin, BinaryOp::Multiply, two, q);
+        let alpha = self.binary(block, source, origin, BinaryOp::Divide, sin_w0, two_q);
+        let cos_w0 = self.unary_math(
+            block,
+            source,
+            origin,
+            crate::bytecode::UnaryMathOp::Cos,
+            w0,
+            ScalarType::F64,
+        );
+        let one = self.const_value(block, source, origin, ScalarValue::F64(1.0));
+        let a0 = self.binary(block, source, origin, BinaryOp::Add, one, alpha);
+        let one_minus_cos = self.binary(block, source, origin, BinaryOp::Subtract, one, cos_w0);
+        let b0 = self.binary(block, source, origin, BinaryOp::Divide, one_minus_cos, two);
+        let b0 = self.binary(block, source, origin, BinaryOp::Divide, b0, a0);
+        let b1 = self.binary(block, source, origin, BinaryOp::Divide, one_minus_cos, a0);
+        let minus_two = self.const_value(block, source, origin, ScalarValue::F64(-2.0));
+        let a1 = self.binary(block, source, origin, BinaryOp::Multiply, minus_two, cos_w0);
+        let a1 = self.binary(block, source, origin, BinaryOp::Divide, a1, a0);
+        let one_minus_alpha = self.binary(block, source, origin, BinaryOp::Subtract, one, alpha);
+        let a2 = self.binary(block, source, origin, BinaryOp::Divide, one_minus_alpha, a0);
+
+        let b0_input = self.binary(block, source, origin, BinaryOp::Multiply, b0, input);
+        let b1_x1 = self.binary(block, source, origin, BinaryOp::Multiply, b1, x1);
+        let b2_x2 = self.binary(block, source, origin, BinaryOp::Multiply, b0, x2);
+        let a1_y1 = self.binary(block, source, origin, BinaryOp::Multiply, a1, y1);
+        let a2_y2 = self.binary(block, source, origin, BinaryOp::Multiply, a2, y2);
+        let filtered = self.binary(block, source, origin, BinaryOp::Add, b0_input, b1_x1);
+        let filtered = self.binary(block, source, origin, BinaryOp::Add, filtered, b2_x2);
+        let filtered = self.binary(block, source, origin, BinaryOp::Subtract, filtered, a1_y1);
+        let filtered = self.binary(block, source, origin, BinaryOp::Subtract, filtered, a2_y2);
+
+        let zero = self.const_value(block, source, origin, ScalarValue::F64(0.0));
+        let nonpositive = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::LessEqual,
+            cutoff,
+            zero,
+        );
+        let above_nyquist = self.compare(
+            block,
+            source,
+            origin,
+            crate::ir::CompareOp::GreaterEqual,
+            cutoff,
+            nyquist,
+        );
+        let output = self.select(block, source, origin, above_nyquist, input, filtered);
+        let output = self.select(block, source, origin, nonpositive, zero, output);
+        let next_x1 = self.select(block, source, origin, above_nyquist, zero, input);
+        let next_x1 = self.select(block, source, origin, nonpositive, zero, next_x1);
+        let next_x2 = self.select(block, source, origin, above_nyquist, zero, x1);
+        let next_x2 = self.select(block, source, origin, nonpositive, zero, next_x2);
+        let next_y1 = self.select(block, source, origin, above_nyquist, zero, output);
+        let next_y1 = self.select(block, source, origin, nonpositive, zero, next_y1);
+        let next_y2 = self.select(block, source, origin, above_nyquist, zero, y1);
+        let next_y2 = self.select(block, source, origin, nonpositive, zero, next_y2);
+
+        let output = self.ensure_finite_state(block, source, origin, output, state);
+        let sample = self.convert(
+            block,
+            source,
+            origin,
+            ConversionOp::F64ToF32,
+            output,
+            ScalarType::F32,
+        );
+        let sample = self.ensure_finite_state(block, source, origin, sample, state);
+        let next_x1 = self.ensure_finite_state(block, source, origin, next_x1, state);
+        let next_x2 = self.ensure_finite_state(block, source, origin, next_x2, state);
+        let next_y1 = self.ensure_finite_state(block, source, origin, next_y1, state);
+        let next_y2 = self.ensure_finite_state(block, source, origin, next_y2, state);
+        self.feedback_write(block, source, origin, next_x1, state);
+        self.feedback_write(block, source, origin, next_x2, x2_state);
+        self.feedback_write(block, source, origin, next_y1, y1_state);
+        self.feedback_write(block, source, origin, next_y2, y2_state);
+        registers.audio.insert(dst.index(), sample);
     }
 
     fn const_value(
@@ -1013,6 +1781,25 @@ impl Lower {
         dst
     }
 
+    fn word_binary(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        op: crate::ir::WordOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    ) -> ValueId {
+        let dst = self.alloc(ScalarType::U64);
+        self.push(
+            block,
+            source,
+            origin,
+            KernelOp::WordBinary { op, dst, lhs, rhs },
+        );
+        dst
+    }
+
     fn ensure_finite(
         &mut self,
         block: BlockId,
@@ -1023,6 +1810,41 @@ impl Lower {
     ) -> ValueId {
         let dst = self.alloc(ty);
         self.push(block, source, origin, KernelOp::EnsureFinite { dst, src });
+        dst
+    }
+
+    fn ensure_finite_position(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        src: ValueId,
+    ) -> ValueId {
+        let dst = self.alloc(src.ty());
+        self.push(
+            block,
+            source,
+            origin,
+            KernelOp::EnsureFinitePosition { dst, src },
+        );
+        dst
+    }
+
+    fn ensure_finite_state(
+        &mut self,
+        block: BlockId,
+        source: usize,
+        origin: Option<&NodeOrigin>,
+        src: ValueId,
+        state: StateId,
+    ) -> ValueId {
+        let dst = self.alloc(src.ty());
+        self.push(
+            block,
+            source,
+            origin,
+            KernelOp::EnsureFiniteState { dst, src, state },
+        );
         dst
     }
 
@@ -1148,46 +1970,6 @@ fn group_operand_type(value: GroupOperand) -> ScalarType {
 impl FrameKernelIr {
     pub fn lower(bytecode: &Bytecode) -> Result<Self, KernelLowerError> {
         bytecode::verify(bytecode)?;
-        if bytecode.instructions.iter().any(|instruction| {
-            matches!(
-                instruction,
-                Instruction::Sine { .. }
-                    | Instruction::Phasor { .. }
-                    | Instruction::Saw { .. }
-                    | Instruction::Square { .. }
-                    | Instruction::SawPolyblep { .. }
-                    | Instruction::SquarePolyblep { .. }
-                    | Instruction::Triangle { .. }
-                    | Instruction::Pan { .. }
-                    | Instruction::Noise { .. }
-                    | Instruction::OnePoleLowpass { .. }
-                    | Instruction::BiquadLowpass { .. }
-            )
-        }) {
-            let (instruction, name) = bytecode
-                .instructions
-                .iter()
-                .enumerate()
-                .find_map(|(index, instruction)| {
-                    let name = match instruction {
-                        Instruction::Sine { .. } => "Sine",
-                        Instruction::Phasor { .. } => "Phasor",
-                        Instruction::Saw { .. } => "Saw",
-                        Instruction::Square { .. } => "Square",
-                        Instruction::SawPolyblep { .. } => "SawPolyblep",
-                        Instruction::SquarePolyblep { .. } => "SquarePolyblep",
-                        Instruction::Triangle { .. } => "Triangle",
-                        Instruction::Pan { .. } => "Pan",
-                        Instruction::Noise { .. } => "Noise",
-                        Instruction::OnePoleLowpass { .. } => "OnePoleLowpass",
-                        Instruction::BiquadLowpass { .. } => "BiquadLowpass",
-                        _ => return None,
-                    };
-                    Some((index, name))
-                })
-                .expect("a native instruction was found");
-            return Err(Self::unsupported_lower(instruction, name));
-        }
 
         let mut lower = Lower {
             blocks: vec![KernelBlock {
@@ -1229,9 +2011,5 @@ impl FrameKernelIr {
         };
         verify(&kernel)?;
         Ok(kernel)
-    }
-
-    fn unsupported_lower(instruction: usize, name: &'static str) -> KernelLowerError {
-        KernelLowerError::UnsupportedInstruction { instruction, name }
     }
 }
