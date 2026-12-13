@@ -1,6 +1,6 @@
 # Corrective 7G.6 — Native deletion, explicit-import break и pre-8A acceptance
 
-- Статус: выполняется 2026-12-13.
+- Статус: завершено 2026-12-14; implementation commit `e0db04e39a14e97180014dd1177306ac9fd69f8a`, clean pre-8A acceptance пройден.
 - Источники: `SPEC.md` 0.23.0 §5.20, §8, §9 (7G.6), §10.2; ADR 0034, 0037, 0039.
 - Входной HEAD: `1cf205b`, ветка `stage-7G`, чистое рабочее дерево.
 - Accepted same-source baseline: implementation commit `a81a1f5b3b1133d684ad761988645779584f2727` на текущем reference host.
@@ -51,14 +51,14 @@ Independent transcendental tolerance остаётся `2e-5 + 2e-5*abs(expected)
 
 ## Критерии приёмки
 
-- [ ] 13 algorithm builtins/native mirrors и все production implementation paths удалены.
-- [ ] Old unqualified calls получают exact ordinary `E2102`; source prelude/redirect отсутствуют.
-- [ ] Все fixtures/examples/generated programs используют explicit canonical imports; diagnostics пересчитаны per fixture.
-- [ ] Independent test-only algorithms не вызывают production algorithm code.
-- [ ] Full functional/backend/resource/allocation/static/doctest/rustdoc corpus зелёный в debug/release без ignored tests.
-- [ ] Absolute realtime/offline stress и same-source regression gates пройдены на reference host.
-- [ ] Implementation commit и clean measurements выполнены; report содержит commands/totals/timings/environment/limitations.
-- [ ] SPEC/ADR/AGENTS/README/roadmap отмечают 7G.6 завершённым и следующим только 8A; финальный documentation commit создан без push.
+- [x] 13 algorithm builtins/native mirrors и все production implementation paths удалены.
+- [x] Old unqualified calls получают exact ordinary `E2102`; source prelude/redirect отсутствуют.
+- [x] Все fixtures/examples/generated programs используют explicit canonical imports; diagnostics пересчитаны per fixture.
+- [x] Independent test-only algorithms не вызывают production algorithm code.
+- [x] Full functional/backend/resource/allocation/static/doctest/rustdoc corpus зелёный в debug/release без ignored tests.
+- [x] Absolute realtime/offline stress и same-source regression gates пройдены на reference host.
+- [x] Implementation commit и clean measurements выполнены; report содержит commands/totals/timings/environment/limitations.
+- [x] SPEC/ADR/AGENTS/README/roadmap отмечают 7G.6 завершённым и следующим только 8A; финальный documentation commit создан без push.
 
 ## Обязательные команды
 
@@ -92,4 +92,4 @@ git diff --check
 
 ## Отчёт об исполнении
 
-Финальный результат находится в `docs/development/stages/stage-07g6-native-deletion-explicit-import.md` после фактических проверок.
+Финальный результат: [`stage-07g6-native-deletion-explicit-import.md`](../stages/stage-07g6-native-deletion-explicit-import.md). Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored. Clean CPU-pinned benchmark на `e0db04e` подтверждает supported Engine p99 311.075/347.881 µs, offline 17.882/18.059 ms в `None`/`Baseline`; все required Engine A/A, absolute и same-source gates пройдены. Следующий этап — только 8A по отдельной задаче. Два локальных commit созданы без push.

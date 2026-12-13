@@ -1,6 +1,6 @@
 # 0034. Source-only DSP и explicit-import breaking change
 
-- Статус: принят и реализован в 7G.6 по `SPEC.md` 0.24.0; идёт clean pre-8A acceptance. Performance-часть и universal 5% gate заменены ADR 0037, последовательность pre-8A gates — `SPEC.md` 0.20.0. Остальные source-only/explicit-import/oracle решения сохранены.
+- Статус: принят и реализован в 7G.6 по `SPEC.md` 0.24.0; clean pre-8A acceptance завершён 2026-12-14 на `e0db04e39a14e97180014dd1177306ac9fd69f8a`. Performance-часть и universal 5% gate заменены ADR 0037, последовательность pre-8A gates — `SPEC.md` 0.20.0. Остальные source-only/explicit-import/oracle решения сохранены.
 - Дата: 2026-12-12.
 - Связанные документы: исходные `SPEC.md` 0.19.0, ADR 0019, 0024–0026, 0031–0033; актуализация — `SPEC.md` 0.20.0, ADR 0035 и 0037.
 
@@ -32,7 +32,9 @@
 - `ExecutableProgram`, Engine, CLI arguments, WAV/PCM, offline/realtime execution и ADR 0026 provider конфликт rules сохраняются.
 - Полная migration debug/release/general/static/doctest/rustdoc и release benchmark выполняется до deletion. После deletion повторяется вся приёмка.
 
-### Performance gate
+### Historical performance gate до ADR 0037
+
+Следующие два абзаца фиксируют исходную формулировку, заменённую ADR 0037; актуальные absolute/same-source gates и фактический результат находятся в 7G.6 report.
 
 ADR 0031 5% median VM-only/end-to-end budget сохраняется для canonical source против сохранённого independent baseline в corresponding optimizer modes. `None` используется как execution oracle, `Baseline` — canonical optimized execution. Structural identity для `gain`/`mix` учитывается отдельно от timing noise.
 
@@ -50,4 +52,4 @@ ADR 0031 5% median VM-only/end-to-end budget сохраняется для canon
 - Все canonical examples компилируются через explicit imports; удалённые unqualified names получают exact `E2102`.
 - Все algorithms проходят analytic/differential/reset/partition/nonfinite/resource/optimizer/performance acceptance против independent test-only baseline.
 - Production `todo!`, algorithm-specific native paths и public native mirrors отсутствуют.
-- Debug/release aggregate, static/doctest/rustdoc/diff checks и working-tree benchmark зафиксированы в corrective stage report.
+- Debug/release aggregate, static/doctest/rustdoc/diff checks и clean commit-bound benchmarks зафиксированы в [corrective 7G.6 report](../development/stages/stage-07g6-native-deletion-explicit-import.md).

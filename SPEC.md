@@ -4,7 +4,7 @@
 > Продуктовая UX-концепция Explainable FM находится в `docs/explainable-fm.md`; архитектурные решения — в `docs/adr/`.
 
 - Версия спецификации: 0.24.0
-- Дата: 2026-12-13
+- Дата: 2026-12-14
 - Рабочее название: **linen**
 - Репозиторий: `https://github.com/theosovv/linen`
 - Расширение файлов: `.ln`
@@ -14,7 +14,7 @@
 - Способ разработки: архитектура и основной код — вручную; ИИ-агенты — тесты, тестовые генераторы, разрешённый бойлерплейт и ревью
 - Целевой release: **Linen Core 0.1.0** после corrective stage 6H и этапов 7A–9C
 - Продуктовое направление после Core 0.1.0: **Explainable FM Lab → standalone FM synthesizer → VST3 → hardware device**
-- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Этап 7F завершён по спецификации 0.17.0 и ADR 0029: configured baseline optimizer с bitwise optimized/unoptimized parity, pure CSE/folding/compaction, lift elimination и buffer reuse реализован и измерен. Debug/release приёмка 7F — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Этап 7G завершён по спецификации 0.18.0 и ADR 0030/0031: typed primitives, source alternatives и measured per-algorithm decisions приняты. `gain` получил canonical source switch; остальные candidates retained native по 5% performance budget, RBJ deferred по atomic multi-state причине. Debug/release приёмка 7G — **489 integration + 11 allocation tests (500 total)**, 0 failed/ignored. Native deletion не выполнялся. Corrective 7G.1 остановлен для аудита: lazy pure regions и fused blocks реализованы как эксперимент, record feedback/RBJ и source-only migration не завершены. Native deletion не выполнялось, functional/performance acceptance не пройден. Corrective 7G.2 завершён по спецификации 0.20.0 и ADR 0035/0037: `FusedBlock` и nested executor удалены, lazy pure regions прошли независимую semantic/verifier/generated приёмку, а universal native/source 5% deletion gate заменён correctness/absolute/same-source gates для последующих этапов. Debug/release all-targets — по **5 library unit + 10 allocation + 496 остальных integration = 511**, 0 failed/ignored; doctest/rustdoc/static зелёные. Isolated benchmark зафиксировал 12/12 parity и absolute timings, но только 10/24 A/A comparisons прошли все 5% diagnostic thresholds, поэтому accepted performance baseline не установлен. Roadmap до 8A разделён на завершённый 7G.2 cleanup, 7G.3 atomic record feedback/source RBJ, 7G.4 `FrameKernelIr`/backend spike, 7G.5 production execution/canonical source и 7G.6 native deletion/pre-8A acceptance. Corrective 7G.3 завершён по спецификации 0.21.0 и ADR 0038: atomic flat record feedback с terminal `step(output, next)`, structured output, effect-only group commit и source RBJ candidate реализованы и проходят независимую приёмку. Debug/release all-targets — по **6 library unit + 11 allocation + 515 остальных integration = 532**, 0 failed/ignored; doctest/rustdoc/static зелёные. Benchmark зафиксировал 13/13 parity и RBJ absolute timings, но A/A превысил 5%, поэтому accepted performance baseline не установлен и native RBJ остаётся canonical. Corrective 7G.4 завершён по спецификации 0.22.0 и ADR 0036: bufferless `FrameKernelIr`, safe interpreter, verifier/resources/origins и изолированный Cranelift candidate реализованы; Cranelift выбран для 7G.5 по commit-bound absolute gates, safe production candidate отклонён. Root debug/release — по **552 tests**, Cranelift — по **14 tests**, 0 failed/ignored. Единственный следующий этап — 7G.5; этапы 8A–9C остаются целями 0.1, причём 8A заблокирована до полного 7G.6. Corrective 7G.5 завершён по спецификации 0.23.0 и ADR 0039: owned `EngineExecutor`, supported Cranelift adapter, universal legacy lowering и canonical source всех 13 algorithms реализованы. Core/CLI сохраняют reference default, adapter `Auto` выбирает compiled execution на x86-64 Linux, а native deletion остаётся отдельным 7G.6. Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored. Commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает supported Engine absolute stress в `None`/`Baseline`: p99 559.233/560.414 µs, offline 34.861/34.514 ms и aggregate improvement 91.094/91.315%; все required Engine A/A валидны, первый accepted source baseline установлен. Migration benchmark имеет 13/13 parity и 6/26 valid A/A, поэтому отдельным baseline не является. Следующий и только следующий production-этап — 7G.6; 8A остаётся заблокированной до его полного DoD
+- Состояние реализации: этапы 0, 1, 1A, 2, 3, 4, 5, корректирующий подэтап 5D и этап 6 завершены по спецификации 0.8.0; corrective 6H завершён по спецификации 0.10.0; этап 7A завершён по спецификации 0.11.0 и ADR 0022; этап 7B завершён по спецификации 0.12.0 и ADR 0023. Этап 7C завершён по спецификации 0.13.0 и ADR 0024/0025, corrective 7C.1 — по 0.14.0 и ADR 0026. Этап 7D завершён по спецификации 0.15.0 и ADR 0027: opaque `ExecutableProgram`, checked `EngineConfig`, independent preallocated Engines, explicit offline host и canonical `linen render` работают; `run` сохранён как совместимый alias. Production path `source set → Typed module graph → IR → bytecode → ExecutableProgram → Engine → WAV` поддерживает minimal modules, structured graph construction, существующие DSP/stdlib, source diagnostics и streaming PCM16. Post-review pre-7E corrective завершён по 0.15.1: исправлены partially-known nested match и provider/budget ordering. Этап 7E завершён по 0.16.0 и ADR 0028: pinned CPAL/Ctrl+C, Arc-backed OwnedEngine, bounded realtime callback, exact f32/rate/channel negotiation, continuous `linen play` до Ctrl+C, fake-device/offline parity, fail-stop/xrun/error lifecycle, audible RT-01 и callback benchmark реализованы и приняты. Debug/release приёмка 7E — **453 integration + 9 allocation tests (462 total)**, 0 failed/ignored. Этап 7F завершён по спецификации 0.17.0 и ADR 0029: configured baseline optimizer с bitwise optimized/unoptimized parity, pure CSE/folding/compaction, lift elimination и buffer reuse реализован и измерен. Debug/release приёмка 7F — **467 integration + 9 allocation tests (476 total)**, 0 failed/ignored. Этап 7G завершён по спецификации 0.18.0 и ADR 0030/0031: typed primitives, source alternatives и measured per-algorithm decisions приняты. `gain` получил canonical source switch; остальные candidates retained native по 5% performance budget, RBJ deferred по atomic multi-state причине. Debug/release приёмка 7G — **489 integration + 11 allocation tests (500 total)**, 0 failed/ignored. Native deletion не выполнялся. Corrective 7G.1 остановлен для аудита: lazy pure regions и fused blocks реализованы как эксперимент, record feedback/RBJ и source-only migration не завершены. Native deletion не выполнялось, functional/performance acceptance не пройден. Corrective 7G.2 завершён по спецификации 0.20.0 и ADR 0035/0037: `FusedBlock` и nested executor удалены, lazy pure regions прошли независимую semantic/verifier/generated приёмку, а universal native/source 5% deletion gate заменён correctness/absolute/same-source gates для последующих этапов. Debug/release all-targets — по **5 library unit + 10 allocation + 496 остальных integration = 511**, 0 failed/ignored; doctest/rustdoc/static зелёные. Isolated benchmark зафиксировал 12/12 parity и absolute timings, но только 10/24 A/A comparisons прошли все 5% diagnostic thresholds, поэтому accepted performance baseline не установлен. Roadmap до 8A разделён на завершённый 7G.2 cleanup, 7G.3 atomic record feedback/source RBJ, 7G.4 `FrameKernelIr`/backend spike, 7G.5 production execution/canonical source и 7G.6 native deletion/pre-8A acceptance. Corrective 7G.3 завершён по спецификации 0.21.0 и ADR 0038: atomic flat record feedback с terminal `step(output, next)`, structured output, effect-only group commit и source RBJ candidate реализованы и проходят независимую приёмку. Debug/release all-targets — по **6 library unit + 11 allocation + 515 остальных integration = 532**, 0 failed/ignored; doctest/rustdoc/static зелёные. Benchmark зафиксировал 13/13 parity и RBJ absolute timings, но A/A превысил 5%, поэтому accepted performance baseline не установлен и native RBJ остаётся canonical. Corrective 7G.4 завершён по спецификации 0.22.0 и ADR 0036: bufferless `FrameKernelIr`, safe interpreter, verifier/resources/origins и изолированный Cranelift candidate реализованы; Cranelift выбран для 7G.5 по commit-bound absolute gates, safe production candidate отклонён. Root debug/release — по **552 tests**, Cranelift — по **14 tests**, 0 failed/ignored. Единственный следующий этап — 7G.5; этапы 8A–9C остаются целями 0.1, причём 8A заблокирована до полного 7G.6. Corrective 7G.5 завершён по спецификации 0.23.0 и ADR 0039: owned `EngineExecutor`, supported Cranelift adapter, universal legacy lowering и canonical source всех 13 algorithms реализованы. Core/CLI сохраняют reference default, adapter `Auto` выбирает compiled execution на x86-64 Linux, а native deletion остаётся отдельным 7G.6. Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored. Commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает supported Engine absolute stress в `None`/`Baseline`: p99 559.233/560.414 µs, offline 34.861/34.514 ms и aggregate improvement 91.094/91.315%; все required Engine A/A валидны, первый accepted source baseline установлен. Migration benchmark имеет 13/13 parity и 6/26 valid A/A, поэтому отдельным baseline не является. Corrective 7G.6 завершён по спецификации 0.24.0 и ADR 0034/0037: 13 algorithm-specific builtins/native mirrors, dedicated IR/bytecode/VM/DSP paths и legacy expansion удалены, old unqualified calls получают exact `E2102`, canonical source является единственным production algorithm path. Root debug/release — по **555 tests**, adapter — по **24 tests**, 0 failed/ignored. Clean commit `e0db04e39a14e97180014dd1177306ac9fd69f8a` подтверждает supported Engine p99 311.075/347.881 µs и offline 17.882/18.059 ms в `None`/`Baseline`; все required Engine A/A, absolute и same-source gates пройдены, новый accepted source baseline установлен. Следующий и только следующий production-этап — 8A по отдельной задаче и allowlist
 
 ## 0. Как читать документ
 
@@ -130,7 +130,9 @@ source → typed artifacts → verified executable → preallocated Engine
 Первый законченный сценарий остаётся действующим:
 
 ```linen
-let out = sine(440) * 0.1;
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = oscillators.sine(440) * 0.1;
 render 2s;
 ```
 
@@ -274,6 +276,10 @@ linen — выражение-ориентированный язык с неиз
 Этот пример демонстрирует направление, но не является заданием реализовать всё сразу:
 
 ```linen
+use "stdlib/filters.ln" as filters;
+use "stdlib/mixing.ln" as mixing;
+use "stdlib/oscillators.ln" as oscillators;
+
 type Wave =
   | Sine
   | Saw
@@ -281,20 +287,20 @@ type Wave =
 
 let oscillator = (wave: Wave, freq: Sig): Sig =>
   match wave {
-    | Sine => sine(freq),
-    | Saw => saw(freq),
-    | Pulse { duty } => pulse(freq, duty),
+    | Sine => oscillators.sine(freq),
+    | Saw => oscillators.saw(freq),
+    | Pulse { duty } => oscillators.sine(freq * duty),
   };
 
 let supersaw = (freq: Sig): Sig =>
-  saw(freq * 0.997) + saw(freq) + saw(freq * 1.003);
+  oscillators.saw(freq * 0.997) + oscillators.saw(freq) + oscillators.saw(freq * 1.003);
 
-let cutoff = sine(0.25) * 900 + 1400;
+let cutoff = oscillators.sine(0.25) * 900 + 1400;
 
 let out =
   supersaw(110)
-  |> lowpass(cutoff)
-  |> gain(0.1);
+  |> filters.one_pole_lowpass(cutoff)
+  |> mixing.gain(0.1);
 
 render 4s;
 ```
@@ -361,11 +367,13 @@ primary_expr    = number
 
 Во frontend числовой литерал и compile-time арифметика используют `f64`. Литерал и каждая compile-time операция обязаны давать конечный `f64`; NaN/Inf — ошибка `E2105`. Конечный `f64` может превышать диапазон `f32` в промежуточной compile-time арифметике. При каждом lowering `Float → Sig` выполняется checked conversion: если `value as f32` бесконечен, это ошибка `E2105`. Обычное IEEE-округление и underflow конечного значения к нулю не считаются переполнением. Primary span `E2105` — literal, unary/binary expression либо lifted expression, значение которого отклонено.
 
-Встроенная функция Beep:
+Историческая встроенная функция Beep до 7G.6:
 
 ```text
 sine(freq: Sig): Sig
 ```
+
+Начиная с 7G.6 это canonical source function `stdlib/oscillators.ln::sine`: программа явно импортирует `use "stdlib/oscillators.ln" as oscillators;` и вызывает `oscillators.sine(freq)`. Old unqualified `sine` получает обычный `E2102`; сигнатура и numeric contract алгоритма сохраняются.
 
 Допускается автоматический lift `Float → Sig`, если ожидается `Sig`. Lift создаёт константный сигнал и явно представлен узлом `LiftFloatToSig` в Typed AST. Обратное неявное преобразование запрещено.
 
@@ -483,6 +491,8 @@ x |> f(a, b)    ≡ f(x, a, b)
 Этап 7B добавляет nominal named record/variant types и статический `match`. Подготовительный scaffold и production-реализация завершены: syntax, sema, pattern analysis, graph-construction evaluator и erased lowering проверены независимыми contract tests.
 
 ```linen
+use "stdlib/oscillators.ln" as oscillators;
+
 type Operator = {
   frequency: Float,
   index: Float,
@@ -500,9 +510,9 @@ type Algorithm =
 
 let oscillator = (wave: Wave, freq: Sig): Sig =>
   match wave {
-    | Sine => sine(freq),
-    | Saw => saw(freq),
-    | Pulse { duty } => sine(freq * duty),
+    | Sine => oscillators.sine(freq),
+    | Saw => oscillators.saw(freq),
+    | Pulse { duty } => oscillators.sine(freq * duty),
   };
 ```
 
@@ -594,8 +604,11 @@ Core 0.1.0 MUST содержать compile-time reference fixture, где record
 Реактивность linen означает, что значение параметра может меняться во времени:
 
 ```linen
-let cutoff = sine(0.25) * 900 + 1400;
-let out = saw(110) |> lowpass(cutoff);
+use "stdlib/filters.ln" as filters;
+use "stdlib/oscillators.ln" as oscillators;
+
+let cutoff = oscillators.sine(0.25) * 900 + 1400;
+let out = oscillators.saw(110) |> filters.one_pole_lowpass(cutoff);
 render 4s;
 ```
 
@@ -628,11 +641,13 @@ render 4s;
 - нулевая частота при исходном состоянии даёт постоянный ноль;
 - конечная частота выше Nyquist не является ошибкой: синус дискретизируется по той же формуле и естественным образом даёт aliasing;
 - нечисловая частота приводит к `E4001` с primary span frequency expression и zero-based sample index; phase не изменяется на ошибочном семпле;
-- каждый вызов имеет независимое состояние, а числовой алгоритм находится в `dsp`, а не в CLI/WAV.
+- каждый вызов имеет независимое состояние; canonical implementation находится в `stdlib/oscillators.ln`, independent native oracle — в `test-support/reference`, а CLI/WAV не задают DSP semantics.
 
 Повторный рендер того же скомпилированного графа после `reset()` обязан начинаться с исходного состояния. Случайные узлы будущих этапов должны иметь явный seed или получать его из явного `RenderConfig`. Скрытый системный random запрещён. Подробный state transition зафиксирован в ADR 0006.
 
 Циклы разрешены только через узлы с задержкой. Конструкция вида `let x = x + 1` невозможна из-за отсутствия forward reference. На этапе 6 `feedback` содержит обязательную односемпловую задержку и явное начальное состояние по §4.8.6 и ADR 0008.
+
+Исторические разделы 4.8.1–4.8.5 фиксируют native implementation и внешние contracts соответствующих этапов. Упоминания algorithm-specific descriptors, dedicated IR/bytecode ops и фиксированных native register/state counts относятся к implementation до 7G.6. Текущие canonical algorithms находятся в явно импортируемых source modules по §5.20; их numeric formulas, state transitions, diagnostics и reset contracts сохраняются через общие Kernel primitives.
 
 ### 4.8.1. Базовые осцилляторы и arithmetic builtins — этап 5
 
@@ -1218,7 +1233,9 @@ export let scale = (input: Sig, amount: Sig): Sig => input * amount;
 
 ```linen
 // lib/osc.ln
-export let tone = (freq: Sig): Sig => sine(freq);
+use "stdlib/oscillators.ln" as oscillators;
+
+export let tone = (freq: Sig): Sig => oscillators.sine(freq);
 ```
 
 Расширение грамматики:
@@ -1822,7 +1839,7 @@ MIDI, live UI controls, parameter smoothing, events, hot reload и обрабо�
 - `0019-modules-kernel-and-source-stdlib.md` — minimal modules, Kernel/source stdlib boundaries и migration gates;
 - `0020-executable-engine-and-host-adapters.md` — `ExecutableProgram → Engine → hosts` и minimal realtime slice.
 
-Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F, ADR 0030 — typed `Sig64`/`U64` execution и generalized feedback 7G, ADR 0031 — historical module-per-family migration и measured canonical decisions 7G. ADR 0032 заменён ADR 0035: lazy pure regions являются самостоятельным semantic/optimization contract, а `FusedBlock` отклонён. ADR 0033 заменён ADR 0038: 7G.3 использует nonempty flat State, terminal `step(output, next)`, structured output и effect-only atomic group commit. ADR 0034 сохраняет source-only/explicit-import цель для 7G.6, а его universal 5% performance-часть заменена ADR 0037. ADR 0037 задаёт absolute product budgets и same-source regression gates. ADR 0036 принят и реализован для 7G.4: bufferless typed `FrameKernelIr`, safe scalar interpreter, verifier/origin/resource contracts и отдельный x86-64 Cranelift spike с изолированной unsafe boundary прошли общий corpus; Cranelift выбран candidate для 7G.5 по commit-bound correctness/absolute evidence, safe production candidate отклонён по performance gates. ADR 0039 принят и реализован для 7G.5: owned `EngineExecutor`, отдельный supported Cranelift adapter с target-based `Auto`, universal legacy lowering и canonical source всех inventory algorithms прошли полный corpus и установили первый accepted source baseline.
+Эти ADR фиксируют направление, а не завершённую реализацию. Detailed module, numeric/PM, CLI/backend, optimizer, event/voice, probe и serialization решения получают последующие свободные номера вместе с соответствующими этапами. ADR 0024 фиксирует `f64` phase/fused oscillator-PM numeric gate 7C, ADR 0025 — Kernel inventory, initial stdlib layout и builtin shadowing, ADR 0026 — canonical embedded stdlib и root-relative imports corrective 7C.1, ADR 0027 — exact executable/Engine/offline host и `run` compatibility 7D, ADR 0028 — CPAL reference backend, owned realtime execution и host lifecycle 7E, ADR 0029 — correctness-first baseline optimizer и bitwise observability 7F, ADR 0030 — typed `Sig64`/`U64` execution и generalized feedback 7G, ADR 0031 — historical module-per-family migration и measured canonical decisions 7G. ADR 0032 заменён ADR 0035: lazy pure regions являются самостоятельным semantic/optimization contract, а `FusedBlock` отклонён. ADR 0033 заменён ADR 0038: 7G.3 использует nonempty flat State, terminal `step(output, next)`, structured output и effect-only atomic group commit. ADR 0034 реализует и принимает source-only deletion/explicit-import break в 7G.6, а его universal 5% performance-часть заменена ADR 0037. ADR 0037 задаёт absolute product budgets и same-source regression gates. ADR 0036 принят и реализован для 7G.4: bufferless typed `FrameKernelIr`, safe scalar interpreter, verifier/origin/resource contracts и отдельный x86-64 Cranelift spike с изолированной unsafe boundary прошли общий corpus; Cranelift выбран candidate для 7G.5 по commit-bound correctness/absolute evidence, safe production candidate отклонён по performance gates. ADR 0039 принят и реализован для 7G.5: owned `EngineExecutor`, отдельный supported Cranelift adapter с target-based `Auto`, universal legacy lowering и canonical source всех inventory algorithms прошли полный corpus и установили первый accepted source baseline.
 
 ### 5.11. Детерминированная компиляция и случайность
 
@@ -2417,7 +2434,7 @@ API compatibility и render compatibility не подменяют друг др�
 - левая ассоциативность `a - b - c` и `a / b / c`;
 - скобки;
 - унарный минус и его приоритет;
-- вызов `sine(440)`;
+- вызов `oscillators.sine(440)` после явного canonical import; old unqualified `sine(440)` получает `E2102` на callee;
 - отсутствующий аргумент, лишняя запятая и незакрытая скобка;
 - отсутствующий `;`;
 - `render` не на последнем месте;
@@ -2429,8 +2446,8 @@ API compatibility и render compatibility не подменяют друг др�
 #### Типы и имена
 
 - `let x = 1;` имеет `Float`;
-- `let x = sine(1);` имеет `Sig`;
-- `Float` автоматически поднимается в аргументе `sine`;
+- `let x = oscillators.sine(1);` после explicit import имеет `Sig`;
+- `Float` автоматически поднимается в аргументе canonical `oscillators.sine`;
 - смешанная арифметика `Float`/`Sig` даёт `Sig`, включая lift с каждой стороны оператора;
 - `out = Float` допускается через lift;
 - несуществующее и самоссылочное имя;
@@ -2444,12 +2461,12 @@ API compatibility и render compatibility не подменяют друг др�
 - нулевая, отрицательная, переполненная, rounded-to-zero и нечисловая длительность;
 - protective max-seconds отдельно от языковой проверки длительности;
 - детерминированные `BindingId` в плоском top-level scope, а повторное использование определения сохраняет ID; nested scopes и `FunctionId` проверяются на этапе 4;
-- `sine` имеет полный базовый `BuiltinDescriptor`, а Typed AST ссылается на `BuiltinId`, не выполняя повторный строковый resolution;
+- каждый сохранённый общий Kernel builtin, включая `phase`, имеет полный `BuiltinDescriptor`, а Typed AST ссылается на `BuiltinId`, не выполняя повторный строковый resolution; 13 удалённых algorithm names не имеют descriptors и получают exact `E2102`;
 - каждый Typed AST node, включая inserted lifts и render, сохраняет валидный `SourceSpan`.
 
 #### Числовая семантика
 
-Для `sample_rate = 48000` и `sine(480)` период равен 100 семплам. Проверяются начальные значения:
+Для `sample_rate = 48000` и явно импортированного `oscillators.sine(480)` период равен 100 семплам. Проверяются начальные значения:
 
 ```text
 n = 0   →  0
@@ -3552,7 +3569,7 @@ ADR 0038 заменяет 0033 и фиксирует раздельные `Step.
 
 ### Corrective 7G.6 — Native deletion, explicit-import break и pre-8A acceptance
 
-**Статус:** реализация native deletion/explicit-import break выполнена; идёт pre-8A acceptance по ADR 0034/0037.
+**Статус:** завершён 2026-12-14 по спецификации 0.24.0 и ADR 0034/0037. Root debug/release — по **6 library unit + 12 allocation + 537 other integration = 555 tests**, adapter — по **24 tests**, 0 failed/ignored; static/doctest/rustdoc зелёные. Clean commit-bound `e0db04e39a14e97180014dd1177306ac9fd69f8a`: supported Engine `None`/`Baseline` p50 242.211/238.649 µs, p95 295.640/293.265 µs, p99 311.075/347.881 µs, offline 17.882/18.059 ms; absolute budgets, все required Engine A/A и same-source regression gates пройдены. Новый accepted source baseline установлен; следующий и только следующий production-этап — 8A по отдельной задаче.
 
 Перенести все native algorithms в independent `test-support/reference`, если это ещё не сделано. Удалить algorithm-specific descriptors/lowering/bytecode/VM/production DSP и `stdlib/native/*.ln` по ADR 0034/0037. Удалить public builtins `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters, сохранив общие phase/phase_step, delay, feedback, math/conversions/select и output mechanics. Для old unqualified calls гарантировать обычный `E2102` на callee; мигрировать valid fixtures per-fixture на explicit imports и обновить changelog как intentional breaking change.
 
@@ -3877,9 +3894,9 @@ Pre-8A stress corpus 7G.4+ содержит deterministic `source_dsp_stress_16`
 ## 14. Ближайший практический порядок действий
 
 1. Сохранить исторические отчёты этапов 0–7F и существующие ADR. Их historical verification results не переписываются как current-HEAD results; post-review corrections оформляются датированными addenda/errata, а фактическая текущая приёмка находится в активных current-state documents.
-2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E, 7F, 7G, corrective 7G.2, 7G.3, 7G.4 и 7G.5 завершены.** Corrective 7G.1 остановлен для аудита и сохранён как historical experiment. Следующий и только следующий production-этап — **corrective 7G.6** по отдельной задаче и allowlist. Спецификация 0.20.0 и ADR 0035/0037 зафиксировали удаление `FusedBlock`, независимую приёмку lazy pure regions и absolute/same-source performance policy; спецификация 0.21.0 и ADR 0038 завершили atomic record feedback/source RBJ candidate. Спецификация 0.22.0 и ADR 0036 завершили bufferless `FrameKernelIr`, safe/compiled spike и выбрали Cranelift candidate для supported execution 7G.5; safe candidate отклонён по performance. Спецификация 0.23.0 и ADR 0039 завершили supported executor/adapter, universal legacy lowering и canonical migration; clean `a81a1f5b3b1133d684ad761988645779584f2727` установил первый accepted source baseline после absolute и A/A gates. Canonical migration и native deletion выполняются только последовательными 7G.5–7G.6. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC; прежние working-tree benchmarks и noisy A/A 7G.4 не являются accepted same-source baseline. Events, PM, voices и probes остаются последующими этапами.
+2. **6H, 7A, 7B, 7C, corrective 7C.1, 7D, post-review pre-7E corrective, 7E, 7F, 7G, corrective 7G.2, 7G.3, 7G.4, 7G.5 и 7G.6 завершены.** Corrective 7G.1 остановлен для аудита и сохранён как historical experiment. Следующий и только следующий production-этап — **8A** по отдельной задаче и allowlist. Спецификация 0.24.0 и ADR 0034/0037 завершили native deletion/explicit-import break; clean `e0db04e39a14e97180014dd1177306ac9fd69f8a` прошёл полный corpus и установил новый accepted source baseline после absolute, required A/A и same-source gates. Спецификация 0.20.0 и ADR 0035/0037 зафиксировали удаление `FusedBlock`, независимую приёмку lazy pure regions и absolute/same-source performance policy; спецификация 0.21.0 и ADR 0038 завершили atomic record feedback/source RBJ candidate. Спецификация 0.22.0 и ADR 0036 завершили bufferless `FrameKernelIr`, safe/compiled spike и выбрали Cranelift candidate для supported execution 7G.5; safe candidate отклонён по performance. Спецификация 0.23.0 и ADR 0039 завершили supported executor/adapter, universal legacy lowering и canonical migration; clean `a81a1f5b3b1133d684ad761988645779584f2727` установил первый accepted source baseline после absolute и A/A gates. Canonical migration и native deletion выполняются только последовательными 7G.5–7G.6. Commit-bound 6H after-benchmark и commit-bound 7E timing evidence остаются release-blocking пунктами Core 0.1 RC; прежние working-tree benchmarks и noisy A/A 7G.4 не являются accepted same-source baseline. Events, PM, voices и probes остаются последующими этапами.
 3. [`Backend/ownership spike`](docs/development/tasks/pre-7e-backend-ownership-spike.md) завершён с **go**: exact backend/version, компилирующиеся callback bounds, OwnedEngine/drop order, fake-callback parity и allocation evidence зафиксированы. Production 7E и audible RT-01 завершены отдельной задачей; полный отчёт находится в [`stage 7E`](docs/development/stages/stage-07e-minimal-realtime-output.md).
-4. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → pre-7E backend/ownership spike → 7E → 7F → 7G → 7G.1 audit → 7G.2 → 7G.3 → 7G.4 → 7G.5 → 7G.6 → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates. 8A остаётся заблокированной до полного 7G.6 DoD.
+4. После 6H выполнять roadmap строго по gates: **7A → 7B → 7C → 7C.1 → 7D → pre-7E backend/ownership spike → 7E → 7F → 7G → 7G.1 audit → 7G.2 → 7G.3 → 7G.4 → 7G.5 → 7G.6 → 8A → 8B → 8C → 8D → 9A → 9B → 9C → 0.1 RC**. Практический циклический bottleneck MAY разделить этап на маленькие independently verified slices, но не отменяет порядковые gates.
 5. Modules предшествуют public stdlib layout; numeric ADR — oscillator/PM migration; Engine — device host; baseline optimizer — массовой source migration; offline event oracle — MIDI.
 6. Каждый этап получает отдельную задачу, stage document, allowlist и только необходимые detailed ADR. Не создавать stage documents-пустышки 7–9 заранее.
 7. В 7D exact Rust API и compatibility `run` зафиксированы ADR 0027: `render` canonical, `run` — полностью совместимый alias, sample rate связан compile/create match check. Reference audio backend, support matrix и callback ownership приняты после pre-7E spike через ADR 0028 и реализованы в 7E; `play` ограничен документированным reference environment.
@@ -3896,7 +3913,8 @@ Pre-8A stress corpus 7G.4+ содержит deterministic `source_dsp_stress_16`
 - Причина: завершить source-first Kernel перед 8A и не сохранять parallel native semantics или hidden redirects.
 - Затронутые контракты: §5.13–§5.15, §5.20, §9 (7G.6), §10.2 и §14. Общие numeric/execution/state primitives, Engine/hosts, optimizer и provider conflict rules сохраняются.
 - Совместимость: **intentional source break**. Старые unqualified `sine`, `phasor`, naive `saw`/`square`/`triangle`, `gain`, `mix`, `pan`, `noise`, PolyBLEP pair и оба lowpass filters получают обычный `E2102` на callee. Programs обязаны использовать явные canonical imports; source prelude и compiler redirects отсутствуют. Независимые native algorithms существуют только в `test-support/reference`.
-- Новые/изменённые тесты: все valid fixtures/generated programs используют explicit imports; 13 удалённых names имеют exact code/SourceId/span assertions; independent native/generated/stress oracles, full root/adapter functional/resource/allocation/backend matrix и source-only performance harness. Production acceptance и clean commit-bound measurements добавляются после фактического выполнения.
+- Новые/изменённые тесты: все valid fixtures/generated programs используют explicit imports; 13 удалённых names имеют exact code/SourceId/span assertions; independent native/generated/stress oracles, full root/adapter functional/resource/allocation/backend matrix и source-only performance harness.
+- Production-приёмка 2026-12-14: root debug/release — по **555 tests**, adapter debug/release — по **24 tests**, 0 failed/ignored; static/doctest/rustdoc зелёные. Clean commit `e0db04e39a14e97180014dd1177306ac9fd69f8a`: supported Engine p99 311.075/347.881 µs и offline 17.882/18.059 ms в `None`/`Baseline`, все required Engine A/A и absolute budgets пройдены. Same-source median block/offline против `a81a1f5` улучшились на 48.486/48.705% и 49.371/47.676%; новый accepted source baseline установлен. Migration parity 13/13, но 15/26 A/A не образуют accepted VM micro baseline. Следующий этап — только 8A; report — `docs/development/stages/stage-07g6-native-deletion-explicit-import.md`.
 
 ### 0.23.0 — 2026-12-13
 

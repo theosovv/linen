@@ -8,7 +8,7 @@
 - [Правила работы ИИ-агентов](../AGENTS.md) — полномочия, ограничения и проверки.
 - [Процесс разработки и текущее состояние](development/README.md).
 - [Execution backends](execution.md) — reference VM, supported Cranelift adapter, defaults и target limitations.
-- [Завершённый corrective 7G.5](development/stages/stage-07g5-production-execution-canonical-source.md) — production execution, universal legacy lowering, canonical source и первый accepted baseline.
+- [Завершённый corrective 7G.6](development/stages/stage-07g6-native-deletion-explicit-import.md) — source-only Kernel, explicit-import break, independent native oracles и clean pre-8A acceptance.
 
 ## Решения и планирование
 

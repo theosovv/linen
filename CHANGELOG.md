@@ -6,7 +6,7 @@
 
 ### Changed
 
-- **Corrective 7G.6 — intentional explicit-import break:** algorithm-specific native builtins, IR/bytecode/VM/DSP paths, legacy kernel expansion и `stdlib/native/*.ln` удалены. Canonical `stdlib/{mixing,oscillators,filters,random}.ln` — единственный production path; старые unqualified calls получают `E2102`. Независимые native algorithms находятся только в `test-support/reference`. Root **555 tests** и adapter **24 tests** проходят без failed/ignored; финальная clean performance acceptance фиксируется отдельно до разблокировки 8A.
+- **Corrective 7G.6 завершён 2026-12-14 — intentional explicit-import break:** algorithm-specific native builtins, IR/bytecode/VM/DSP paths, legacy kernel expansion и `stdlib/native/*.ln` удалены. Canonical `stdlib/{mixing,oscillators,filters,random}.ln` — единственный production path; старые unqualified calls получают `E2102`. Независимые native algorithms находятся только в `test-support/reference`. Root debug/release по **555 tests** и adapter debug/release по **24 tests** проходят без failed/ignored; static/doctest/rustdoc зелёные. Clean commit `e0db04e39a14e97180014dd1177306ac9fd69f8a` подтверждает supported Engine `None`/`Baseline`: p99 311.075/347.881 µs, offline 17.882/18.059 ms, все required A/A и same-source gates пройдены; новый accepted source baseline установлен. Следующий этап — только 8A по отдельной задаче.
 
 ### Added
 

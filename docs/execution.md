@@ -77,14 +77,26 @@ use "stdlib/oscillators.ln" as oscillators;
 use "stdlib/random.ln" as random;
 ```
 
-Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. The `stdlib/native/*.ln` mirrors and old unqualified builtins are removed by 7G.6. Every algorithm call requires an explicit canonical source import.
+Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. Corrective 7G.6 removed the `stdlib/native/*.ln` mirrors and old unqualified builtins. Every algorithm call requires an explicit canonical source import.
 
 ## Limits
 
 The compiled target is currently only x86-64 Linux. Cross-platform bitwise output, other architectures, production-grade realtime, real FM/voice workloads, VST3, and hardware readiness are not established by the synthetic stress benchmark. SIMD, fast-math, AOT artifacts, executable caching, serialization, hot reload, and stable backend ABI are outside this stage.
 
+## Accepted 7G.6 baseline
 
-## Accepted 7G.5 baseline
+Commit `e0db04e39a14e97180014dd1177306ac9fd69f8a` was measured from a clean tree on Linux x86-64, AMD Ryzen 9 7945HX, Rust 1.99.1, bench profile, 48 kHz/128 frames. The host has 32 logical CPUs; the accepted benchmark was pinned to CPU 8 with `taskset`. Micro/E2E used 5 warmup and 31 measured series; stress used 256 warmup and 4096 measured blocks. Root lock FNV-1a was `3f85e87369eba79f`, adapter lock `c553d5f30658f6f5`, stress graph hash `f2e952defd013452`.
+
+| Mode | Engine p50 | Engine p95 | Engine p99 | Offline 200 ms | Stress A/A block/offline | Absolute budget |
+|---|---:|---:|---:|---:|---:|---|
+| `None` | 242.211 µs | 295.640 µs | 311.075 µs | 17.882 ms | 0.421% / 1.201% | pass |
+| `Baseline` | 238.649 µs | 293.265 µs | 347.881 µs | 18.059 ms | 0.266% / 0.845% | pass |
+
+All required gain/mix/stress Engine A/A comparisons are valid. Against accepted `a81a1f5b3b1133d684ad761988645779584f2727`, median block/offline changed by −48.486%/−48.705% in `None` and −49.371%/−47.676% in `Baseline`, so the same-source regression gate passes and this is the new accepted source baseline. Aggregate Engine improvement over the source reference VM is 90.948% in `None` and 91.232% in `Baseline`.
+
+Source compile was 70.407/81.506 ms, IR lowering 25.803/27.175 ms, JIT 31.574/32.010 ms, and full adapter creation excluding source compile 69.398/71.222 ms for `None`/`Baseline`. Stress machine code was 68,064 bytes; working memory was 53,940/54,712 bytes. Backend parity passed 28/28 workload/mode checks. The migration benchmark has 13/13 independent native parity but only 15/26 valid A/A comparisons and is not an accepted VM micro baseline. Full measurements and diagnostic-noise limits are in the [7G.6 report](development/stages/stage-07g6-native-deletion-explicit-import.md).
+
+## Historical 7G.5 baseline
 
 Commit `a81a1f5b3b1133d684ad761988645779584f2727` was measured from a clean tree on Linux x86-64, AMD Ryzen 9 7945HX with 32 logical CPUs, Rust 1.99.1, bench profile, 48 kHz/128 frames. Micro/E2E used 5 warmup and 31 measured series; stress used 256 warmup and 4096 measured blocks. Root lock FNV-1a was `3f85e87369eba79f`, adapter lock `c553d5f30658f6f5`, stress graph hash `f2e952defd013452`.
 
