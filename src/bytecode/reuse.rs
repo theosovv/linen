@@ -172,7 +172,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWideWrite { .. }
             | Instruction::FeedbackWordRead { .. }
             | Instruction::FeedbackWordWrite { .. } => {}
-            Instruction::LazySelect { .. } | Instruction::FusedBlock { .. } => {}
+            Instruction::LazySelect { .. } => {}
             Instruction::SetOutput { src } => {
                 read_register(&mut lifetimes, *src, index);
             }
@@ -408,12 +408,11 @@ fn remap_instruction(
 }
 
 pub(super) fn reuse_audio_registers(bytecode: &mut Bytecode) -> Result<(), BytecodeVerifyError> {
-    if bytecode.instructions.iter().any(|instruction| {
-        matches!(
-            instruction,
-            Instruction::LazySelect { .. } | Instruction::FusedBlock { .. }
-        )
-    }) {
+    if bytecode
+        .instructions
+        .iter()
+        .any(|instruction| matches!(instruction, Instruction::LazySelect { .. }))
+    {
         return super::verify(bytecode);
     }
     super::verify(bytecode)?;

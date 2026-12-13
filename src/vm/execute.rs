@@ -1387,25 +1387,6 @@ impl<'program> Vm<'program> {
                             let value = group_read(runtime, block.output, sample_offset);
                             group_write(runtime, *dst, sample_offset, value);
                         }
-                        Instruction::FusedBlock { instructions, .. } => {
-                            let runtime = &mut LazyRuntime {
-                                scalar_registers: &mut self.scalar_registers,
-                                audio_registers: &mut self.audio_registers,
-                                wide_registers: &mut self.wide_registers,
-                                word_registers: &mut self.word_registers,
-                                predicate_registers: &mut self.predicate_registers,
-                                sample_rate: self.config.sample_rate,
-                            };
-                            for (index, instruction) in instructions.iter().enumerate() {
-                                Self::execute_pure_instruction(
-                                    runtime,
-                                    index,
-                                    instruction,
-                                    sample_offset,
-                                    sample_index,
-                                )?;
-                            }
-                        }
                         Instruction::SetOutput { src } => {
                             let OutputLayout::Mono(output) = program.output else {
                                 panic!("verified mono output must have mono layout");

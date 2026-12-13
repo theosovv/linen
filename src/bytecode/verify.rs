@@ -96,6 +96,9 @@ pub enum BytecodeVerifyError {
     InvalidMathOperation {
         instruction: usize,
     },
+    InvalidLazySelect {
+        instruction: usize,
+    },
     OutputOutOfRange(AudioRegister),
     OutputWritten {
         instruction: usize,
@@ -412,6 +415,7 @@ struct RegisterInitialization {
     wide: BTreeSet<usize>,
     word: BTreeSet<usize>,
     predicate: BTreeSet<usize>,
+    scalar_values: BTreeMap<usize, Option<f64>>,
 }
 
 fn verify_lazy_block(
@@ -432,6 +436,14 @@ fn verify_lazy_block(
         .find(|(_, instruction)| !lazy_instruction_is_pure(instruction))
     {
         return Err(BytecodeVerifyError::InvalidMathOperation { instruction: index });
+    }
+    if let Some((index, _)) = block
+        .instructions
+        .iter()
+        .enumerate()
+        .find(|(_, instruction)| lazy_instruction_overwrites_input(instruction, initialization))
+    {
+        return Err(BytecodeVerifyError::InvalidLazySelect { instruction: index });
     }
 
     let mut instructions = block.instructions.clone();
@@ -507,6 +519,59 @@ fn verify_lazy_block(
     verify_with_initializers(&nested, initialization)
 }
 
+fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
+    match instruction {
+        Instruction::ConstScalar { dst, .. }
+        | Instruction::NegScalar { dst, .. }
+        | Instruction::BinaryScalar { dst, .. } => Some(GroupOperand::Scalar(*dst)),
+        Instruction::Lift { dst, .. }
+        | Instruction::NegAudio { dst, .. }
+        | Instruction::BinaryAudio { dst, .. }
+        | Instruction::NarrowToAudio { dst, .. }
+        | Instruction::NarrowWordToAudio { dst, .. }
+        | Instruction::UnaryAudioMath { dst, .. }
+        | Instruction::BinaryAudioMath { dst, .. }
+        | Instruction::SelectAudio { dst, .. } => Some(GroupOperand::Audio(*dst)),
+        Instruction::ConstWide { dst, .. }
+        | Instruction::LiftWide { dst, .. }
+        | Instruction::WideFromAudio { dst, .. }
+        | Instruction::SampleRate { dst }
+        | Instruction::UnaryWideMath { dst, .. }
+        | Instruction::BinaryWideMath { dst, .. }
+        | Instruction::SelectWide { dst, .. }
+        | Instruction::NegWide { dst, .. }
+        | Instruction::BinaryWide { dst, .. } => Some(GroupOperand::Wide(*dst)),
+        Instruction::ConstWord { dst, .. }
+        | Instruction::WordFromScalar { dst, .. }
+        | Instruction::NegWord { dst, .. }
+        | Instruction::BinaryWord { dst, .. }
+        | Instruction::WordBinary { dst, .. }
+        | Instruction::SelectWord { dst, .. } => Some(GroupOperand::Word(*dst)),
+        Instruction::ConstPredicate { dst, .. }
+        | Instruction::CompareWide { dst, .. }
+        | Instruction::CompareAudio { dst, .. }
+        | Instruction::CompareWord { dst, .. } => Some(GroupOperand::Predicate(*dst)),
+        Instruction::LazySelect { dst, .. } => Some(*dst),
+        _ => None,
+    }
+}
+
+fn lazy_instruction_overwrites_input(
+    instruction: &Instruction,
+    initialization: &RegisterInitialization,
+) -> bool {
+    match instruction_output(instruction) {
+        Some(GroupOperand::Scalar(register)) => initialization.scalar.contains(&register.index()),
+        Some(GroupOperand::Audio(register)) => initialization.audio.contains(&register.index()),
+        Some(GroupOperand::Wide(register)) => initialization.wide.contains(&register.index()),
+        Some(GroupOperand::Word(register)) => initialization.word.contains(&register.index()),
+        Some(GroupOperand::Predicate(register)) => {
+            initialization.predicate.contains(&register.index())
+        }
+        None => false,
+    }
+}
+
 fn initialize_instruction_outputs(
     instruction: &Instruction,
     scalar_initialized: &mut BTreeSet<usize>,
@@ -515,7 +580,7 @@ fn initialize_instruction_outputs(
     word_initialized: &mut BTreeSet<usize>,
     predicate_initialized: &mut BTreeSet<usize>,
 ) {
-    if let Some(output) = super::fuse::instruction_output(instruction) {
+    if let Some(output) = instruction_output(instruction) {
         match output {
             GroupOperand::Scalar(register) => {
                 scalar_initialized.insert(register.index());
@@ -549,7 +614,7 @@ fn verify_with_initializers(
     let mut wide_initialized = initialization.wide.clone();
     let mut word_initialized = initialization.word.clone();
     let mut predicate_initialized = initialization.predicate.clone();
-    let mut scalar_values = BTreeMap::new();
+    let mut scalar_values = initialization.scalar_values.clone();
     let mut state_used = BTreeSet::new();
     let mut feedback_reads = Vec::new();
     let mut wide_feedback_reads = Vec::new();
@@ -1149,71 +1214,34 @@ fn verify_with_initializers(
                     *condition,
                 )?;
                 check_group_dst(bytecode, instruction_index, *dst)?;
+                if !matches!(
+                    *dst,
+                    GroupOperand::Audio(_) | GroupOperand::Wide(_) | GroupOperand::Word(_)
+                ) || std::mem::discriminant(dst) != std::mem::discriminant(&when_true.output)
+                    || std::mem::discriminant(dst) != std::mem::discriminant(&when_false.output)
+                {
+                    return Err(BytecodeVerifyError::InvalidLazySelect {
+                        instruction: instruction_index,
+                    });
+                }
                 let initialization = RegisterInitialization {
                     scalar: scalar_initialized.clone(),
                     audio: audio_initialized.clone(),
                     wide: wide_initialized.clone(),
                     word: word_initialized.clone(),
                     predicate: predicate_initialized.clone(),
+                    scalar_values: scalar_values.clone(),
                 };
                 verify_lazy_block(bytecode, when_true, &initialization)?;
                 verify_lazy_block(bytecode, when_false, &initialization)?;
-                for instruction in when_true
-                    .instructions
-                    .iter()
-                    .chain(&when_false.instructions)
-                {
-                    initialize_instruction_outputs(
-                        instruction,
-                        &mut scalar_initialized,
-                        &mut audio_initialized,
-                        &mut wide_initialized,
-                        &mut word_initialized,
-                        &mut predicate_initialized,
-                    );
-                }
                 initialize_instruction_outputs(
-                    &Instruction::LazySelect {
-                        condition: *condition,
-                        dst: *dst,
-                        when_true: when_true.clone(),
-                        when_false: when_false.clone(),
-                    },
+                    instruction,
                     &mut scalar_initialized,
                     &mut audio_initialized,
                     &mut wide_initialized,
                     &mut word_initialized,
                     &mut predicate_initialized,
                 );
-            }
-            Instruction::FusedBlock {
-                instructions,
-                origins,
-                output,
-            } => {
-                let initialization = RegisterInitialization {
-                    scalar: scalar_initialized.clone(),
-                    audio: audio_initialized.clone(),
-                    wide: wide_initialized.clone(),
-                    word: word_initialized.clone(),
-                    predicate: predicate_initialized.clone(),
-                };
-                let block = LazyBlock {
-                    instructions: instructions.clone(),
-                    origins: origins.clone(),
-                    output: *output,
-                };
-                verify_lazy_block(bytecode, &block, &initialization)?;
-                for instruction in instructions {
-                    initialize_instruction_outputs(
-                        instruction,
-                        &mut scalar_initialized,
-                        &mut audio_initialized,
-                        &mut wide_initialized,
-                        &mut word_initialized,
-                        &mut predicate_initialized,
-                    );
-                }
             }
             Instruction::SetOutput { src } => {
                 if instruction_index + 1 != bytecode.instructions.len() {
@@ -1291,6 +1319,12 @@ fn origin_is_valid(sources: &SourceMap, origin: &NodeOrigin) -> bool {
 }
 
 fn verify_lazy_origins(block: &LazyBlock, sources: &SourceMap) -> Result<(), BytecodeVerifyError> {
+    if block.origins.len() != block.instructions.len() {
+        return Err(BytecodeVerifyError::DebugOriginCount {
+            instructions: block.instructions.len(),
+            origins: block.origins.len(),
+        });
+    }
     for (index, origin) in block.origins.iter().enumerate() {
         if !origin_is_valid(sources, origin) {
             return Err(BytecodeVerifyError::InvalidOrigin { instruction: index });
@@ -1324,28 +1358,14 @@ pub fn verify_origins(bytecode: &Bytecode, sources: &SourceMap) -> Result<(), By
         if !origin_is_valid(sources, origin) {
             return Err(BytecodeVerifyError::InvalidOrigin { instruction });
         }
-        match &bytecode.instructions[instruction] {
-            Instruction::LazySelect {
-                when_true,
-                when_false,
-                ..
-            } => {
-                verify_lazy_origins(when_true, sources)?;
-                verify_lazy_origins(when_false, sources)?;
-            }
-            Instruction::FusedBlock {
-                instructions,
-                origins,
-                output,
-            } => {
-                let block = LazyBlock {
-                    instructions: instructions.clone(),
-                    origins: origins.clone(),
-                    output: *output,
-                };
-                verify_lazy_origins(&block, sources)?;
-            }
-            _ => {}
+        if let Instruction::LazySelect {
+            when_true,
+            when_false,
+            ..
+        } = &bytecode.instructions[instruction]
+        {
+            verify_lazy_origins(when_true, sources)?;
+            verify_lazy_origins(when_false, sources)?;
         }
     }
 
