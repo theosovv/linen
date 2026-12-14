@@ -12,7 +12,13 @@ use linen::ir::{Graph, IrVerifyError, Node, NodeId, NodeOp, NodeOrigin, ValueTyp
 use linen::sema::{BindingId, RuntimeCapability, TypedExpr, TypedExprKind};
 use linen::syntax::{BinaryOp, ExprKind, Identifier};
 use linen::vm::{Vm, VmConfig, VmRuntimeError};
-use linen::{ErrorCode, RenderConfig, SourceMap, SourceSpan, check, compile};
+use linen::{
+    ErrorCode, ModuleCompileOutcome, RenderConfig, RenderConfigError, SourceMap, SourceSpan, check,
+};
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
 use reference::ReferenceInterpreter;
 
 fn typed_feedback(initial: f64, frames: u64) -> linen::sema::TypedProgram {
@@ -78,6 +84,9 @@ fn feedback_bytecode(initial: f32) -> Bytecode {
         ],
         scalar_register_count: 1,
         audio_register_count: 4,
+        wide_register_count: 0,
+        word_register_count: 0,
+        predicate_register_count: 0,
         state_count: 1,
         output: OutputLayout::Mono(AudioRegister::new(3)),
         debug_origins: None,
@@ -143,6 +152,7 @@ fn adr_0008_feedback_parser_builds_scoped_expression_with_exact_spans() {
         name,
         initial,
         body,
+        ..
     } = &binding.value.kind
     else {
         panic!("expected feedback expression");
@@ -163,7 +173,7 @@ fn adr_0008_feedback_semantics_check_initial_scope_and_body() {
 
     for (source, code) in [
         (
-            "let input = sine(1); let out = feedback(previous, input) { previous }; render 1ms;",
+            "let input = ensure_finite32(1); let out = feedback(previous, input) { previous }; render 1ms;",
             ErrorCode::TypeMismatch,
         ),
         (
@@ -270,7 +280,7 @@ fn adr_0008_source_feedback_matches_explicit_recurrence_and_reset() {
 
 #[test]
 fn adr_0008_feedback_runtime_error_uses_body_origin_and_absolute_frame() {
-    let source = "let recurse = (input: Sig): Sig => feedback(previous, 0) { input + previous }; let out = recurse(1 / (sine(480) + 1)); render 2ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let recurse = (input: Sig): Sig => feedback(previous, 0) { input + previous }; let out = recurse(1 / (oscillators.sine(480) + 1)); render 2ms;";
     let program = compile(source, RenderConfig::default())
         .unwrap()
         .result
@@ -291,7 +301,7 @@ fn adr_0008_feedback_runtime_error_uses_body_origin_and_absolute_frame() {
         ),
         (body_start, body_start + body.len())
     );
-    let call = "recurse(1 / (sine(480) + 1))";
+    let call = "recurse(1 / (oscillators.sine(480) + 1))";
     let call_start = source.find(call).unwrap();
     assert_eq!(diagnostic.secondary().len(), 1);
     assert_eq!(

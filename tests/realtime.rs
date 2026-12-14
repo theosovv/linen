@@ -1,15 +1,16 @@
+mod common;
+
 use std::sync::Arc;
 
 use linen::vm::{VmConfigError, VmCreateError, VmRuntimeError};
 use linen::{
     CallbackError, EngineConfig, EngineCreateError, ErrorCode, ExecutableProgram, OwnedEngine,
-    RealtimeCallback, RealtimeDevice, RealtimeError, RenderConfig, compile_executable,
+    RealtimeCallback, RealtimeDevice, RealtimeError, RenderConfig,
 };
 
 fn compile_shared(source: &str) -> Arc<ExecutableProgram> {
     Arc::new(
-        compile_executable(source, RenderConfig::default())
-            .expect("the default render config is valid")
+        common::compile_executable_with_stdlib(source, RenderConfig::default())
             .result
             .expect("the realtime test source must compile"),
     )
@@ -67,7 +68,9 @@ fn spec_5_8_2_owned_engine_and_realtime_callback_are_send_static() {
 
 #[test]
 fn spec_5_8_2_fake_device_matches_offline_engine_for_mono_partitions() {
-    let program = compile_shared("let out = sine(480) * 0.5; render 1ms;");
+    let program = compile_shared(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.5; render 1ms;",
+    );
     let partitions = [0, 1, 7, 2, 128, 3, 0];
     let frames: usize = partitions.iter().sum();
     for block_size in [1, 3, 64, 128, 256] {
@@ -81,7 +84,9 @@ fn spec_5_8_2_fake_device_matches_offline_engine_for_mono_partitions() {
 
 #[test]
 fn spec_5_8_2_fake_stereo_oversized_partitions_match_offline_and_analytic_samples() {
-    let program = compile_shared("let out = stereo(sine(480) * 0.5, 0.25); render 1ms;");
+    let program = compile_shared(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = stereo(oscillators.sine(480) * 0.5, 0.25); render 1ms;",
+    );
     let partitions = [0, 1, 7, 2, 128, 3, 256, 65];
     let frames: usize = partitions.iter().sum();
     let expected = offline_engine_samples(&program, frames, 3);
@@ -100,7 +105,9 @@ fn spec_5_8_2_fake_stereo_oversized_partitions_match_offline_and_analytic_sample
 
 #[test]
 fn spec_5_8_2_callback_reset_and_instances_preserve_independent_initial_state() {
-    let program = compile_shared("let out = sine(480) * 0.5; render 1ms;");
+    let program = compile_shared(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) * 0.5; render 1ms;",
+    );
     let (mut first, first_monitor) =
         RealtimeCallback::new(&program, config(&program, 2)).expect("first callback");
     let (mut second, second_monitor) =
@@ -125,7 +132,7 @@ fn spec_5_8_2_callback_reset_and_instances_preserve_independent_initial_state() 
 
 #[test]
 fn spec_5_8_2_runtime_failure_zeroes_buffers_and_preserves_first_source_diagnostic() {
-    let source = "let out = sine(480) / 0; render 1ms;";
+    let source = "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) / 0; render 1ms;";
     let program = compile_shared(source);
     let (mut callback, monitor) = RealtimeCallback::new(&program, config(&program, 3)).unwrap();
     let mut failed = [7.0; 7];
@@ -150,10 +157,11 @@ fn spec_5_8_2_runtime_failure_zeroes_buffers_and_preserves_first_source_diagnost
     assert_eq!(diagnostic.sample_index(), Some(0));
     let primary = diagnostic.primary().span();
     assert_eq!(primary.source().index(), 0);
-    let start = source.find("sine(480) / 0").unwrap();
+    let needle = "oscillators.sine(480) / 0";
+    let start = source.find(needle).unwrap();
     assert_eq!(
         (primary.start(), primary.end()),
-        (start, start + "sine(480) / 0".len())
+        (start, start + needle.len())
     );
 
     callback.reset();

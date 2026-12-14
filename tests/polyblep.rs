@@ -2,35 +2,23 @@ mod common;
 #[path = "../test-support/reference/mod.rs"]
 mod reference;
 
-use common::{assert_close, assert_primary, builtin, compile_program, lift, number, typed_program};
-use linen::bytecode::{
-    BytecodeVerifyError, Instruction, OutputLayout, StateId, codegen, verify as verify_bytecode,
-    verify_origins,
-};
-use linen::dsp::{SawPolyblep, SquarePolyblep};
-use linen::ir::{
-    Graph, IrVerifyError, Node, NodeId, NodeOp, NodeOrigin, ValueType, verify as verify_ir,
-};
-use linen::sema::{
-    BuiltinId, ResourceModel, RuntimeCapability, Statefulness, Type, builtin_by_name,
-    builtin_descriptor,
-};
-use linen::{ErrorCode, RenderConfig, SourceMap, SourceSpan, check, compile, render};
-use reference::ReferenceInterpreter;
+use common::{assert_close, compile_program};
+use linen::bytecode::{BytecodeVerifyError, Instruction, StateId, verify as verify_bytecode};
+use linen::ir::{IrVerifyError, NodeOp, ValueType, verify as verify_ir};
+use linen::{Diagnostic, ErrorCode, ModuleCheckOutcome, ModuleError, RenderConfig, render};
+use reference::native::{Oscillator, OscillatorKind, SawPolyblep, SquarePolyblep};
 
 const ALIAS_BINS: [usize; 12] = [
     48, 96, 144, 857, 905, 953, 1049, 1097, 1145, 1858, 1906, 1954,
 ];
+const POLYBLEP: [OscillatorKind; 2] = [OscillatorKind::SawPolyblep, OscillatorKind::SquarePolyblep];
 
-fn oscillator_program(
-    builtin_id: BuiltinId,
-    frequency: f64,
-    frames: u64,
-) -> linen::sema::TypedProgram {
-    typed_program(
-        builtin(builtin_id, vec![lift(number(frequency))], Type::Sig),
-        frames,
-    )
+fn name(kind: OscillatorKind) -> &'static str {
+    match kind {
+        OscillatorKind::SawPolyblep => "saw_polyblep",
+        OscillatorKind::SquarePolyblep => "square_polyblep",
+        _ => panic!("expected a PolyBLEP oscillator"),
+    }
 }
 
 fn saw_dt_03_vector() -> [f32; 10] {
@@ -63,26 +51,32 @@ fn square_dt_03_vector() -> [f32; 10] {
     ]
 }
 
-fn dt_03_vector(builtin_id: BuiltinId) -> [f32; 10] {
-    match builtin_id {
-        BuiltinId::SAW_POLYBLEP => saw_dt_03_vector(),
-        BuiltinId::SQUARE_POLYBLEP => square_dt_03_vector(),
+fn dt_03_vector(kind: OscillatorKind) -> [f32; 10] {
+    match kind {
+        OscillatorKind::SawPolyblep => saw_dt_03_vector(),
+        OscillatorKind::SquarePolyblep => square_dt_03_vector(),
         _ => panic!("expected a PolyBLEP oscillator"),
     }
 }
 
 fn assert_reference_vector(
-    builtin_id: BuiltinId,
+    kind: OscillatorKind,
     frequency: f64,
     sample_rate: u32,
     expected: &[f32],
 ) {
-    let program = oscillator_program(builtin_id, frequency, expected.len() as u64);
-    let mut reference = ReferenceInterpreter::new(&program);
+    let mut reference = Oscillator::new(kind);
     for (index, expected) in expected.iter().enumerate() {
-        let actual = reference.next_sample(index as u64, sample_rate).unwrap();
+        let actual = reference.next_sample(frequency, sample_rate).unwrap();
         assert_close(actual, *expected, index);
     }
+}
+
+fn source_for(kind: OscillatorKind, frequency: &str, seconds: &str) -> String {
+    format!(
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.{}({frequency}); render {seconds};",
+        name(kind)
+    )
 }
 
 fn compile_at_sample_rate(
@@ -90,7 +84,7 @@ fn compile_at_sample_rate(
     sample_rate: u32,
     block_size: usize,
 ) -> linen::CompiledProgram {
-    compile(
+    common::compile_with_stdlib(
         source,
         RenderConfig {
             sample_rate,
@@ -98,32 +92,19 @@ fn compile_at_sample_rate(
             ..RenderConfig::default()
         },
     )
-    .unwrap()
     .result
     .expect("the PolyBLEP source must compile")
 }
 
-fn manual_graph(op: NodeOp) -> (SourceMap, Graph) {
-    let mut sources = SourceMap::new();
-    let source = sources.add_source("polyblep.ln", "0");
-    let span = SourceSpan::new(source, 0, 1).unwrap();
-    let node = |index, op, result_type| Node {
-        id: NodeId::new(index),
-        op,
-        result_type,
-        origin: NodeOrigin::new(span),
-    };
-    let graph = Graph {
-        nodes: vec![
-            node(0, NodeOp::ConstFloat(1_000.0), ValueType::Float),
-            node(1, NodeOp::LiftFloatToSig(NodeId::new(0)), ValueType::Sig),
-            node(2, op, ValueType::Sig),
-        ],
-        roots: vec![NodeId::new(2)],
-        output: NodeId::new(2),
-        render_samples: 8,
-    };
-    (sources, graph)
+fn check(source: &str) -> ModuleCheckOutcome {
+    common::check_with_stdlib(source)
+}
+
+fn source_diagnostic(source: &str) -> Diagnostic {
+    match check(source).result {
+        Err(ModuleError::Diagnostic(diagnostic)) => diagnostic,
+        other => panic!("expected a source diagnostic, got {other:?}"),
+    }
 }
 
 fn alias_energy(samples: &[f32]) -> f64 {
@@ -145,59 +126,36 @@ fn alias_energy(samples: &[f32]) -> f64 {
 }
 
 #[test]
-fn spec_4_8_4_polyblep_descriptors_typing_and_builtin_shadowing() {
-    for (id, name) in [
-        (BuiltinId::SAW_POLYBLEP, "saw_polyblep"),
-        (BuiltinId::SQUARE_POLYBLEP, "square_polyblep"),
-    ] {
-        let descriptor = builtin_descriptor(id).unwrap();
-        assert_eq!(descriptor.id, id);
-        assert_eq!(descriptor.name, name);
-        assert_eq!(builtin_by_name(name), Some(descriptor));
-        assert_eq!(descriptor.signature.parameters, &[Type::Sig]);
-        assert_eq!(descriptor.signature.result, Type::Sig);
-        assert_eq!(descriptor.statefulness, Statefulness::Stateful);
-        assert_eq!(descriptor.capability, RuntimeCapability::CoreAudio);
-        assert_eq!(
-            descriptor.resources,
-            ResourceModel {
-                scalar_registers: 0,
-                audio_registers: 1,
-                state_slots: 1,
-                state_bytes: size_of::<f64>(),
-            }
-        );
-    }
-
-    let wrong_arity = "let out = saw_polyblep(); render 1ms;";
-    let diagnostic = check(wrong_arity).result.unwrap_err();
+fn spec_7g6_polyblep_typing_and_user_shadowing_use_source_functions() {
+    let wrong_arity = "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.saw_polyblep(); render 1ms;";
+    let diagnostic = source_diagnostic(wrong_arity);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidArity);
-    assert_primary(wrong_arity, &diagnostic, "saw_polyblep");
+    common::assert_primary(wrong_arity, &diagnostic, "oscillators.saw_polyblep");
 
-    let wrong_type = "let out = square_polyblep(stereo(1, 1)); render 1ms;";
-    let diagnostic = check(wrong_type).result.unwrap_err();
+    let wrong_type = "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.square_polyblep(stereo(1, 1)); render 1ms;";
+    let diagnostic = source_diagnostic(wrong_type);
     assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
-    assert_primary(wrong_type, &diagnostic, "stereo(1, 1)");
+    common::assert_primary(wrong_type, &diagnostic, "stereo(1, 1)");
 
-    let value_binding = "let saw_polyblep = 480; let out = sine(saw_polyblep); render 1ms;";
-    assert!(check(value_binding).result.is_ok());
+    let value_binding = "use \"stdlib/oscillators.ln\" as oscillators; let saw_polyblep = 480; let out = oscillators.sine(saw_polyblep); render 1ms;";
+    check(value_binding).result.unwrap();
 
     let shadowing = include_str!("../fixtures/valid/stage-07c-polyblep-builtin-shadowing.ln");
     check(shadowing)
         .result
-        .expect("a PolyBLEP builtin name is shadowable since 7C");
+        .expect("a historical DSP name is an ordinary user function");
 }
 
 #[test]
 fn adr_0016_reference_matches_fixed_saw_and_square_vectors() {
     assert_reference_vector(
-        BuiltinId::SAW_POLYBLEP,
+        OscillatorKind::SawPolyblep,
         3_000.0,
         10_000,
         &saw_dt_03_vector(),
     );
     assert_reference_vector(
-        BuiltinId::SQUARE_POLYBLEP,
+        OscillatorKind::SquarePolyblep,
         3_000.0,
         10_000,
         &square_dt_03_vector(),
@@ -206,29 +164,29 @@ fn adr_0016_reference_matches_fixed_saw_and_square_vectors() {
 
 #[test]
 fn adr_0016_reference_covers_strict_boundaries_and_frequency_branches() {
-    for (id, expected) in [
+    for (kind, expected) in [
         (
-            BuiltinId::SAW_POLYBLEP,
+            OscillatorKind::SawPolyblep,
             [0.0, -0.5, 0.0, 0.5, 0.0, -0.5, 0.0, 0.5],
         ),
         (
-            BuiltinId::SQUARE_POLYBLEP,
+            OscillatorKind::SquarePolyblep,
             [0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0],
         ),
     ] {
-        assert_reference_vector(id, 2_000.0, 8_000, &expected);
+        assert_reference_vector(kind, 2_000.0, 8_000, &expected);
     }
 
-    for (id, initial) in [
-        (BuiltinId::SAW_POLYBLEP, -1.0),
-        (BuiltinId::SQUARE_POLYBLEP, 1.0),
+    for (kind, initial) in [
+        (OscillatorKind::SawPolyblep, -1.0),
+        (OscillatorKind::SquarePolyblep, 1.0),
     ] {
-        assert_reference_vector(id, 0.0, 8_000, &[initial; 8]);
-        assert_reference_vector(id, 4_000.0, 8_000, &[0.0; 8]);
+        assert_reference_vector(kind, 0.0, 8_000, &[initial; 8]);
+        assert_reference_vector(kind, 4_000.0, 8_000, &[0.0; 8]);
     }
 
     assert_reference_vector(
-        BuiltinId::SAW_POLYBLEP,
+        OscillatorKind::SawPolyblep,
         -3_000.0,
         10_000,
         &[
@@ -243,7 +201,7 @@ fn adr_0016_reference_covers_strict_boundaries_and_frequency_branches() {
         ],
     );
     assert_reference_vector(
-        BuiltinId::SQUARE_POLYBLEP,
+        OscillatorKind::SquarePolyblep,
         -3_000.0,
         10_000,
         &[
@@ -259,17 +217,15 @@ fn adr_0016_reference_covers_strict_boundaries_and_frequency_branches() {
     );
 
     for (polyblep, naive) in [
-        (BuiltinId::SAW_POLYBLEP, BuiltinId::SAW),
-        (BuiltinId::SQUARE_POLYBLEP, BuiltinId::SQUARE),
+        (OscillatorKind::SawPolyblep, OscillatorKind::Saw),
+        (OscillatorKind::SquarePolyblep, OscillatorKind::Square),
     ] {
-        let polyblep_program = oscillator_program(polyblep, 25_000.0, 48);
-        let naive_program = oscillator_program(naive, 25_000.0, 48);
-        let mut polyblep_reference = ReferenceInterpreter::new(&polyblep_program);
-        let mut naive_reference = ReferenceInterpreter::new(&naive_program);
+        let mut polyblep_reference = Oscillator::new(polyblep);
+        let mut naive_reference = Oscillator::new(naive);
         for index in 0..48 {
-            let actual = polyblep_reference.next_sample(index, 48_000).unwrap();
-            let expected = naive_reference.next_sample(index, 48_000).unwrap();
-            assert_close(actual, expected, index as usize);
+            let actual = polyblep_reference.next_sample(25_000.0, 48_000).unwrap();
+            let expected = naive_reference.next_sample(25_000.0, 48_000).unwrap();
+            assert_close(actual, expected, index);
         }
     }
 }
@@ -291,10 +247,9 @@ fn adr_0016_square_shifted_phase_rounding_uses_unwrapped_right_branch() {
 
 #[test]
 fn adr_0016_production_matches_fixed_vectors_at_required_block_sizes() {
-    for id in [BuiltinId::SAW_POLYBLEP, BuiltinId::SQUARE_POLYBLEP] {
-        let name = builtin_descriptor(id).unwrap().name;
-        let source = format!("let out = {name}(3000); render 1ms;");
-        let expected = dt_03_vector(id);
+    for kind in POLYBLEP {
+        let source = source_for(kind, "3000", "1ms");
+        let expected = dt_03_vector(kind);
         for block_size in [1, 3, 64, 128, 256] {
             let program = compile_at_sample_rate(&source, 10_000, block_size);
             let actual = common::vm_values(&program);
@@ -309,15 +264,14 @@ fn adr_0016_production_matches_fixed_vectors_at_required_block_sizes() {
 
 #[test]
 fn adr_0016_production_frequency_edges_match_independent_reference() {
-    for id in [BuiltinId::SAW_POLYBLEP, BuiltinId::SQUARE_POLYBLEP] {
-        let name = builtin_descriptor(id).unwrap().name;
+    for kind in POLYBLEP {
         for frequency in [0.0, -3_000.0, 4_000.0, 9_000.0] {
-            let source = format!("let out = {name}({frequency}); render 1ms;");
+            let source = source_for(kind, &frequency.to_string(), "1ms");
             let program = compile_at_sample_rate(&source, 8_000, 3);
             let actual = common::vm_values(&program);
-            let mut reference = ReferenceInterpreter::new(&program.typed);
+            let mut reference = Oscillator::new(kind);
             for (index, actual) in actual.into_iter().enumerate() {
-                let expected = reference.next_sample(index as u64, 8_000).unwrap();
+                let expected = reference.next_sample(frequency, 8_000).unwrap();
                 assert_close(actual, expected, index);
             }
         }
@@ -351,7 +305,6 @@ fn adr_0016_nonfinite_frequency_preserves_phase_and_reset_restores_state() {
     for phase in [saw.phase(), square.phase()] {
         assert!(phase.is_finite() && (0.0..1.0).contains(&phase));
     }
-
     saw.reset();
     square.reset();
     assert_eq!(saw.phase(), 0.0);
@@ -368,103 +321,90 @@ fn adr_0016_runtime_frequency_diagnostic_keeps_code_span_and_frame() {
     };
     assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(diagnostic.sample_index(), Some(0));
-    assert_primary(source, &diagnostic, "zero / zero");
+    let module = include_str!("../stdlib/oscillators.ln");
+    let function = module.find("export let saw_polyblep").unwrap();
+    let start = function + module[function..].find("phase(freq)").unwrap() + "phase(".len();
+    let primary = diagnostic.primary().span();
+    assert_eq!(primary.source().index(), 1);
+    assert_eq!((primary.start(), primary.end()), (start, start + 4));
+    let call = "oscillators.saw_polyblep(zero / zero)";
+    let call_start = source.find(call).unwrap();
+    let secondary = diagnostic.secondary()[0].span();
+    assert_eq!(secondary.source().index(), 0);
+    assert_eq!(
+        (secondary.start(), secondary.end()),
+        (call_start, call_start + call.len())
+    );
 }
 
 #[test]
-fn adr_0016_ir_bytecode_resources_and_verifier_corruption_are_explicit() {
-    for (id, op) in [
-        (BuiltinId::SAW_POLYBLEP, NodeOp::SawPolyblep(NodeId::new(1))),
-        (
-            BuiltinId::SQUARE_POLYBLEP,
-            NodeOp::SquarePolyblep(NodeId::new(1)),
-        ),
-    ] {
-        let (sources, graph) = manual_graph(op.clone());
-        verify_ir(&graph, &sources).unwrap();
-        assert_eq!(
-            op.descriptor(ValueType::Sig).resources,
-            builtin_descriptor(id).unwrap().resources
-        );
-        assert_eq!(
-            op.descriptor(ValueType::Sig).capability,
-            RuntimeCapability::CoreAudio
-        );
-        let bytecode = codegen(&graph, NodeOrigin::new(graph.nodes[2].origin.primary));
-        verify_bytecode(&bytecode).unwrap();
-        verify_origins(&bytecode, &sources).unwrap();
-        assert_eq!(bytecode.state_count, 1);
-        assert!(matches!(bytecode.output, OutputLayout::Mono(_)));
-        match (id, &bytecode.instructions[2]) {
-            (BuiltinId::SAW_POLYBLEP, Instruction::SawPolyblep { .. })
-            | (BuiltinId::SQUARE_POLYBLEP, Instruction::SquarePolyblep { .. }) => {}
-            _ => panic!("PolyBLEP IR must produce its own bytecode instruction"),
-        }
+fn adr_0016_general_phase_verifier_rejects_result_and_state_corruption() {
+    let outcome = common::compile_with_stdlib(
+        &source_for(OscillatorKind::SawPolyblep, "3000", "1ms"),
+        RenderConfig::default(),
+    );
+    let program = outcome.result.expect("canonical PolyBLEP must compile");
+    verify_ir(&program.ir, &outcome.sources).unwrap();
+    verify_bytecode(&program.bytecode).unwrap();
+    assert_eq!(program.bytecode.state_count, 1);
 
-        let mut wrong_type = graph.clone();
-        wrong_type.nodes[2].result_type = ValueType::Float;
-        assert!(matches!(
-            verify_ir(&wrong_type, &sources),
-            Err(IrVerifyError::ResultTypeMismatch { .. })
-        ));
+    let phase_index = program
+        .ir
+        .nodes
+        .iter()
+        .position(|node| matches!(node.op, NodeOp::Phase(_)))
+        .unwrap();
+    let mut wrong_type = program.ir.clone();
+    wrong_type.nodes[phase_index].result_type = ValueType::Sig;
+    assert!(matches!(
+        verify_ir(&wrong_type, &outcome.sources),
+        Err(IrVerifyError::ResultTypeMismatch { .. })
+    ));
 
-        let mut unknown_state = bytecode;
-        match (id, &mut unknown_state.instructions[2]) {
-            (BuiltinId::SAW_POLYBLEP, Instruction::SawPolyblep { state, .. })
-            | (BuiltinId::SQUARE_POLYBLEP, Instruction::SquarePolyblep { state, .. }) => {
-                *state = StateId::new(1);
-            }
-            _ => panic!("matched PolyBLEP instruction"),
-        }
-        assert!(matches!(
-            verify_bytecode(&unknown_state),
-            Err(BytecodeVerifyError::UnknownState {
-                instruction: 2,
-                state: StateId { .. },
-            })
-        ));
-    }
+    let mut unknown_state = program.bytecode.clone();
+    let instruction = unknown_state
+        .instructions
+        .iter_mut()
+        .position(|instruction| matches!(instruction, Instruction::Phase { .. }))
+        .unwrap();
+    let Instruction::Phase { state, .. } = &mut unknown_state.instructions[instruction] else {
+        panic!("phase instruction expected")
+    };
+    *state = StateId::new(1);
+    assert!(matches!(
+        verify_bytecode(&unknown_state),
+        Err(BytecodeVerifyError::UnknownState { instruction: found, .. }) if found == instruction
+    ));
 }
 
 #[test]
 fn adr_0016_function_state_origins_partitions_and_debug_stripping() {
     let source = include_str!("../fixtures/valid/stage-05d-polyblep.ln");
-    let program = compile_program(source, 7);
+    let outcome = common::compile_with_stdlib(
+        source,
+        RenderConfig {
+            block_size: 7,
+            ..RenderConfig::default()
+        },
+    );
+    let program = outcome.result.expect("PolyBLEP fixture must compile");
     assert_eq!(program.bytecode.state_count, 4);
-    assert_eq!(
-        program
-            .ir
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.op, NodeOp::SawPolyblep(_)))
-            .count(),
-        2
-    );
-    assert_eq!(
-        program
-            .ir
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.op, NodeOp::SquarePolyblep(_)))
-            .count(),
-        2
-    );
-    for node in program
+    let phases: Vec<_> = program
         .ir
         .nodes
         .iter()
-        .filter(|node| matches!(node.op, NodeOp::SawPolyblep(_) | NodeOp::SquarePolyblep(_)))
-    {
-        let primary = node.origin.primary;
-        let primary_text = &source[primary.start()..primary.end()];
-        let expected_primary = match node.op {
-            NodeOp::SawPolyblep(_) => "frequency",
-            NodeOp::SquarePolyblep(_) => "frequency * 0.5",
-            _ => unreachable!(),
-        };
-        assert_eq!(primary_text, expected_primary);
-        assert_eq!(node.origin.inlined_from.len(), 1);
-        let call = node.origin.inlined_from[0].call_span;
+        .filter(|node| matches!(node.op, NodeOp::Phase(_)))
+        .collect();
+    assert_eq!(phases.len(), 4);
+    let module = include_str!("../stdlib/oscillators.ln");
+    for node in phases {
+        assert_eq!(node.origin.primary.source().index(), 1);
+        assert_eq!(
+            &module[node.origin.primary.start()..node.origin.primary.end()],
+            "freq"
+        );
+        assert_eq!(node.origin.inlined_from.len(), 2);
+        let call = node.origin.inlined_from[1].call_span;
         assert!(matches!(
             &source[call.start()..call.end()],
             "voice(3000)" | "voice(1000)"
@@ -472,29 +412,39 @@ fn adr_0016_function_state_origins_partitions_and_debug_stripping() {
     }
 
     let expected = common::vm_values(&program);
-    let mut reference = ReferenceInterpreter::new(&program.typed);
+    let mut shared_saw = SawPolyblep::new();
+    let mut shared_square = SquarePolyblep::new();
+    let mut fresh_saw = SawPolyblep::new();
+    let mut fresh_square = SquarePolyblep::new();
     for (index, actual) in expected.iter().enumerate() {
-        assert_close(
-            *actual,
-            reference.next_sample(index as u64, 48_000).unwrap(),
-            index,
-        );
+        let shared = shared_saw.next_sample(3_000.0, 48_000).unwrap() * 0.75
+            + shared_square.next_sample(1_500.0, 48_000).unwrap() * 0.25;
+        let fresh = fresh_saw.next_sample(1_000.0, 48_000).unwrap() * 0.75
+            + fresh_square.next_sample(500.0, 48_000).unwrap() * 0.25;
+        assert_close(*actual, (shared + fresh) * 0.1, index);
     }
     common::assert_reset_repeats(&program, &expected);
 
     let mut stripped = compile_program(source, 3);
     stripped.bytecode.strip_debug_info();
-    let actual = common::vm_values(&stripped);
-    for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
-        assert_close(*actual, *expected, index);
-    }
+    assert_eq!(common::vm_values(&stripped), expected);
 }
 
 #[test]
 fn adr_0016_polyblep_reduces_fixed_alias_energy_by_at_least_20_db() {
-    for (naive, polyblep) in [("saw", "saw_polyblep"), ("square", "square_polyblep")] {
-        let naive_source = format!("let out = {naive}(1001); render 1s;");
-        let polyblep_source = format!("let out = {polyblep}(1001); render 1s;");
+    for (naive, polyblep) in [
+        (OscillatorKind::Saw, OscillatorKind::SawPolyblep),
+        (OscillatorKind::Square, OscillatorKind::SquarePolyblep),
+    ] {
+        let naive_source = format!(
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.{}(1001); render 1s;",
+            match naive {
+                OscillatorKind::Saw => "saw",
+                OscillatorKind::Square => "square",
+                _ => unreachable!(),
+            }
+        );
+        let polyblep_source = source_for(polyblep, "1001", "1s");
         let naive_samples = common::vm_values(&compile_program(&naive_source, 256));
         let polyblep_samples = common::vm_values(&compile_program(&polyblep_source, 256));
         assert_eq!(polyblep_samples.len(), 48_000);
@@ -504,67 +454,66 @@ fn adr_0016_polyblep_reduces_fixed_alias_energy_by_at_least_20_db() {
         let reduction_db = 10.0 * (naive_energy / polyblep_energy).log10();
         assert!(
             reduction_db >= 20.0,
-            "{polyblep}: alias reduction {reduction_db} dB, naive {naive_energy}, PolyBLEP {polyblep_energy}"
+            "{}: alias reduction {reduction_db} dB",
+            name(polyblep)
         );
     }
 }
 
 #[test]
-fn adr_0016_scalar_frequency_operand_matches_audio_operand_reference() {
+fn adr_0016_general_phase_accepts_a_scalar_frequency_operand() {
     use linen::bytecode::{
-        AudioRegister, Bytecode, Instruction, Operand, OutputLayout, ScalarRegister, StateId,
+        AudioRegister, Bytecode, Operand, OutputLayout, ScalarRegister, WideRegister,
     };
     use linen::vm::{Vm, VmConfig};
 
-    for id in [BuiltinId::SAW_POLYBLEP, BuiltinId::SQUARE_POLYBLEP] {
-        let oscillator = |state| match id {
-            BuiltinId::SAW_POLYBLEP => Instruction::SawPolyblep {
-                dst: AudioRegister::new(0),
+    let bytecode = Bytecode {
+        instructions: vec![
+            Instruction::ConstScalar {
+                dst: ScalarRegister::new(0),
+                value: 3_000.0,
+            },
+            Instruction::Phase {
+                dst: WideRegister::new(0),
                 freq: Operand::Scalar(ScalarRegister::new(0)),
-                state,
+                state: StateId::new(0),
             },
-            BuiltinId::SQUARE_POLYBLEP => Instruction::SquarePolyblep {
+            Instruction::NarrowToAudio {
                 dst: AudioRegister::new(0),
-                freq: Operand::Scalar(ScalarRegister::new(0)),
-                state,
+                src: WideRegister::new(0),
             },
-            _ => panic!("expected a PolyBLEP oscillator"),
-        };
-        let bytecode = Bytecode {
-            instructions: vec![
-                Instruction::ConstScalar {
-                    dst: ScalarRegister::new(0),
-                    value: 3_000.0,
-                },
-                oscillator(StateId::new(0)),
-                Instruction::SetOutput {
-                    src: AudioRegister::new(0),
-                },
-            ],
-            scalar_register_count: 1,
-            audio_register_count: 2,
-            state_count: 1,
-            output: OutputLayout::Mono(AudioRegister::new(1)),
-            debug_origins: None,
-        };
-        let mut vm = Vm::new(
-            &bytecode,
-            VmConfig {
-                sample_rate: 10_000,
-                block_size: 3,
-                ..VmConfig::default()
+            Instruction::SetOutput {
+                src: AudioRegister::new(0),
             },
-        )
-        .unwrap();
-        let reference_program = oscillator_program(id, 3_000.0, 8);
-        let mut reference = ReferenceInterpreter::new(&reference_program);
-        let mut output = [0.0; 8];
-        for block in output.chunks_mut(3) {
-            vm.render_into(block).unwrap();
-        }
-        for (index, actual) in output.into_iter().enumerate() {
-            let expected = reference.next_sample(index as u64, 10_000).unwrap();
-            assert_close(actual, expected, index);
-        }
+        ],
+        scalar_register_count: 1,
+        audio_register_count: 2,
+        wide_register_count: 1,
+        word_register_count: 0,
+        predicate_register_count: 0,
+        state_count: 1,
+        output: OutputLayout::Mono(AudioRegister::new(1)),
+        debug_origins: None,
+    };
+    let mut vm = Vm::new(
+        &bytecode,
+        VmConfig {
+            sample_rate: 10_000,
+            block_size: 3,
+            ..VmConfig::default()
+        },
+    )
+    .unwrap();
+    let mut reference = reference::native::Phasor::new();
+    let mut output = [0.0; 8];
+    for block in output.chunks_mut(3) {
+        vm.render_into(block).unwrap();
+    }
+    for (index, actual) in output.into_iter().enumerate() {
+        assert_close(
+            actual,
+            reference.next_sample(3_000.0, 10_000).unwrap(),
+            index,
+        );
     }
 }

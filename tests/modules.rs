@@ -20,7 +20,7 @@ const ENTRY: &str = concat!(
     "let out = math.scale(osc.tone(480), 0.5); render 1ms;"
 );
 const MATH: &str = "export let scale = (input: Sig, amount: Sig): Sig => input * amount;";
-const OSC: &str = "export let tone = (freq: Sig): Sig => sine(freq);";
+const OSC: &str = "use \"stdlib/oscillators.ln\" as oscillators; export let tone = (freq: Sig): Sig => oscillators.sine(freq);";
 
 fn source_set(entry: &str, modules: &[(&str, &str)]) -> ModuleSourceSet {
     let mut sources = ModuleSourceSet::new("main.ln", entry).expect("the entry path is valid");
@@ -28,6 +28,19 @@ fn source_set(entry: &str, modules: &[(&str, &str)]) -> ModuleSourceSet {
         sources
             .add_module(*path, *source)
             .expect("the test module path is valid and unique");
+    }
+    for (path, source) in [
+        ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        ),
+        ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
+        ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
+    ] {
+        if !modules.iter().any(|(supplied, _)| *supplied == path) {
+            sources.add_module(path, source).unwrap();
+        }
     }
     sources
 }
@@ -126,16 +139,20 @@ fn source_diagnostic(outcome: &ModuleCompileOutcome) -> &linen::Diagnostic {
     }
 }
 
-fn span_of(source: &str, source_index: usize, needle: &str) -> SourceSpan {
-    let start = source
-        .find(needle)
-        .expect("the expected primary text exists");
+fn span_at(source_index: usize, start: usize, length: usize) -> SourceSpan {
     let mut sources = SourceMap::new();
     let mut id = sources.add_source("index-0.ln", "");
     for index in 1..=source_index {
         id = sources.add_source(format!("index-{index}.ln"), "");
     }
-    SourceSpan::new(id, start, start + needle.len()).expect("the expected span is valid")
+    SourceSpan::new(id, start, start + length).expect("the expected span is valid")
+}
+
+fn span_of(source: &str, source_index: usize, needle: &str) -> SourceSpan {
+    let start = source
+        .find(needle)
+        .expect("the expected primary text exists");
+    span_at(source_index, start, needle.len())
 }
 
 fn span_of_last(source: &str, source_index: usize, needle: &str) -> SourceSpan {
@@ -371,7 +388,7 @@ fn spec_4_14_module_parser_builds_imports_exports_and_qualified_spans() {
 
 #[test]
 fn spec_4_14_qualified_pipeline_desugars_with_the_lhs_first() {
-    let source = "use \"math.ln\" as math; let out = sine(480) |> math.scale(0.5); render 1ms;";
+    let source = "use \"math.ln\" as math; use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) |> math.scale(0.5); render 1ms;";
     let mut map = SourceMap::new();
     let id = map.add_source("main.ln", source);
     let module = parse_module(source, id, ModuleKind::Entry).expect("pipeline should parse");
@@ -387,7 +404,7 @@ fn spec_4_14_qualified_pipeline_desugars_with_the_lhs_first() {
     assert!(matches!(arguments[0].kind, ExprKind::Call { .. }));
     assert_eq!(
         binding.value.span,
-        span_of(source, 0, "sine(480) |> math.scale(0.5)")
+        span_of(source, 0, "oscillators.sine(480) |> math.scale(0.5)")
     );
 }
 
@@ -466,14 +483,22 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
         .iter()
         .map(|module| module.path.as_str())
         .collect();
-    assert_eq!(paths, ["main.ln", "lib/math.ln", "lib/osc.ln"]);
+    assert_eq!(
+        paths,
+        [
+            "main.ln",
+            "lib/math.ln",
+            "lib/osc.ln",
+            "stdlib/oscillators.ln"
+        ]
+    );
     assert_eq!(
         graph
             .modules
             .iter()
             .map(|module| module.source.index())
             .collect::<Vec<_>>(),
-        [0, 1, 2]
+        [0, 1, 2, 3]
     );
     assert_eq!(
         graph
@@ -481,7 +506,7 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
             .iter()
             .map(|module| module.depth)
             .collect::<Vec<_>>(),
-        [0, 1, 1]
+        [0, 1, 1, 2]
     );
     assert_eq!(graph.modules[0].imports[0].target.index(), 1);
     assert_eq!(graph.modules[0].imports[0].alias.name, "math");
@@ -492,6 +517,10 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
     expected.add_source("main.ln", ENTRY);
     expected.add_source("lib/math.ln", MATH);
     expected.add_source("lib/osc.ln", OSC);
+    expected.add_source(
+        "stdlib/oscillators.ln",
+        include_str!("../stdlib/oscillators.ln"),
+    );
     assert_eq!(sources, expected);
 }
 
@@ -568,7 +597,7 @@ fn spec_5_16_missing_invalid_and_cyclic_imports_have_source_aware_diagnostics() 
 
 #[test]
 fn spec_5_16_private_unknown_and_duplicate_names_have_exact_diagnostics() {
-    let library = "let hidden = 1; let secret = (): Sig => sine(1); export let visible = 2;";
+    let library = "use \"stdlib/oscillators.ln\" as oscillators; let hidden = 1; let secret = (): Sig => oscillators.sine(1); export let visible = 2;";
     for (member, code) in [
         ("lib.hidden", ErrorCode::PrivateModuleMember),
         ("lib.missing", ErrorCode::UnknownName),
@@ -715,9 +744,7 @@ fn spec_6_2_unknown_root_relative_stdlib_path_has_exact_quoted_span() {
 #[test]
 fn spec_5_11_supplied_source_order_does_not_change_artifacts_or_diagnostics() {
     let first = two_library_set();
-    let mut second = ModuleSourceSet::new("main.ln", ENTRY).unwrap();
-    second.add_module("lib/osc.ln", OSC).unwrap();
-    second.add_module("lib/math.ln", MATH).unwrap();
+    let second = source_set(ENTRY, &[("lib/osc.ln", OSC), ("lib/math.ln", MATH)]);
 
     assert_eq!(
         compile_with(&first, CompileConfig::default(), 128),
@@ -738,8 +765,9 @@ fn spec_5_11_supplied_source_order_does_not_change_artifacts_or_diagnostics() {
 #[test]
 fn spec_4_14_diamond_values_are_shared_and_function_calls_stay_fresh() {
     let core = concat!(
-        "let base = sine(480); export let value = base; ",
-        "export let tone = (freq: Sig): Sig => sine(freq);"
+        "use \"stdlib/oscillators.ln\" as oscillators; ",
+        "let base = oscillators.sine(480); export let value = base; ",
+        "export let tone = (freq: Sig): Sig => oscillators.sine(freq);"
     );
     let a = "use \"core.ln\" as core; export let a = core.value;";
     let b = "use \"core.ln\" as core; export let b = core.value;";
@@ -757,7 +785,7 @@ fn spec_4_14_diamond_values_are_shared_and_function_calls_stay_fresh() {
         .ir
         .nodes
         .iter()
-        .filter(|node| matches!(&node.op, NodeOp::Sine(_)))
+        .filter(|node| matches!(&node.op, NodeOp::Phase(_)))
         .count();
     assert_eq!(sine_count, 3);
     assert_audio(&program, 4.0);
@@ -766,8 +794,9 @@ fn spec_4_14_diamond_values_are_shared_and_function_calls_stay_fresh() {
 #[test]
 fn spec_4_14_unused_import_has_no_roots_but_used_module_values_are_eager() {
     let library = concat!(
-        "let zero = sine(0); let failure = sine(1 / zero); ",
-        "export let value = 1; export let get = (): Sig => sine(1);"
+        "use \"stdlib/oscillators.ln\" as oscillators; ",
+        "let zero = oscillators.sine(0); let failure = oscillators.sine(1 / zero); ",
+        "export let value = 1; export let get = (): Sig => oscillators.sine(1);"
     );
     let unused = "use \"lib.ln\" as unused; let out = 1; render 1ms;";
     let program = compile_ok(&source_set(unused, &[("lib.ln", library)]), 128);
@@ -776,7 +805,7 @@ fn spec_4_14_unused_import_has_no_roots_but_used_module_values_are_eager() {
             .ir
             .nodes
             .iter()
-            .any(|node| matches!(&node.op, NodeOp::Sine(_)))
+            .any(|node| matches!(&node.op, NodeOp::Phase(_)))
     );
     assert_eq!(common::vm_values(&program), vec![1.0; 48]);
 
@@ -793,7 +822,14 @@ fn spec_4_14_unused_import_has_no_roots_but_used_module_values_are_eager() {
     };
     assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(diagnostic.sample_index(), Some(0));
-    assert_primary(library, 1, "1 / zero", &diagnostic);
+    let module = include_str!("../stdlib/oscillators.ln");
+    let start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
+    assert_eq!(diagnostic.primary().span(), span_at(2, start, 4));
+    assert_eq!(diagnostic.secondary().len(), 1);
+    assert_eq!(
+        diagnostic.secondary()[0].span(),
+        span_of(library, 1, "oscillators.sine(1 / zero)")
+    );
 }
 
 #[test]
@@ -817,9 +853,9 @@ fn spec_6_2_cross_module_compile_time_and_runtime_origins() {
         span_of(entry, 0, "lib.reciprocal(0)")
     );
 
-    let library = "export let run = (frequency: Sig): Sig => sine(frequency);";
+    let library = "use \"stdlib/oscillators.ln\" as oscillators; export let run = (frequency: Sig): Sig => oscillators.sine(frequency);";
     let entry = concat!(
-        "use \"lib.ln\" as lib; let zero = sine(0); ",
+        "use \"lib.ln\" as lib; use \"stdlib/oscillators.ln\" as oscillators; let zero = oscillators.sine(0); ",
         "let out = lib.run(1 / zero); render 1ms;"
     );
     let outcome = compile_with(
@@ -833,13 +869,17 @@ fn spec_6_2_cross_module_compile_time_and_runtime_origins() {
         panic!("runtime failure must remain a source diagnostic");
     };
     assert_eq!(diagnostic.sample_index(), Some(0));
-    assert_eq!(
-        diagnostic.primary().span(),
-        span_of_last(library, 1, "frequency")
-    );
-    assert_eq!(diagnostic.secondary().len(), 1);
+    let module = include_str!("../stdlib/oscillators.ln");
+    let phase = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
+    assert_eq!(diagnostic.primary().span(), span_at(2, phase, 4));
+    assert_eq!(diagnostic.primary().span().start(), phase);
+    assert_eq!(diagnostic.secondary().len(), 2);
     assert_eq!(
         diagnostic.secondary()[0].span(),
+        span_of(library, 1, "oscillators.sine(frequency)")
+    );
+    assert_eq!(
+        diagnostic.secondary()[1].span(),
         span_of(entry, 0, "lib.run(1 / zero)")
     );
 }
@@ -1107,7 +1147,7 @@ fn spec_5_16_provider_repeated_diamond_and_cycle_imports_keep_cached_behavior() 
 #[test]
 fn spec_10_1_source_token_and_ast_budgets_are_aggregate() {
     let entry = "use \"lib.ln\" as lib; let out = lib.tone(1); render 1ms;";
-    let library = "export let tone = (freq: Sig): Sig => sine(freq);";
+    let library = "export let tone = (freq: Sig): Sig => ensure_finite32(freq);";
     let sources = source_set(entry, &[("lib.ln", library)]);
 
     let total_bytes = entry.len() + library.len();
@@ -1183,7 +1223,7 @@ fn spec_10_1_source_token_and_ast_budgets_are_aggregate() {
     );
     let diagnostic = source_diagnostic(&outcome);
     assert_eq!(diagnostic.code(), ErrorCode::AstNodeLimit);
-    assert_primary(library, 1, "sine", diagnostic);
+    assert_primary(library, 1, "ensure_finite32", diagnostic);
 }
 
 #[test]
@@ -1266,7 +1306,7 @@ fn spec_5_8_check_modules_owns_sources_and_symbols() {
         .as_ref()
         .expect("typed module graph should check");
     assert_eq!(typed.entry.index(), 0);
-    assert_eq!(typed.modules.len(), 3);
+    assert_eq!(typed.modules.len(), 4);
     assert!(!outcome.symbols.is_empty());
     assert_eq!(typed.entry_program().render.render_samples, 48);
     assert!(outcome.sources.get(typed.modules[1].source).is_some());

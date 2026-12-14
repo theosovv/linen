@@ -1,7 +1,9 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 let ignore = (x: Sig): Sig => {
-  let unused = sine(x);
+  let unused = oscillators.sine(x);
   1
 };
-let bad = sine(0) / 0;
+let bad = oscillators.sine(0) / 0;
 let out = ignore(bad);
 render 1ms;

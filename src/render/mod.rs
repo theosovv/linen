@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceSpan,
-    bytecode::{Instruction, OutputLayout},
+    bytecode::OutputLayout,
     engine::{Engine, EngineConfig, EngineCreateError},
     vm::{VmCreateError, VmRuntimeError},
 };
@@ -212,9 +212,9 @@ pub fn render_offline<W: io::Write>(
 
 #[derive(Clone, Copy)]
 enum InvalidParameter {
-    SineFrequency,
     OscillatorFrequency,
     PanPosition,
+    NumericValue,
     NodeState,
 }
 
@@ -249,21 +249,19 @@ fn map_vm_runtime_error(
             instruction,
             sample_index,
             ..
-        } => {
-            let parameter = if matches!(
-                program.bytecode.instructions.get(instruction),
-                Some(Instruction::Sine { .. })
-            ) {
-                InvalidParameter::SineFrequency
-            } else {
-                InvalidParameter::OscillatorFrequency
-            };
-            (instruction, sample_index, parameter)
-        }
+        } => (
+            instruction,
+            sample_index,
+            InvalidParameter::OscillatorFrequency,
+        ),
         VmRuntimeError::NonFinitePosition {
             instruction,
             sample_index,
         } => (instruction, sample_index, InvalidParameter::PanPosition),
+        VmRuntimeError::NonFiniteValue {
+            instruction,
+            sample_index,
+        } => (instruction, sample_index, InvalidParameter::NumericValue),
         VmRuntimeError::NonFiniteState {
             instruction,
             sample_index,
@@ -285,10 +283,6 @@ fn map_vm_runtime_error(
     };
 
     let (message, label) = match parameter {
-        InvalidParameter::SineFrequency => (
-            "sine frequency contains NaN or infinity",
-            "this argument produces the invalid frequency",
-        ),
         InvalidParameter::OscillatorFrequency => (
             "oscillator frequency contains NaN or infinity",
             "this argument produces the invalid frequency",
@@ -296,6 +290,10 @@ fn map_vm_runtime_error(
         InvalidParameter::PanPosition => (
             "pan position contains NaN or infinity",
             "this argument produces the invalid position",
+        ),
+        InvalidParameter::NumericValue => (
+            "numeric input or intermediate value contains NaN or infinity",
+            "this expression must produce a finite numeric value",
         ),
         InvalidParameter::NodeState => (
             "audio node input, parameter, or state contains NaN or infinity",

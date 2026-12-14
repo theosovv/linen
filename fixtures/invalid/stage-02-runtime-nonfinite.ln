@@ -1,2 +1,4 @@
-let out = sine(1) / 0;
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = oscillators.sine(1) / 0;
 render 1ms;

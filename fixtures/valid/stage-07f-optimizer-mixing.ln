@@ -1,7 +1,8 @@
 use "stdlib/mixing.ln" as mixing;
+use "stdlib/oscillators.ln" as oscillators;
 
-let carrier = sine(480);
-let second = sine(240);
+let carrier = oscillators.sine(480);
+let second = oscillators.sine(240);
 let first_mix = mixing.mix(carrier, second, 0.5);
 let repeated_mix = mixing.mix(carrier, second, 0.5);
 let combined = first_mix + repeated_mix;

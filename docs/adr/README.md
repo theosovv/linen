@@ -50,6 +50,17 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0027 — opaque ExecutableProgram, borrowing Engine и совместимый offline CLI](0027-executable-engine-offline-host.md).
 - [0028 — CPAL reference backend, owned realtime Engine и fail-stop lifecycle](0028-cpal-realtime-owned-engine.md).
 - [0029 — correctness-first baseline optimizer и bitwise observability](0029-correctness-first-baseline-optimizer.md).
+- [0030 — `Sig64`/`U64`, typed math/select и generalized feedback для source DSP](0030-typed-wide-and-word-dsp-execution.md).
+- [0031 — module-per-family source migration, native mirrors и gated deletion](0031-measured-source-dsp-migration.md); universal 5% migration/deletion gate заменён решением 0037 для roadmap 7G.2–7G.6.
+- [0032 — typed lazy pure regions и generalized fused blocks](0032-typed-lazy-pure-regions-and-fused-blocks.md); заменён решением 0035, fusion отклонён.
+- [0033 — flat record feedback с атомарным group commit](0033-flat-record-feedback-atomic-state.md); заменён решением 0038.
+- [0034 — source-only DSP и explicit-import breaking change](0034-source-only-dsp-explicit-import-breaking-change.md); реализован и принят в 7G.6 с clean pre-8A acceptance, performance-часть заменена решением 0037.
+- [0035 — lazy pure regions как самостоятельный semantic contract и отказ от `FusedBlock`](0035-lazy-pure-regions.md).
+- [0036 — bufferless `FrameKernelIr`, safe scalar execution и Cranelift decision spike](0036-frame-kernel-ir-backend-spike.md); реализован в 7G.4, Cranelift выбран candidate для 7G.5, safe production candidate отклонён.
+- [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
+- [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
+- [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); реализован в 7G.5 с первым accepted source baseline.
+- [0040 — retire the bytecode VM before 0.1 RC](0040-retire-bytecode-vm-before-0-1-rc.md); обязательный compiled-only retirement после 8A–9C и до 0.1 RC с блокирующими correctness/realtime/resource/target gates.
 
 ### Решения о направлении Core 0.1 и продукта
 
@@ -59,4 +70,4 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0019 — minimal modules, Kernel и source-first stdlib с acceptance gates](0019-modules-kernel-and-source-stdlib.md).
 - [0020 — ExecutableProgram, preallocated Engine и host adapters](0020-executable-engine-and-host-adapters.md).
 
-Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029.
+Detailed module, numeric/PM, CLI/backend, event/voice, probe и serialization ADR создаются соответствующими этапами со следующими свободными номерами. Optimizer decision для 7F находится в ADR 0029. ADR 0036 реализован в 7G.4 и выбирает Cranelift candidate для 7G.5 по commit-bound evidence; safe candidate отклонён по performance gates. ADR 0039 реализован в 7G.5 и фиксирует supported executor/adapter, universal legacy lowering и первый accepted source baseline.

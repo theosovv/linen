@@ -1,0 +1,10 @@
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/filters.ln" as filters;
+use "stdlib/random.ln" as random;
+
+let raw_0 = 0.20 * oscillators.saw_polyblep(240) + 0.10 * oscillators.square_polyblep(480) + 0.02 * random.noise(42);
+let raw_1 = 0.20 * oscillators.saw_polyblep(257) + 0.10 * oscillators.square_polyblep(514) + 0.02 * random.noise(7961);
+let filtered_0 = filters.one_pole_lowpass(filters.biquad_lowpass(raw_0, 1200, 0.707), 4000);
+let filtered_1 = filters.one_pole_lowpass(filters.biquad_lowpass(raw_1, 1231, 0.707), 4000);
+let out = (filtered_0 + filtered_1) / 2;
+render 1ms;

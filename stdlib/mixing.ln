@@ -2,3 +2,10 @@ export let gain = (input: Sig, amount: Sig): Sig => input * amount;
 
 export let mix = (a: Sig, b: Sig, balance: Sig): Sig =>
   a * (1 - balance) + b * balance;
+
+export let pan = (input: Sig, position: Sig): Stereo => {
+  let checked = ensure_finite32(position);
+  let clamped = lazy_select32(checked < -1, -1, lazy_select32(checked > 1, 1, checked));
+  let angle = (clamped + 1) * 3.141592653589793 / 4;
+  stereo(input * cos32(angle), input * sin32(angle))
+};

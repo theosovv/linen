@@ -1,3 +1,5 @@
-let tone = sine(480) / 0;
+use "stdlib/oscillators.ln" as oscillators;
+
+let tone = oscillators.sine(480) / 0;
 let out = stereo(tone, tone);
 render 1s;

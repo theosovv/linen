@@ -1,2 +1,4 @@
-let out = noise(0.5);
+use "stdlib/random.ln" as random;
+
+let out = random.noise(0.5);
 render 1ms;

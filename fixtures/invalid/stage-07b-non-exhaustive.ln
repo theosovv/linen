@@ -1,6 +1,8 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 type Wave = | Sine | Saw;
 let wave = Sine;
 let out = match wave {
-  | Sine => sine(480),
+  | Sine => oscillators.sine(480),
 };
 render 1ms;

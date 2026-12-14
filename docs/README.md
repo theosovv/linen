@@ -7,10 +7,13 @@
 - [Explainable FM](explainable-fm.md) — продуктовая концепция, Observe/Explain/Explore, FM Lab и post-0.1 product tracks.
 - [Правила работы ИИ-агентов](../AGENTS.md) — полномочия, ограничения и проверки.
 - [Процесс разработки и текущее состояние](development/README.md).
+- [Execution backends](execution.md) — reference VM, supported Cranelift adapter, defaults и target limitations.
+- [Завершённый corrective 7G.6](development/stages/stage-07g6-native-deletion-explicit-import.md) — source-only Kernel, explicit-import break, independent native oracles и clean pre-8A acceptance.
 
 ## Решения и планирование
 
-- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020 и detailed ADR 0021–0027.
+- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020 и detailed ADR 0021–0040.
+- [ADR 0040 — Retire the bytecode VM before 0.1 RC](adr/0040-retire-bytecode-vm-before-0-1-rc.md) — обязательный compiled-only pre-RC cleanup после 8A–9C и его release gates.
 - [Подготовка к экосистеме](<linen — подготовка к экосистеме.md>) — source libraries, instruments, presets, packages, capabilities/resources и device artifacts; не заменяет спецификацию или FM product document.
 - [Завершённый corrective stage 6H](development/stages/stage-06h-reliability-and-release-foundations.md) — reliability/release foundations с фактической приёмкой и измерениями.
 - [Завершённый этап 7B](development/stages/stage-07b-structured-graph-construction.md) — nominal records/variants и graph-construction `match`.

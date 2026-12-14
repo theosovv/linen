@@ -1,9 +1,14 @@
-let source = saw_polyblep(440) * 0.2 + noise(17) * 0.05;
-let low = one_pole_lowpass(source, 1200);
-let resonant = biquad_lowpass(source, 1800, 0.75);
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/filters.ln" as filters;
+use "stdlib/random.ln" as random;
+use "stdlib/mixing.ln" as mixing;
+
+let source = oscillators.saw_polyblep(440) * 0.2 + random.noise(17) * 0.05;
+let low = filters.one_pole_lowpass(source, 1200);
+let resonant = filters.biquad_lowpass(source, 1800, 0.75);
 let delayed = delay(low, 3 / 48000);
 let accumulated = feedback(previous, 0) {
   delayed + previous * 0.125
 };
-let out = pan(accumulated + resonant * 0.1, 0.25);
+let out = mixing.pan(accumulated + resonant * 0.1, 0.25);
 render 20ms;

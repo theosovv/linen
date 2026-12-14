@@ -1,3 +1,5 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 let frequency = 480;
-let out = sine(frequency);
+let out = oscillators.sine(frequency);
 render 1ms;

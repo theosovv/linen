@@ -1,0 +1,7 @@
+use "stdlib/mixing.ln" as mixing;
+use "stdlib/oscillators.ln" as oscillators;
+
+let modulator = oscillators.sine(5);
+let carrier = oscillators.sine(440 + modulator * 20);
+let out = mixing.gain(carrier, 0.1);
+render 60s;

@@ -1,7 +1,10 @@
-let carrier = saw(220);
-let shape = triangle(110);
-let modulation = phasor(2);
-let pulse = square(0);
-let mixed = mix(carrier, shape, 0.25);
-let out = gain(mixed + modulation + pulse, 0.1);
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/mixing.ln" as mixing;
+
+let carrier = oscillators.saw(220);
+let shape = oscillators.triangle(110);
+let modulation = oscillators.phasor(2);
+let pulse = oscillators.square(0);
+let mixed = mixing.mix(carrier, shape, 0.25);
+let out = mixing.gain(mixed + modulation + pulse, 0.1);
 render 1ms;

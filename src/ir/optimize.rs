@@ -53,27 +53,33 @@ enum PureKey {
 
 fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     match op {
-        NodeOp::ConstFloat(_) => {}
+        NodeOp::ConstFloat(_) | NodeOp::ConstBool(_) | NodeOp::ConstU64(_) | NodeOp::SampleRate => {
+        }
         NodeOp::LiftFloatToSig(input)
+        | NodeOp::LiftFloatToSig64(input)
+        | NodeOp::Wide(input)
+        | NodeOp::Narrow(input)
+        | NodeOp::NarrowU64(input)
+        | NodeOp::U64FromFloat(input)
+        | NodeOp::EnsureFinite(input)
+        | NodeOp::Sin(input)
+        | NodeOp::Cos(input)
+        | NodeOp::Exp(input)
+        | NodeOp::Abs(input)
+        | NodeOp::Phase(input)
+        | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
-        | NodeOp::Sine(input)
-        | NodeOp::Phasor(input)
-        | NodeOp::Saw(input)
-        | NodeOp::Square(input)
-        | NodeOp::SawPolyblep(input)
-        | NodeOp::SquarePolyblep(input)
-        | NodeOp::Triangle(input)
-        | NodeOp::FeedbackRead { initial: input } => visit(*input),
-        NodeOp::Add(left, right)
+        | NodeOp::FeedbackRead { initial: input }
+        | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
+        NodeOp::Min(left, right)
+        | NodeOp::Max(left, right)
+        | NodeOp::Compare { left, right, .. }
+        | NodeOp::WordBinary { left, right, .. }
+        | NodeOp::Add(left, right)
         | NodeOp::Sub(left, right)
         | NodeOp::Mul(left, right)
         | NodeOp::Div(left, right)
         | NodeOp::Stereo(left, right)
-        | NodeOp::Pan(left, right)
-        | NodeOp::OnePoleLowpass {
-            input: left,
-            cutoff: right,
-        }
         | NodeOp::FeedbackWrite {
             state: left,
             value: right,
@@ -81,12 +87,35 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(*left);
             visit(*right);
         }
-        NodeOp::BiquadLowpass { input, cutoff, q } => {
-            visit(*input);
-            visit(*cutoff);
-            visit(*q);
+        NodeOp::FeedbackGroupWrite { state, value, .. } => {
+            visit(*state);
+            visit(*value);
         }
-        NodeOp::Noise { seed, .. } => visit(*seed),
+        NodeOp::FeedbackGroupCommit {
+            fields, outputs, ..
+        } => {
+            for input in fields.iter().chain(outputs) {
+                visit(*input);
+            }
+        }
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(*when_true);
+            visit(*when_false);
+        }
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit(*condition);
+            visit(when_true.output);
+            visit(when_false.output);
+        }
         NodeOp::Delay { input, seconds, .. } => {
             visit(*input);
             visit(*seconds);
@@ -94,40 +123,72 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
     }
 }
 
-fn remap_op(
+pub(crate) fn remap_op(
     op: &NodeOp,
     mut remap: impl FnMut(NodeId) -> Result<NodeId, IrVerifyError>,
 ) -> Result<NodeOp, IrVerifyError> {
     let remapped = match op {
         NodeOp::ConstFloat(value) => NodeOp::ConstFloat(*value),
+        NodeOp::ConstBool(value) => NodeOp::ConstBool(*value),
+        NodeOp::ConstU64(value) => NodeOp::ConstU64(*value),
         NodeOp::LiftFloatToSig(input) => NodeOp::LiftFloatToSig(remap(*input)?),
+        NodeOp::LiftFloatToSig64(input) => NodeOp::LiftFloatToSig64(remap(*input)?),
+        NodeOp::Wide(input) => NodeOp::Wide(remap(*input)?),
+        NodeOp::Narrow(input) => NodeOp::Narrow(remap(*input)?),
+        NodeOp::NarrowU64(input) => NodeOp::NarrowU64(remap(*input)?),
+        NodeOp::U64FromFloat(input) => NodeOp::U64FromFloat(remap(*input)?),
+        NodeOp::SampleRate => NodeOp::SampleRate,
+        NodeOp::EnsureFinite(input) => NodeOp::EnsureFinite(remap(*input)?),
+        NodeOp::Sin(input) => NodeOp::Sin(remap(*input)?),
+        NodeOp::Cos(input) => NodeOp::Cos(remap(*input)?),
+        NodeOp::Exp(input) => NodeOp::Exp(remap(*input)?),
+        NodeOp::Abs(input) => NodeOp::Abs(remap(*input)?),
+        NodeOp::Min(left, right) => NodeOp::Min(remap(*left)?, remap(*right)?),
+        NodeOp::Max(left, right) => NodeOp::Max(remap(*left)?, remap(*right)?),
+        NodeOp::Phase(input) => NodeOp::Phase(remap(*input)?),
+        NodeOp::PhaseStep(input) => NodeOp::PhaseStep(remap(*input)?),
+        NodeOp::Select {
+            condition,
+            when_true,
+            when_false,
+        } => NodeOp::Select {
+            condition: remap(*condition)?,
+            when_true: remap(*when_true)?,
+            when_false: remap(*when_false)?,
+        },
+        NodeOp::LazySelect {
+            condition,
+            when_true,
+            when_false,
+        } => NodeOp::LazySelect {
+            condition: remap(*condition)?,
+            when_true: super::lower::remap_lazy_region(when_true, &mut remap)?,
+            when_false: super::lower::remap_lazy_region(when_false, &mut remap)?,
+        },
+        NodeOp::Compare {
+            operator,
+            left,
+            right,
+        } => NodeOp::Compare {
+            operator: *operator,
+            left: remap(*left)?,
+            right: remap(*right)?,
+        },
+        NodeOp::WordBinary {
+            operator,
+            left,
+            right,
+        } => NodeOp::WordBinary {
+            operator: *operator,
+            left: remap(*left)?,
+            right: remap(*right)?,
+        },
         NodeOp::Neg(input) => NodeOp::Neg(remap(*input)?),
         NodeOp::Add(left, right) => NodeOp::Add(remap(*left)?, remap(*right)?),
         NodeOp::Sub(left, right) => NodeOp::Sub(remap(*left)?, remap(*right)?),
         NodeOp::Mul(left, right) => NodeOp::Mul(remap(*left)?, remap(*right)?),
         NodeOp::Div(left, right) => NodeOp::Div(remap(*left)?, remap(*right)?),
-        NodeOp::Sine(input) => NodeOp::Sine(remap(*input)?),
-        NodeOp::Phasor(input) => NodeOp::Phasor(remap(*input)?),
-        NodeOp::Saw(input) => NodeOp::Saw(remap(*input)?),
-        NodeOp::Square(input) => NodeOp::Square(remap(*input)?),
-        NodeOp::SawPolyblep(input) => NodeOp::SawPolyblep(remap(*input)?),
-        NodeOp::SquarePolyblep(input) => NodeOp::SquarePolyblep(remap(*input)?),
-        NodeOp::Triangle(input) => NodeOp::Triangle(remap(*input)?),
         NodeOp::Stereo(left, right) => NodeOp::Stereo(remap(*left)?, remap(*right)?),
-        NodeOp::Pan(input, position) => NodeOp::Pan(remap(*input)?, remap(*position)?),
-        NodeOp::Noise { seed, stream } => NodeOp::Noise {
-            seed: remap(*seed)?,
-            stream: *stream,
-        },
-        NodeOp::OnePoleLowpass { input, cutoff } => NodeOp::OnePoleLowpass {
-            input: remap(*input)?,
-            cutoff: remap(*cutoff)?,
-        },
-        NodeOp::BiquadLowpass { input, cutoff, q } => NodeOp::BiquadLowpass {
-            input: remap(*input)?,
-            cutoff: remap(*cutoff)?,
-            q: remap(*q)?,
-        },
         NodeOp::Delay {
             input,
             seconds,
@@ -145,6 +206,41 @@ fn remap_op(
         NodeOp::FeedbackWrite { state, value } => NodeOp::FeedbackWrite {
             state: remap(*state)?,
             value: remap(*value)?,
+        },
+        NodeOp::FeedbackGroupRead {
+            group,
+            field,
+            initial,
+        } => NodeOp::FeedbackGroupRead {
+            group: *group,
+            field: *field,
+            initial: remap(*initial)?,
+        },
+        NodeOp::FeedbackGroupWrite {
+            group,
+            field,
+            state,
+            value,
+        } => NodeOp::FeedbackGroupWrite {
+            group: *group,
+            field: *field,
+            state: remap(*state)?,
+            value: remap(*value)?,
+        },
+        NodeOp::FeedbackGroupCommit {
+            group,
+            fields,
+            outputs,
+        } => NodeOp::FeedbackGroupCommit {
+            group: *group,
+            fields: fields
+                .iter()
+                .map(|field| remap(*field))
+                .collect::<Result<_, _>>()?,
+            outputs: outputs
+                .iter()
+                .map(|output| remap(*output))
+                .collect::<Result<_, _>>()?,
         },
     };
     Ok(remapped)
@@ -294,6 +390,9 @@ pub fn optimize(
     config: IrOptimizationConfig,
 ) -> Result<Graph, IrVerifyError> {
     super::verify(graph, sources)?;
+    if super::verify::graph_has_lazy_select(graph) {
+        return Ok(graph.clone());
+    }
     let mut optimized = graph.clone();
     if config.constant_folding {
         optimized = fold_constants(optimized)?;
@@ -332,13 +431,18 @@ pub fn common_subexpression_elimination(
 }
 
 pub fn infer_rates(graph: &Graph) -> Vec<Rate> {
+    if graph
+        .nodes
+        .iter()
+        .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
+    {
+        return vec![Rate::Audio; graph.nodes.len()];
+    }
     let mut rates = Vec::with_capacity(graph.nodes.len());
     for node in &graph.nodes {
         let rate = match (&node.op, node.result_type) {
             (_, ValueType::Float) => Rate::Constant,
-            (NodeOp::LiftFloatToSig(input), _) if rates[input.index()] == Rate::Constant => {
-                Rate::Constant
-            }
+            (NodeOp::LiftFloatToSig(_), _) => Rate::Constant,
             _ => Rate::Audio,
         };
         rates.push(rate);

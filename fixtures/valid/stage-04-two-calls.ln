@@ -1,4 +1,6 @@
-let oscillator = (frequency: Sig): Sig => sine(frequency);
+use "stdlib/oscillators.ln" as oscillators;
+
+let oscillator = (frequency: Sig): Sig => oscillators.sine(frequency);
 let low = oscillator(240);
 let high = oscillator(480);
 let out = low + high;

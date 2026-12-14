@@ -1,3 +1,6 @@
+#[path = "../test-support/reference/mod.rs"]
+mod reference;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -335,7 +338,10 @@ fn spec_6_1_run_creates_beep_wav_and_prints_a_short_report() {
 
 #[test]
 fn spec_6_1_run_honors_sample_rate_and_block_size_without_changing_samples() {
-    let source = TempSource::new("short", "let out = sine(480); render 1ms;");
+    let source = TempSource::new(
+        "short",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
+    );
     let (first, first_path) = run_output(
         &source,
         "first.wav",
@@ -555,7 +561,7 @@ fn spec_9_stage6_independent_run_processes_have_identical_wav_bytes() {
 fn spec_6_3_stage6_runtime_error_preserves_previous_output() {
     let source = TempSource::new(
         "stage6-runtime",
-        "let out = feedback(previous, 0) { 1 / (sine(480) + 1) + previous }; render 2ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = feedback(previous, 0) { 1 / (oscillators.sine(480) + 1) + previous }; render 2ms;",
     );
     let wav_path = output_path(&source, "runtime.wav");
     fs::write(&wav_path, b"original").expect("the existing output should be written");
@@ -801,13 +807,13 @@ fn spec_6_1_stage7a_module_runtime_error_preserves_existing_output() {
     let project = TempSource::new(
         "module-atomic",
         concat!(
-            "use \"lib.ln\" as lib; let zero = sine(0); ",
+            "use \"lib.ln\" as lib; use \"stdlib/oscillators.ln\" as oscillators; let zero = oscillators.sine(0); ",
             "let out = lib.run(1 / zero); render 1ms;"
         ),
     );
     fs::write(
         project.directory.join("lib.ln"),
-        "export let run = (frequency: Sig): Sig => sine(frequency);",
+        "use \"stdlib/oscillators.ln\" as oscillators; export let run = (frequency: Sig): Sig => oscillators.sine(frequency);",
     )
     .expect("the runtime module should be written");
     let output_path = project.directory.join("output.wav");
@@ -1028,7 +1034,10 @@ fn spec_6_2_stage7c1_unknown_stdlib_distinguishes_missing_and_local_conflict() {
 
 #[test]
 fn spec_9_stage7d_render_and_run_alias_have_identical_cli_contract() {
-    let source = TempSource::new("engine-alias", "let out = sine(480); render 1ms;");
+    let source = TempSource::new(
+        "engine-alias",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480); render 1ms;",
+    );
     let wav_path = output_path(&source, "alias.wav");
     let input = source.path().to_str().unwrap();
     let output = wav_path.to_str().unwrap();
@@ -1213,4 +1222,162 @@ fn spec_5_8_2_stage7e_play_rejects_unrepresentable_device_block_before_stream() 
     assert!(stdout(&output).is_empty());
     assert!(stderr(&output).contains("error[E4006]"));
     assert!(stderr(&output).contains("unsupported realtime output configuration"));
+}
+
+#[test]
+fn spec_9_stage7g6_embedded_source_matches_independent_native_pcm() {
+    use reference::native::{Noise, OnePoleLowpass, SawPolyblep, Sine, pan};
+
+    let source = TempSource::new(
+        "stage-07g-source",
+        include_str!("../fixtures/valid/stage-07g-source-migration.ln"),
+    );
+    let source_check = run(&["check", source.path().to_str().unwrap()]);
+    assert!(
+        source_check.status.success(),
+        "stderr: {}",
+        stderr(&source_check)
+    );
+
+    for block_size in ["1", "128"] {
+        let output = source.directory.join(format!("source-{block_size}.wav"));
+        let rendered = run(&[
+            "render",
+            source.path().to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(rendered.status.success(), "stderr: {}", stderr(&rendered));
+        assert!(stdout(&rendered).contains("samples: 960"));
+        let bytes = fs::read(output).unwrap();
+        assert_eq!(bytes.len(), 44 + 960 * 2 * 2);
+
+        let mut carrier = Sine::new();
+        let mut secondary = SawPolyblep::new();
+        let mut filter = OnePoleLowpass::new();
+        let mut noise = Noise::new(42);
+        for frame in 0..960 {
+            let carrier = carrier.next_sample(480.0, 48_000).unwrap();
+            let secondary = secondary.next_sample(240.0, 48_000).unwrap();
+            let mixed = carrier * 0.5 + secondary * 0.5;
+            let filtered = filter.next_sample(mixed, 480.0, 48_000).unwrap();
+            let textured = filtered + noise.next_sample() * 0.01;
+            let channels = pan(textured, 0.0).unwrap();
+            for (channel, expected) in channels.into_iter().enumerate() {
+                let offset = 44 + (frame * 2 + channel) * 2;
+                let actual = i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+                let expected = linen::render::quantize_pcm16(expected).unwrap();
+                assert_eq!(
+                    actual, expected,
+                    "block {block_size}, frame {frame}, channel {channel}"
+                );
+            }
+        }
+    }
+
+    let provider = TempSource::new(
+        "stage-07g6-removed-provider",
+        "use \"stdlib/native/oscillators.ln\" as removed; let out = 0; render 1ms;",
+    );
+    let missing = run(&["check", provider.path().to_str().unwrap()]);
+    assert_eq!(
+        missing.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr(&missing)
+    );
+    assert!(stderr(&missing).contains("error[E2201]"));
+
+    let native_stdlib = provider.directory.join("stdlib").join("native");
+    fs::create_dir_all(&native_stdlib).unwrap();
+    fs::write(
+        native_stdlib.join("oscillators.ln"),
+        "// removed local mirror\n",
+    )
+    .unwrap();
+    let conflict = run(&["check", provider.path().to_str().unwrap()]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(stderr(&conflict).contains("error[E2204]"));
+}
+
+#[test]
+fn spec_9_stage7g6_source_rbj_repeated_processes_match_independent_wav() {
+    let source = TempSource::new(
+        "stage-07g6-source-rbj",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; use \"stdlib/oscillators.ln\" as oscillators; ",
+            "let out = filters.biquad_lowpass(oscillators.sine(480), 1000, 0.75); render 20ms;"
+        ),
+    );
+    let mut expected = Vec::new();
+    linen::render::write_wav_header_with_channels(&mut expected, 48_000, 960, 1).unwrap();
+    let mut oscillator = reference::native::Sine::new();
+    let mut filter = reference::native::BiquadLowpass::new();
+    for _ in 0..960 {
+        let input = oscillator.next_sample(480.0, 48_000).unwrap();
+        let sample = filter.next_sample(input, 1_000.0, 0.75, 48_000).unwrap();
+        expected.extend_from_slice(&linen::render::quantize_pcm16(sample).unwrap().to_le_bytes());
+    }
+
+    for block_size in ["1", "128", "256"] {
+        let output_path = source.directory.join(format!("source-{block_size}.wav"));
+        let output = run(&[
+            "render",
+            source.path().to_str().unwrap(),
+            "--output",
+            output_path.to_str().unwrap(),
+            "--block-size",
+            block_size,
+        ]);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains("samples: 960"));
+        assert_eq!(
+            fs::read(output_path).unwrap(),
+            expected,
+            "block {block_size}"
+        );
+    }
+}
+
+#[test]
+fn spec_9_stage7g6_canonical_beep_and_unqualified_break_are_explicit() {
+    let canonical = TempSource::new(
+        "stage-07g6-canonical-beep",
+        include_str!("../fixtures/valid/stage-07g5/beep.ln"),
+    );
+    let legacy = TempSource::new(
+        "stage-07g6-unqualified-beep",
+        "let out = sine(440) * 0.1; render 2s;",
+    );
+    let check = run(&["check", canonical.path().to_str().unwrap()]);
+    assert!(check.status.success(), "stderr: {}", stderr(&check));
+    let fm_check = run(&["check", "fixtures/valid/stage-07g5/fm-building-blocks.ln"]);
+    assert!(fm_check.status.success(), "stderr: {}", stderr(&fm_check));
+    let legacy_check = run(&["check", legacy.path().to_str().unwrap()]);
+    assert_eq!(
+        legacy_check.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr(&legacy_check)
+    );
+    assert!(stderr(&legacy_check).contains("error[E2102]"));
+    assert!(stderr(&legacy_check).contains("sine"));
+
+    let (canonical_output, canonical_wav) = run_output(&canonical, "canonical.wav", &[]);
+    assert!(
+        canonical_output.status.success(),
+        "stderr: {}",
+        stderr(&canonical_output)
+    );
+    let canonical_bytes = fs::read(canonical_wav).expect("canonical Beep WAV must exist");
+    assert_eq!(canonical_bytes.len(), 44 + 96_000 * 2);
+    let mut sine = reference::native::Sine::new();
+    for frame in 0..96_000 {
+        let sample = sine.next_sample(440.0, 48_000).unwrap() * 0.1;
+        let offset = 44 + frame * 2;
+        let actual = i16::from_le_bytes([canonical_bytes[offset], canonical_bytes[offset + 1]]);
+        assert_eq!(actual, linen::render::quantize_pcm16(sample).unwrap());
+    }
 }

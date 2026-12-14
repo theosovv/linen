@@ -1,3 +1,5 @@
-let out = sine(0) / 0;
-let later = sine(1 / (sine(480) - 1));
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = oscillators.sine(0) / 0;
+let later = oscillators.sine(1 / (oscillators.sine(480) - 1));
 render 2ms;

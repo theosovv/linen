@@ -1,3 +1,5 @@
-let frequency = 1 / (phasor(12000) - 0.5);
-let out = sine(frequency);
+use "stdlib/oscillators.ln" as oscillators;
+
+let frequency = 1 / (oscillators.phasor(12000) - 0.5);
+let out = oscillators.sine(frequency);
 render 1ms;

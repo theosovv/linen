@@ -170,3 +170,77 @@
 - [x] FFT/WAV/MIDI/audio/VST/GUI остаются host/analysis concerns.
 
 Initial `gain`/`mix` acceptance и фактические debug/release counts зафиксированы в `stages/stage-07c-kernel-numeric-stdlib.md`.
+
+
+## 6. Результат migration 7G — 2026-12-12
+
+ADR 0030/0031 и SPEC 0.18.0 добавили typed `Sig64`/`U64`/`Bool`, width-specific math/conversions/select, phase и typed feedback. Фактический builtin inventory вырос с 15 до 37 descriptors: прежние IDs сохранены, общие numeric primitives добавлены после `DELAY`.
+
+Source modules `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln` и `stdlib/random.ln` реальны и имеют explicit native mirrors. Ниже `migrated` означает canonical source для новых public examples, а не удаление native. `retained native` сохраняет source alternative и native baseline. Таблица соответствует 21-repetition median benchmark на конечном working tree; positive percentages — source regression.
+
+| Primitive | Dual implementation | Решение и причина |
+|---|---|---|
+| `gain` | Source/native идентичны по primitive ops/resources/samples/PCM | **migrated**: VM −7.718%/+0.507%, end-to-end −9.292%/−0.610% для `None`/`Baseline` |
+| `mix` | Source/native bitwise; source alternative доступен | **retained native**: `None` VM 0.000%, end-to-end +6.747% > 5%; `Baseline` проходит (−14.836%/−12.209%) |
+| `pan` | Source/native bitwise | **retained native**: +292.250%/+202.273% VM и +207.361%/+146.064% end-to-end |
+| `sine` | Source/native bitwise по `f64` phase | **retained native**: +52.941%/+33.843% VM и +47.635%/+50.184% end-to-end |
+| `phasor` | Source/native bitwise | **retained native**: +6.338%/+17.535% VM и +7.247%/+11.905% end-to-end |
+| `saw` | Source/native bitwise | **retained native**: +142.412%/+188.995% VM и +111.856%/+125.444% end-to-end |
+| `square` | Source/native bitwise | **retained native**: +175.472%/+221.494% VM и +138.070%/+143.024% end-to-end |
+| `triangle` | Source/native bitwise | **retained native**: +342.806%/+335.745% VM и +244.286%/+278.489% end-to-end |
+| `saw_polyblep` | Source/native bitwise на correction boundaries | **retained native**: +1096.763%/+1109.883% VM и +814.814%/+910.381% end-to-end |
+| `square_polyblep` | Source/native bitwise, включая shifted rounding | **retained native**: +2009.788%/+2332.184% VM и +1708.402%/+1688.600% end-to-end |
+| `one_pole_lowpass` | Source/native bitwise impulse/endpoints и failed-frame reset | **retained native**: +494.786%/+575.000% VM и +414.432%/+470.483% end-to-end |
+| `biquad_lowpass` | Native baseline и mirror проверены | **deferred**: текущий single-slot typed feedback не даёт атомарного commit четырёх `f64` histories; unsafe source composition не добавляется |
+| `noise` | Source/native exact SplitMix64 streams/reset | **retained native**: +1061.909%/+918.122% VM и +643.939%/+641.983% end-to-end |
+| `stereo`, `delay`, output | Существующие Kernel contracts сохранены | **Kernel**: channel layout и bounded preallocated storage не являются source algorithm candidates |
+| Arithmetic/lift/output | Сохранены и дополнены typed banks | **Kernel**: general execution/numeric mechanics, не algorithm-specific migration |
+
+Compile и Engine creation измерялись отдельно от VM-only и `CompiledProgram → Engine → WAV`: source compile median составил 54.616–251.709 µs, native 7.123–11.874 µs; source create 2.374–10.686 µs, native 1.188–2.375 µs. Полный CSV с per-algorithm compile/create/resource counts воспроизводится `LINEN_MIGRATION_BENCH=1 cargo bench --bench migration --locked`.
+
+Все source alternatives сохраняют explicit A/B imports и independent acceptance. Native production paths, descriptors и old unqualified programs не удалены. RBJ может быть пересмотрен только после отдельного atomic multi-state contract либо оставлен native по этой причине.
+
+
+## 7. Corrective 7G.3 — RBJ candidate acceptance
+
+`SPEC.md` 0.21.0 и ADR 0038 заменяют historical RBJ deferral реальным dual implementation: `stdlib/filters.ln::biquad_lowpass` использует четыре `Sig64` histories и atomic record feedback. Native builtin и `stdlib/native/filters.ln` сохранены; old unqualified calls работают. Независимый test-only oracle находится в `test-support/reference/record.rs` и не вызывает production DSP.
+
+Source/native samples совпадают bitwise на impulse, high-Q long render и dynamic zero/Nyquist/above-Nyquist histories; independent transcendental comparison сохраняет прежний `2e-5 + 2e-5*abs(expected)` tolerance. Input/cutoff/q diagnostics, checked output/narrow, каждый failed history field, reset, partitions, repeated CLI processes, exact/over VM resources и zero steady-state allocations прошли.
+
+Working-tree benchmark 2026-12-13 на базе `d301ccb`, Linux x86_64, AMD Ryzen 9 7945HX, Rust 1.99.1, 48 kHz/128 frames, 5 warmup + 31 measured series:
+
+| Mode | Source VM µs/block | Native VM µs/block | Source E2E µs/200 ms | Native E2E µs/200 ms | Source/native VM |
+|---|---:|---:|---:|---:|---:|
+| `None` | 77.768 | 7.189 | 6359.193 | 594.839 | +981.806% |
+| `Baseline` | 71.730 | 5.649 | 5618.316 | 490.356 | +1169.787% |
+
+Source Baseline compile/create — 472.546/10.686 µs; absolute VM time — 2.689867% 128-frame block interval. Все 13 workloads прошли WAV parity. A/A RBJ превысил 5% (`None` VM 12.617%, `Baseline` E2E 7.192%), поэтому benchmark не является accepted same-source baseline. **Решение 7G.3: source candidate принят по correctness/resource gates, native RBJ retained canonical; canonical migration отложена в 7G.5, deletion — в 7G.6.**
+
+
+## 8. Corrective 7G.5 — canonical source migration
+
+`SPEC.md` 0.23.0 и ADR 0039 назначают canonical source все 13 algorithm candidates. Исторические `migrated`/`retained native`/`deferred` записи выше сохраняются как evidence соответствующих этапов. Новое решение не удаляет native implementations и не меняет old unqualified resolution до 7G.6.
+
+| Algorithm | Canonical implementation | Pre-7G.6 compatibility |
+|---|---|---|
+| `gain`, `mix`, `pan` | `stdlib/mixing.ln` | Native builtins и `stdlib/native/mixing.ln` сохранены |
+| `sine`, `phasor`, naive `saw`/`square`/`triangle`, PolyBLEP pair | `stdlib/oscillators.ln` | Native builtins и `stdlib/native/oscillators.ln` сохранены |
+| `one_pole_lowpass`, `biquad_lowpass` | `stdlib/filters.ln` | Native builtins и `stdlib/native/filters.ln` сохранены |
+| `noise` | `stdlib/random.ln` | Native builtin и `stdlib/native/random.ln` сохранены |
+
+Public canonical examples находятся в `fixtures/valid/stage-07g5/beep.ln` и `fixtures/valid/stage-07g5/fm-building-blocks.ln` и используют explicit imports. Старые fixtures остаются compatibility corpus и мигрируются per-fixture только в 7G.6.
+
+Legacy bytecode instructions поддерживаются общим `FrameKernelIr` lowering через `Phase`, scalar math/select/conversions и checked feedback без вызова production native DSP. Reference VM, safe experimental interpreter и Cranelift adapter сравниваются на одном legacy/canonical corpus. Backend defaults и target boundary описаны в `docs/execution.md`.
+
+При canonical migration исправлен source one-pole endpoint transition: при `cutoff >= Nyquist` output остаётся pass-through, а next history очищается. Source использует одно record-feedback field и terminal `step(output, next)`; regression проверяет Nyquist → interior transition против native и independent coefficient. Commit `a81a1f5b3b1133d684ad761988645779584f2727` подтверждает canonical correctness и первый accepted source baseline: supported Cranelift Engine p50/p95/p99 470.183/522.425/559.233 µs (`None`) и 471.365/497.486/560.414 µs (`Baseline`), offline 34.861/34.514 ms. Absolute budgets и все required Engine A/A пройдены. Aggregate improvement против source VM — 91.094/91.315%; native diagnostic ratios +28.880/+78.078% не достигают 5%. Migration VM benchmark имеет 13/13 parity, но только 6/26 valid A/A и отдельным baseline не является. Полные measurements и ограничения находятся в `stages/stage-07g5-production-execution-canonical-source.md`.
+
+
+## 9. Corrective 7G.6 — source-only Kernel и native deletion
+
+`SPEC.md` 0.24.0 и ADR 0034 реализуют сознательный explicit-import break. Algorithm descriptors, dedicated IR/bytecode instructions, VM states, legacy kernel expansion и production native DSP удалены. `stdlib/native/*.ln` больше не существует.
+
+Все 13 algorithms сохраняются только как canonical source в четырёх модулях из раздела 8. Независимые native transitions находятся в `test-support/reference/native.rs`; generated/stress oracles используют эти transitions без вызова production algorithm code. Старые unqualified names получают обычный `E2102` на callee.
+
+Kernel сохраняет arithmetic/conversions/math, compare/select/lazy select, `phase`/`phase_step`/`sample_rate`, bounded delay, scalar/record feedback, stereo/output и execution/resource mechanics. Core/CLI reference default и adapter target-based `Auto` сохранены.
+
+Функциональная приёмка: root debug/release по **555 tests**, adapter debug/release по **24 tests**, 0 failed/ignored. Clean commit-bound acceptance выполнен на `e0db04e39a14e97180014dd1177306ac9fd69f8a` с CPU affinity: supported Engine `None` p50/p95/p99 242.211/295.640/311.075 µs, offline 17.882 ms; `Baseline` 238.649/293.265/347.881 µs, offline 18.059 ms. Все required Engine A/A и absolute budgets пройдены. Относительно accepted `a81a1f5` median block/offline улучшились на 48.486/48.705% (`None`) и 49.371/47.676% (`Baseline`); same-source regression gate пройден, результат становится новым accepted source baseline. Полный report: `stages/stage-07g6-native-deletion-explicit-import.md`.

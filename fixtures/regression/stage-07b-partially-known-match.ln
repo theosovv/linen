@@ -1,3 +1,5 @@
+use "stdlib/random.ln" as random;
+
 type Inner = | X | Y;
 type Outer = | A { inner: Inner } | B;
 
@@ -5,7 +7,7 @@ let choose = (outer: Outer, seed: Float): Sig =>
   match outer {
     | A { inner: X } => 0,
     | A { inner: Y } => 1,
-    | B => noise(seed),
+    | B => random.noise(seed),
   };
 
 let wrap = (inner: Inner): Sig =>

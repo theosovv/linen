@@ -13,15 +13,22 @@ use linen::syntax::{
     TopDecl, TypeAnnotation, TypeDeclKind, TypeName, parse, parse_with_config,
 };
 use linen::{
-    CompileConfig, CompileError, CompileOutcome, CompiledProgram, Diagnostic, ErrorCode,
-    ModuleCompileError, ModuleCompileOutcome, RenderConfig, RenderError, SourceId, SourceMap,
-    SourceSpan, compile_modules, compile_with_config, render,
+    CompileConfig, CompiledProgram, Diagnostic, ErrorCode, ModuleCompileError,
+    ModuleCompileError as CompileError, ModuleCompileOutcome,
+    ModuleCompileOutcome as CompileOutcome, RenderConfig, RenderError, SourceId, SourceMap,
+    SourceSpan, compile_modules, render,
 };
 
 const SINGLE: &str = include_str!("../fixtures/valid/stage-07b-structured-single.ln");
 const ENTRY: &str = include_str!("../fixtures/valid/stage-07b/main.ln");
 const MODEL: &str = include_str!("../fixtures/valid/stage-07b/lib/model.ln");
 const LEVELS: &str = include_str!("../fixtures/valid/stage-07b/lib/levels.ln");
+
+macro_rules! oscillator_source {
+    ($body:literal) => {
+        concat!("use \"stdlib/oscillators.ln\" as oscillators;\n\n", $body)
+    };
+}
 
 fn source_id() -> SourceId {
     let mut sources = SourceMap::new();
@@ -37,7 +44,7 @@ fn identifier(name: &str) -> Identifier {
 }
 
 fn compile_with(source: &str, config: CompileConfig, block_size: usize) -> CompileOutcome {
-    compile_with_config(
+    common::compile_with_stdlib_config(
         "structured.ln",
         source,
         config,
@@ -46,7 +53,6 @@ fn compile_with(source: &str, config: CompileConfig, block_size: usize) -> Compi
             ..RenderConfig::default()
         },
     )
-    .expect("the render configuration is valid")
 }
 
 fn compile_ok(source: &str) -> CompiledProgram {
@@ -67,7 +73,7 @@ fn source_error_with(source: &str, config: CompileConfig) -> Diagnostic {
 }
 
 fn module_sources(reverse: bool) -> ModuleSourceSet {
-    let mut sources = ModuleSourceSet::new("main.ln", ENTRY).expect("the entry path is valid");
+    let mut sources = common::stdlib_sources("main.ln", ENTRY);
     let modules = if reverse {
         [("lib/model.ln", MODEL), ("lib/levels.ln", LEVELS)]
     } else {
@@ -111,11 +117,23 @@ fn module_error(sources: &ModuleSourceSet) -> Diagnostic {
 }
 
 fn one_module(entry: &str, library: &str) -> ModuleSourceSet {
-    let mut sources = ModuleSourceSet::new("main.ln", entry).expect("the entry path is valid");
+    let mut sources = common::stdlib_sources("main.ln", entry);
     sources
         .add_module("lib.ln", library)
         .expect("the library path is valid");
     sources
+}
+
+fn assert_sine_frequency_primary(diagnostic: &Diagnostic) {
+    let module = include_str!("../stdlib/oscillators.ln");
+    let start = module.find("sin64(phase(freq)").unwrap() + "sin64(phase(".len();
+    assert_primary_at(diagnostic, 1, start, "freq".len());
+}
+
+fn assert_random_seed_primary(diagnostic: &Diagnostic) {
+    let module = include_str!("../stdlib/random.ln");
+    let start = module.find("u64(seed)").unwrap() + "u64(".len();
+    assert_primary_at(diagnostic, 1, start, "seed".len());
 }
 
 fn assert_primary_at(diagnostic: &Diagnostic, source_index: usize, start: usize, length: usize) {
@@ -257,14 +275,19 @@ fn adr_0023_stack_parallel_reference_has_fixed_initial_vectors() {
 #[test]
 fn spec_4_6_type_parser_builds_variant_declarations_and_exact_spans() {
     let id = source_id();
-    let program = parse(SINGLE, id).expect("structured type declarations should parse");
+    let program = common::parse_module_program(SINGLE, id);
     let TopDecl::Type(declaration) = &program.declarations[0] else {
         panic!("the first declaration must be a type");
     };
     assert_eq!(declaration.name.name, "Wave");
+    let start = SINGLE.find("type Wave").unwrap();
     assert_eq!(
         declaration.span,
-        span(id, 0, SINGLE.find(';').expect("type semicolon") + 1)
+        span(
+            id,
+            start,
+            start + SINGLE[start..].find(';').expect("type semicolon") + 1
+        )
     );
     let TypeDeclKind::Variant(variants) = &declaration.kind else {
         panic!("Wave must be a variant type");
@@ -327,7 +350,7 @@ fn spec_4_6_match_parser_builds_patterns_arms_and_shorthand() {
     );
     assert_eq!(expression.span, span(id, 10, 35));
 
-    let program = parse(SINGLE, id).expect("the full structured fixture should parse");
+    let program = common::parse_module_program(SINGLE, id);
     let output = program
         .bindings()
         .into_iter()
@@ -548,7 +571,9 @@ fn spec_4_6_structured_malformed_inputs_have_exact_codes_and_spans() {
 
 #[test]
 fn spec_6_2_unknown_named_type_is_e2300_on_the_type_path() {
-    let source = "let run = (wave: Missing): Sig => sine(1); let out = run(Sine); render 1ms;";
+    let source = oscillator_source!(
+        "let run = (wave: Missing): Sig => oscillators.sine(1); let out = run(Sine); render 1ms;"
+    );
     let diagnostic = source_error(source);
     assert_eq!(diagnostic.code(), ErrorCode::UnknownType);
     common::assert_primary(source, &diagnostic, "Missing");
@@ -618,8 +643,7 @@ fn spec_4_6_duplicate_type_variant_and_pattern_bindings_use_e2000() {
 
 #[test]
 fn spec_4_6_private_types_in_exported_signatures_are_e2203() {
-    let library =
-        "type Hidden = { value: Float }; export let run = (value: Hidden): Sig => sine(1);";
+    let library = "use \"stdlib/oscillators.ln\" as oscillators; type Hidden = { value: Float }; export let run = (value: Hidden): Sig => oscillators.sine(1);";
     let entry = "use \"lib.ln\" as lib; let out = 1; render 1ms;";
     let diagnostic = module_error(&one_module(entry, library));
     assert_eq!(diagnostic.code(), ErrorCode::PrivateModuleMember);
@@ -627,7 +651,8 @@ fn spec_4_6_private_types_in_exported_signatures_are_e2203() {
     assert_primary_at(&diagnostic, 1, annotation, "Hidden".len());
     assert_eq!(diagnostic.secondary().len(), 1);
     assert_eq!(diagnostic.secondary()[0].span().source().index(), 1);
-    assert_eq!(diagnostic.secondary()[0].span().start(), 5);
+    let declaration = library.find("Hidden").unwrap();
+    assert_eq!(diagnostic.secondary()[0].span().start(), declaration);
 }
 
 #[test]
@@ -678,7 +703,9 @@ fn spec_4_6_nested_patterns_have_independent_exhaustiveness_vectors() {
 
 #[test]
 fn spec_4_6_match_result_promotion_and_mismatch_are_explicit() {
-    let source = "type Wave = | Sine | Saw; let wave = Sine; let out = match wave { | Sine => 0, | Saw => sine(480), }; render 1ms;";
+    let source = oscillator_source!(
+        "type Wave = | Sine | Saw; let wave = Sine; let out = match wave { | Sine => 0, | Saw => oscillators.sine(480), }; render 1ms;"
+    );
     let program = compile_ok(source);
     let output = program
         .typed
@@ -695,34 +722,39 @@ fn spec_4_6_match_result_promotion_and_mismatch_are_explicit() {
     ));
     assert!(matches!(
         arms[1].body.kind,
-        TypedExprKind::BuiltinCall { .. }
+        TypedExprKind::FunctionCall { .. }
     ));
 
-    let mismatch = "type Wave = | Sine | Saw; let wave = Sine; let out = match wave { | Sine => wave, | Saw => sine(480), }; render 1ms;";
+    let mismatch = oscillator_source!(
+        "type Wave = | Sine | Saw; let wave = Sine; let out = match wave { | Sine => wave, | Saw => oscillators.sine(480), }; render 1ms;"
+    );
     let diagnostic = source_error(mismatch);
     assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
-    common::assert_primary(mismatch, &diagnostic, "sine(480)");
+    common::assert_primary(mismatch, &diagnostic, "oscillators.sine(480)");
     assert_eq!(diagnostic.secondary().len(), 1);
 }
 
 #[test]
 fn spec_4_6_runtime_signal_scrutinee_is_rejected_as_type_mismatch() {
-    let source = "let out = match sine(1) { | _ => 0, }; render 1ms;";
+    let source =
+        oscillator_source!("let out = match oscillators.sine(1) { | _ => 0, }; render 1ms;");
     let diagnostic = source_error(source);
     assert_eq!(diagnostic.code(), ErrorCode::TypeMismatch);
-    common::assert_primary(source, &diagnostic, "sine(1)");
+    common::assert_primary(source, &diagnostic, "oscillators.sine(1)");
 }
 
 #[test]
 fn spec_4_6_only_selected_arm_creates_nodes_state_and_runtime_errors() {
-    let source = "type Choice = | Chosen | Other; let choice = Chosen; let zero = sine(0); let out = match choice { | Chosen => sine(480), | Other => sine(1 / zero), }; render 1ms;";
+    let source = oscillator_source!(
+        "type Choice = | Chosen | Other; let choice = Chosen; let zero = oscillators.sine(0); let out = match choice { | Chosen => oscillators.sine(480), | Other => oscillators.sine(1 / zero), }; render 1ms;"
+    );
     let program = compile_ok(source);
     assert_eq!(
         program
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         2
     );
@@ -731,7 +763,9 @@ fn spec_4_6_only_selected_arm_creates_nodes_state_and_runtime_errors() {
 
 #[test]
 fn spec_4_6_match_scrutinee_preserves_eager_unused_signal_fields() {
-    let source = "type Config = { level: Sig }; let zero = sine(0); let config = Config { level: sine(1 / zero) }; let out = match config { | Config { level: _ } => 1, }; render 1ms;";
+    let source = oscillator_source!(
+        "type Config = { level: Sig }; let zero = oscillators.sine(0); let config = Config { level: oscillators.sine(1 / zero) }; let out = match config { | Config { level: _ } => 1, }; render 1ms;"
+    );
     let program = compile_ok(source);
     let error = render(&program, &mut Vec::new()).expect_err("the unused field must remain eager");
     let RenderError::Diagnostic(diagnostic) = error else {
@@ -739,19 +773,21 @@ fn spec_4_6_match_scrutinee_preserves_eager_unused_signal_fields() {
     };
     assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(diagnostic.sample_index(), Some(0));
-    common::assert_primary(source, &diagnostic, "1 / zero");
+    assert_sine_frequency_primary(&diagnostic);
 }
 
 #[test]
 fn spec_4_6_structured_function_calls_keep_fresh_selected_state() {
-    let source = "type Choice = | One; let choose = (choice: Choice): Sig => match choice { | One => sine(480), }; let out = choose(One) + choose(One); render 1ms;";
+    let source = oscillator_source!(
+        "type Choice = | One; let choose = (choice: Choice): Sig => match choice { | One => oscillators.sine(480), }; let out = choose(One) + choose(One); render 1ms;"
+    );
     let program = compile_ok(source);
     assert_eq!(
         program
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         2
     );
@@ -770,7 +806,7 @@ fn spec_9_stage7b_single_file_fixture_selects_analytic_pulse_graph() {
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         1
     );
@@ -785,7 +821,7 @@ fn spec_9_stage7b_operator_algorithm_fixture_builds_stack_and_parallel() {
             .ir
             .nodes
             .iter()
-            .filter(|node| matches!(node.op, NodeOp::Sine(_)))
+            .filter(|node| matches!(node.op, NodeOp::Phase(_)))
             .count(),
         4
     );
@@ -816,7 +852,7 @@ fn spec_4_6_type_only_import_does_not_instantiate_module_state() {
             .ir
             .nodes
             .iter()
-            .any(|node| matches!(node.op, NodeOp::Sine(_)))
+            .any(|node| matches!(node.op, NodeOp::Phase(_)))
     );
     assert_eq!(common::vm_values(&program), vec![1.0; 48]);
 }
@@ -1056,7 +1092,9 @@ fn spec_4_6_empty_records_construct_and_match_without_runtime_nodes() {
 
 #[test]
 fn spec_4_6_field_access_receiver_preserves_eager_unprojected_fields() {
-    let source = "type Config = { chosen: Sig, unused: Sig }; let zero = sine(0); let config = Config { chosen: 1, unused: sine(1 / zero) }; let out = config.chosen; render 1ms;";
+    let source = oscillator_source!(
+        "type Config = { chosen: Sig, unused: Sig }; let zero = oscillators.sine(0); let config = Config { chosen: 1, unused: oscillators.sine(1 / zero) }; let out = config.chosen; render 1ms;"
+    );
     let program = compile_ok(source);
     let error =
         render(&program, &mut Vec::new()).expect_err("the unprojected field must remain eager");
@@ -1065,7 +1103,7 @@ fn spec_4_6_field_access_receiver_preserves_eager_unprojected_fields() {
     };
     assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
     assert_eq!(diagnostic.sample_index(), Some(0));
-    common::assert_primary(source, &diagnostic, "1 / zero");
+    assert_sine_frequency_primary(&diagnostic);
 }
 
 #[test]
@@ -1081,9 +1119,9 @@ fn spec_4_6_regression_nonselected_arm_checks_only_source_independent_errors() {
     let source = include_str!("../fixtures/regression/stage-07b-nonselected-static-error.ln");
     let diagnostic = source_error(source);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    common::assert_primary(source, &diagnostic, "-1");
+    assert_random_seed_primary(&diagnostic);
 
-    let argument_dependent = "type Choice = | A | B; let choose = (choice: Choice, seed: Float): Sig => match choice { | A => 0, | B => noise(seed), }; let out = choose(A, -1); render 1ms;";
+    let argument_dependent = "use \"stdlib/random.ln\" as random; type Choice = | A | B; let choose = (choice: Choice, seed: Float): Sig => match choice { | A => 0, | B => random.noise(seed), }; let out = choose(A, -1); render 1ms;";
     let program = compile_ok(argument_dependent);
     assert_eq!(common::vm_values(&program), vec![0.0; 48]);
 }
@@ -1093,7 +1131,7 @@ fn spec_4_6_regression_nested_generic_arm_checks_static_errors() {
     let source = include_str!("../fixtures/regression/stage-07b-nested-generic-static-error.ln");
     let diagnostic = source_error(source);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    common::assert_primary(source, &diagnostic, "-1");
+    assert_random_seed_primary(&diagnostic);
 }
 
 #[test]
@@ -1120,7 +1158,7 @@ fn spec_4_6_regression_partially_known_match_prunes_only_proven_mismatch() {
                 .ir
                 .nodes
                 .iter()
-                .any(|node| matches!(node.op, NodeOp::Noise { .. }))
+                .any(|node| matches!(node.op, NodeOp::FeedbackRead { .. }))
         );
         assert_eq!(program.bytecode.state_count, 0);
     }
@@ -1128,12 +1166,20 @@ fn spec_4_6_regression_partially_known_match_prunes_only_proven_mismatch() {
     let direct_b = source.replacen("let out = wrap(X);", "let out = choose(B, -1);", 1);
     let diagnostic = source_error(&direct_b);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    let seed = direct_b.find("noise(seed)").unwrap() + "noise(".len();
-    assert_primary_at(&diagnostic, 0, seed, "seed".len());
-    assert_eq!(diagnostic.secondary().len(), 1);
-    let call = direct_b.rfind("choose(B, -1)").unwrap();
+    assert_random_seed_primary(&diagnostic);
+    assert_eq!(diagnostic.secondary().len(), 2);
+    let canonical_call = direct_b.find("random.noise(seed)").unwrap();
     assert_eq!(
         diagnostic.secondary()[0].span(),
+        span(
+            source_id(),
+            canonical_call,
+            canonical_call + "random.noise(seed)".len()
+        )
+    );
+    let call = direct_b.rfind("choose(B, -1)").unwrap();
+    assert_eq!(
+        diagnostic.secondary()[1].span(),
         span(source_id(), call, call + "choose(B, -1)".len())
     );
 }
@@ -1141,6 +1187,7 @@ fn spec_4_6_regression_partially_known_match_prunes_only_proven_mismatch() {
 #[test]
 fn spec_4_6_regression_partially_known_match_preserves_deep_constraints() {
     let source = concat!(
+        "use \"stdlib/random.ln\" as random; ",
         "type Leaf = | X | Y; ",
         "type Middle = | P { leaf: Leaf } | Q; ",
         "type Outer = | A { middle: Middle } | B; ",
@@ -1148,7 +1195,7 @@ fn spec_4_6_regression_partially_known_match_preserves_deep_constraints() {
         "| A { middle: P { leaf: X } } => 0, ",
         "| A { middle: P { leaf: Y } } => 1, ",
         "| A { middle: Q } => 2, ",
-        "| B => noise(seed), }; ",
+        "| B => random.noise(seed), }; ",
         "let wrap = (leaf: Leaf): Sig => ",
         "choose(A { middle: P { leaf: leaf } }, -1); ",
         "let out = wrap(X); render 1ms;"
@@ -1164,12 +1211,13 @@ fn spec_4_6_regression_partially_known_match_preserves_deep_constraints() {
 #[test]
 fn spec_4_6_regression_partially_known_match_binding_retains_known_constructor() {
     let source = concat!(
+        "use \"stdlib/random.ln\" as random; ",
         "type Inner = | X | Y; type Outer = | A { inner: Inner } | B; ",
         "let choose = (outer: Outer, seed: Float): Sig => match outer { ",
         "| A { inner: X } => 0, ",
         "| other => match other { ",
         "| A { inner: Y } => 1, ",
-        "| B => noise(seed), ",
+        "| B => random.noise(seed), ",
         "| _ => 0, }, }; ",
         "let wrap = (inner: Inner): Sig => choose(A { inner: inner }, -1); ",
         "let out = wrap(X); render 1ms;"
@@ -1185,17 +1233,18 @@ fn spec_4_6_regression_partially_known_match_binding_retains_known_constructor()
 #[test]
 fn spec_4_6_regression_partially_known_match_keeps_reachable_and_static_errors() {
     let source = include_str!("../fixtures/regression/stage-07b-partially-known-match.ln");
-    let reachable = source.replace("| A { inner: Y } => 1,", "| A { inner: Y } => noise(seed),");
+    let reachable = source.replace(
+        "| A { inner: Y } => 1,",
+        "| A { inner: Y } => random.noise(seed),",
+    );
     let diagnostic = source_error(&reachable);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    let seed = reachable.find("noise(seed)").unwrap() + "noise(".len();
-    assert_primary_at(&diagnostic, 0, seed, "seed".len());
+    assert_random_seed_primary(&diagnostic);
 
     let source_independent = source.replace("noise(seed)", "noise(-1)");
     let diagnostic = source_error(&source_independent);
     assert_eq!(diagnostic.code(), ErrorCode::InvalidNoiseSeed);
-    let invalid = source_independent.find("noise(-1)").unwrap() + "noise(".len();
-    assert_primary_at(&diagnostic, 0, invalid, "-1".len());
+    assert_random_seed_primary(&diagnostic);
 }
 
 #[test]

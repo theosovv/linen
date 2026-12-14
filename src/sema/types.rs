@@ -50,6 +50,9 @@ impl EvalValue {
 pub enum Type {
     Float,
     Sig,
+    Sig64,
+    U64,
+    Bool,
     Stereo,
     Record(TypeId),
     Variant(TypeId),
@@ -124,21 +127,33 @@ impl FunctionId {
 pub struct BuiltinId(usize);
 
 impl BuiltinId {
-    pub const SINE: Self = Self(0);
-    pub const PHASOR: Self = Self(1);
-    pub const SAW: Self = Self(2);
-    pub const SQUARE: Self = Self(3);
-    pub const TRIANGLE: Self = Self(4);
-    pub const GAIN: Self = Self(5);
-    pub const MIX: Self = Self(6);
-    pub const STEREO: Self = Self(7);
-    pub const PAN: Self = Self(8);
-    pub const NOISE: Self = Self(9);
-    pub const SAW_POLYBLEP: Self = Self(10);
-    pub const SQUARE_POLYBLEP: Self = Self(11);
-    pub const ONE_POLE_LOWPASS: Self = Self(12);
-    pub const BIQUAD_LOWPASS: Self = Self(13);
-    pub const DELAY: Self = Self(14);
+    pub const STEREO: Self = Self(0);
+    pub const DELAY: Self = Self(1);
+    pub const WIDE: Self = Self(2);
+    pub const NARROW: Self = Self(3);
+    pub const NARROW_U64: Self = Self(4);
+    pub const U64: Self = Self(5);
+    pub const SAMPLE_RATE: Self = Self(6);
+    pub const ENSURE_FINITE32: Self = Self(7);
+    pub const ENSURE_FINITE64: Self = Self(8);
+    pub const SIN32: Self = Self(9);
+    pub const COS32: Self = Self(10);
+    pub const MIN32: Self = Self(11);
+    pub const MAX32: Self = Self(12);
+    pub const SIN64: Self = Self(13);
+    pub const COS64: Self = Self(14);
+    pub const EXP64: Self = Self(15);
+    pub const ABS64: Self = Self(16);
+    pub const MIN64: Self = Self(17);
+    pub const MAX64: Self = Self(18);
+    pub const PHASE: Self = Self(19);
+    pub const PHASE_STEP: Self = Self(20);
+    pub const SELECT32: Self = Self(21);
+    pub const SELECT64: Self = Self(22);
+    pub const SELECT_U64: Self = Self(23);
+    pub const LAZY_SELECT32: Self = Self(24);
+    pub const LAZY_SELECT64: Self = Self(25);
+    pub const LAZY_SELECT_U64: Self = Self(26);
 
     pub const fn index(self) -> usize {
         self.0
@@ -391,6 +406,8 @@ pub enum TypedPatternKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedExprKind {
     Number(f64),
+    Bool(bool),
+    U64(u64),
     Identifier {
         id: BindingId,
         identifier: Identifier,
@@ -420,11 +437,24 @@ pub enum TypedExprKind {
         result: Box<TypedExpr>,
     },
     LiftFloatToSig(Box<TypedExpr>),
+    LiftFloatToSig64(Box<TypedExpr>),
     Feedback {
         id: BindingId,
         name: Identifier,
         initial: Box<TypedExpr>,
         body: Box<TypedExpr>,
+    },
+    RecordFeedback {
+        id: BindingId,
+        name: Identifier,
+        record: TypeId,
+        fields: Vec<TypedFieldDecl>,
+        initial: Box<TypedExpr>,
+        body: Box<TypedExpr>,
+    },
+    Step {
+        output: Box<TypedExpr>,
+        next: Box<TypedExpr>,
     },
     Record {
         record: TypeId,

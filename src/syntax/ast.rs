@@ -173,6 +173,9 @@ pub struct TypeAnnotation {
 pub enum TypeName {
     Float,
     Sig,
+    Sig64,
+    U64,
+    Bool,
     Stereo,
     Named(Identifier),
 }
@@ -266,7 +269,10 @@ impl Expr {
 
     pub(crate) fn kind_depth(kind: &ExprKind) -> Option<usize> {
         let maximum_child = match kind {
-            ExprKind::Number(_) | ExprKind::Identifier(_) => return Some(0),
+            ExprKind::Number(_)
+            | ExprKind::Bool(_)
+            | ExprKind::U64(_)
+            | ExprKind::Identifier(_) => return Some(0),
             ExprKind::Call { arguments, .. } => {
                 arguments.iter().map(Self::depth).max().unwrap_or(0)
             }
@@ -299,6 +305,8 @@ impl Expr {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Number(f64),
+    Bool(bool),
+    U64(u64),
     Identifier(Identifier),
     Call {
         callee: Identifier,
@@ -320,6 +328,7 @@ pub enum ExprKind {
     },
     Feedback {
         name: Identifier,
+        binder_annotation: Option<TypeAnnotation>,
         initial: Box<Expr>,
         body: Box<Expr>,
     },
@@ -344,4 +353,13 @@ pub enum BinaryOp {
     Subtract,
     Multiply,
     Divide,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    EqualEqual,
+    NotEqual,
+    Xor,
+    ShiftLeft,
+    ShiftRight,
 }

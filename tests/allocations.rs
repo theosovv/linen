@@ -1,5 +1,7 @@
 #![allow(unsafe_code)]
 
+mod common;
+
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
 use std::hint::black_box;
@@ -10,10 +12,35 @@ use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, CompileError, Engine, EngineConfig, EngineRuntimeError, ErrorCode,
-    RealtimeCallback, RenderConfig, compile, compile_executable, compile_modules,
-    compile_with_config, create_vm,
+    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, ExecutableProgram,
+    ModuleCompileError as CompileError, ModuleCompileOutcome, RealtimeCallback, RenderConfig,
+    RenderConfigError, compile_modules, create_vm,
 };
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
+
+fn compile_with_config(
+    logical_name: &str,
+    source: &str,
+    config: CompileConfig,
+    render_config: RenderConfig,
+) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib_config(
+        logical_name,
+        source,
+        config,
+        render_config,
+    ))
+}
+
+fn compile_executable(
+    source: &str,
+    config: RenderConfig,
+) -> Result<ModuleCompileOutcome<ExecutableProgram>, RenderConfigError> {
+    Ok(common::compile_executable_with_stdlib(source, config))
+}
 
 struct CountingAllocator;
 
@@ -103,6 +130,18 @@ fn exercise_vm(
         vm.render_into(&mut block[..length])?;
     }
     vm.reset();
+    Ok(())
+}
+
+fn exercise_kernel(
+    kernel: &mut linen::kernel::FrameKernel,
+    block: &mut [f32],
+    lengths: &[usize],
+) -> Result<(), linen::kernel::KernelRuntimeError> {
+    for &length in lengths {
+        kernel.render_into(&mut block[..length])?;
+    }
+    kernel.reset();
     Ok(())
 }
 
@@ -196,6 +235,9 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         ],
         scalar_register_count: 2,
         audio_register_count: 6,
+        wide_register_count: 0,
+        word_register_count: 0,
+        predicate_register_count: 0,
         state_count: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
@@ -341,6 +383,12 @@ fn spec_10_1_stdlib_mixing_render_and_reset_have_zero_steady_state_allocations()
     sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .expect("the stdlib module path is valid and unique");
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        )
+        .unwrap();
     let program = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
         .expect("the default config is valid")
         .result
@@ -418,7 +466,7 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
     let _guard = test_lock();
     let program = Arc::new(
         compile_executable(
-            "let out = stereo(sine(480) * 0.5, 0.25); render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = stereo(oscillators.sine(480) * 0.5, 0.25); render 1ms;",
             RenderConfig::default(),
         )
         .unwrap()
@@ -471,7 +519,7 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
 
     let failing = Arc::new(
         compile_executable(
-            "let out = sine(480) / 0; render 1ms;",
+            "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(480) / 0; render 1ms;",
             RenderConfig::default(),
         )
         .unwrap()
@@ -497,4 +545,151 @@ fn spec_10_1_stage7e_owned_callback_creation_render_reset_and_errors_are_separat
         error_measurement.after - error_measurement.before
     );
     assert_eq!(failing_monitor.stats(), linen::CallbackStats::default());
+}
+
+#[test]
+fn spec_10_1_stage7g_typed_source_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../fixtures/valid/stage-07g-source-migration.ln"),
+    )
+    .unwrap();
+    for (path, source) in [
+        ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../stdlib/oscillators.ln"),
+        ),
+        ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
+        ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
+    ] {
+        sources.add_module(path, source).unwrap();
+    }
+    let program = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("the stage-7G allocation fixture must compile");
+    let mut vm = create_vm(&program).unwrap();
+    let mut block = vec![0.0; program.config.block_size * program.bytecode.output.channels()];
+    let lengths = [1, 7, 2, 128, 3, 0].map(|frames| frames * 2);
+
+    exercise_vm(&mut vm, &mut block, &lengths).expect("stage-7G warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G typed source", measurement);
+}
+
+#[test]
+fn spec_10_1_stage7g3_record_feedback_and_source_rbj_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let record = compile(
+        concat!(
+            "type State = { x1: Sig64, x2: Sig64 }; ",
+            "let out = narrow(feedback(previous: State, State { x1: 0, x2: 0 }) { ",
+            "step(previous.x1 + 1, State { x1: previous.x1 + 1, x2: previous.x2 + 1 }) ",
+            "}); render 1ms;"
+        ),
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("record feedback allocation source must compile");
+    let mut vm = create_vm(&record).unwrap();
+    let mut block = vec![0.0; record.config.block_size];
+    let lengths = [1, 7, 2, 128, 3, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("record feedback warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G.3 record feedback", measurement);
+
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; ",
+            "let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;"
+        ),
+    )
+    .unwrap();
+    sources
+        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
+        .unwrap();
+    let rbj = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("source RBJ allocation source must compile");
+    let mut vm = create_vm(&rbj).unwrap();
+    let mut block = vec![0.0; rbj.config.block_size];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("source RBJ warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("stage-7G.3 source RBJ", measurement);
+}
+
+#[test]
+fn spec_10_1_stage7g4_safe_kernel_render_error_and_reset_have_zero_allocations() {
+    use linen::kernel::{FrameKernel, FrameKernelIr};
+    use linen::vm::VmConfig;
+
+    let _guard = test_lock();
+    let record = compile(
+        concat!(
+            "type State = { x1: Sig64, x2: Sig64 }; ",
+            "let out = narrow(feedback(previous: State, State { x1: 0, x2: 0 }) { ",
+            "step(previous.x1 + 1, State { x1: previous.x1 + 1, x2: previous.x2 + 1 }) ",
+            "}); render 1ms;"
+        ),
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("kernel record source must compile");
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        concat!(
+            "use \"stdlib/filters.ln\" as filters; ",
+            "let out = filters.biquad_lowpass(0.5, 480, 0.707); render 1ms;"
+        ),
+    )
+    .unwrap();
+    sources
+        .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
+        .unwrap();
+    let rbj = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
+        .unwrap()
+        .result
+        .expect("kernel RBJ source must compile");
+    let lengths = [1, 7, 2, 128, 3, 0];
+
+    for (label, program) in [("kernel record", record), ("kernel RBJ", rbj)] {
+        let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+        let mut kernel = FrameKernel::new(&ir, VmConfig::default()).unwrap();
+        let mut block = vec![0.0; program.config.block_size];
+        exercise_kernel(&mut kernel, &mut block, &lengths).expect("kernel warm-up must succeed");
+        let measurement = measure(|| exercise_kernel(&mut kernel, &mut block, &lengths));
+        assert_eq!(
+            measurement.after, measurement.before,
+            "{label}: steady-state allocated; before={}, after={}",
+            measurement.before, measurement.after
+        );
+        measurement
+            .result
+            .expect("kernel measured render must succeed");
+    }
+
+    let failing = compile(
+        "let value = narrow(0) / narrow(0); let out = ensure_finite32(value); render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&failing.bytecode).unwrap();
+    let mut kernel = FrameKernel::new(&ir, VmConfig::default()).unwrap();
+    let mut sample = [0.0];
+    kernel.render_into(&mut sample).unwrap_err();
+    kernel.reset();
+    let measurement = measure(|| {
+        kernel.render_into(&mut sample).unwrap_err();
+        kernel.render_into(&mut []).unwrap_err();
+        kernel.reset();
+    });
+    assert_eq!(measurement.after, measurement.before);
 }

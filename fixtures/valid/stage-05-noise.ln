@@ -1,4 +1,6 @@
-let left = noise(0);
-let right = noise(1);
+use "stdlib/random.ln" as random;
+
+let left = random.noise(0);
+let right = random.noise(1);
 let out = stereo(left, right);
 render 1ms;

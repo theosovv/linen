@@ -1,3 +1,5 @@
+use "stdlib/oscillators.ln" as oscillators;
+
 type Wave =
   | Sine
   | Saw
@@ -5,8 +7,8 @@ type Wave =
 
 let wave = Pulse { duty: 0.5 };
 let out = match wave {
-  | Sine => sine(480),
-  | Saw => saw(480),
-  | Pulse { duty } => sine(480 * duty),
+  | Sine => oscillators.sine(480),
+  | Saw => oscillators.saw(480),
+  | Pulse { duty } => oscillators.sine(480 * duty),
 };
 render 1ms;

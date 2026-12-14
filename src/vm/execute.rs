@@ -2,12 +2,12 @@ use std::{error::Error, fmt, sync::Arc};
 
 use crate::{
     bytecode::{
-        self, BinaryOp, Bytecode, BytecodeVerifyError, Instruction, Operand, OutputLayout, StateId,
+        self, BinaryOp, Bytecode, BytecodeVerifyError, FeedbackInitial, FeedbackOperand,
+        GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout, StateId,
+        UnaryMathOp,
     },
-    dsp::{
-        self, BiquadLowpass, Delay, Feedback, Noise, OnePoleLowpass, Phasor, Saw, SawPolyblep,
-        Sine, Square, SquarePolyblep, Triangle,
-    },
+    dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
+    ir::{CompareOp, WordOp},
 };
 
 use super::{VmConfig, VmConfigError, state::NodeState};
@@ -37,6 +37,9 @@ pub struct Vm<'program> {
     config: VmConfig,
     scalar_registers: Vec<f64>,
     audio_registers: Vec<Vec<f32>>,
+    wide_registers: Vec<Vec<f64>>,
+    word_registers: Vec<Vec<u64>>,
+    predicate_registers: Vec<Vec<bool>>,
     states: Vec<Option<NodeState>>,
     sample_index: u64,
     poisoned: bool,
@@ -110,6 +113,10 @@ pub enum VmRuntimeError {
         instruction: usize,
         sample_index: u64,
     },
+    NonFiniteValue {
+        instruction: usize,
+        sample_index: u64,
+    },
     NonFiniteState {
         instruction: usize,
         state: StateId,
@@ -138,6 +145,149 @@ fn operand_at(
     match operand {
         Operand::Scalar(register) => scalar_registers[register.index()] as f32,
         Operand::Audio(register) => audio_registers[register.index()][sample_offset],
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GroupValue {
+    Scalar(f64),
+    Audio(f32),
+    Wide(f64),
+    Word(u64),
+    Predicate(bool),
+}
+
+struct LazyRuntime<'a> {
+    scalar_registers: &'a mut [f64],
+    audio_registers: &'a mut [Vec<f32>],
+    wide_registers: &'a mut [Vec<f64>],
+    word_registers: &'a mut [Vec<u64>],
+    predicate_registers: &'a mut [Vec<bool>],
+    sample_rate: u32,
+}
+
+fn group_read(
+    runtime: &LazyRuntime<'_>,
+    operand: GroupOperand,
+    sample_offset: usize,
+) -> GroupValue {
+    match operand {
+        GroupOperand::Scalar(register) => {
+            GroupValue::Scalar(runtime.scalar_registers[register.index()])
+        }
+        GroupOperand::Audio(register) => {
+            GroupValue::Audio(runtime.audio_registers[register.index()][sample_offset])
+        }
+        GroupOperand::Wide(register) => {
+            GroupValue::Wide(runtime.wide_registers[register.index()][sample_offset])
+        }
+        GroupOperand::Word(register) => {
+            GroupValue::Word(runtime.word_registers[register.index()][sample_offset])
+        }
+        GroupOperand::Predicate(register) => {
+            GroupValue::Predicate(runtime.predicate_registers[register.index()][sample_offset])
+        }
+    }
+}
+
+fn feedback_read(
+    runtime: &LazyRuntime<'_>,
+    operand: FeedbackOperand,
+    sample_offset: usize,
+) -> GroupValue {
+    match operand {
+        FeedbackOperand::Audio(operand) => GroupValue::Audio(operand_at(
+            operand,
+            sample_offset,
+            runtime.scalar_registers,
+            runtime.audio_registers,
+        )),
+        FeedbackOperand::Wide(register) => {
+            group_read(runtime, GroupOperand::Wide(register), sample_offset)
+        }
+        FeedbackOperand::Word(register) => {
+            group_read(runtime, GroupOperand::Word(register), sample_offset)
+        }
+        FeedbackOperand::Predicate(register) => {
+            group_read(runtime, GroupOperand::Predicate(register), sample_offset)
+        }
+    }
+}
+
+fn group_value_is_nonfinite(value: GroupValue) -> bool {
+    match value {
+        GroupValue::Scalar(value) | GroupValue::Wide(value) => !value.is_finite(),
+        GroupValue::Audio(value) => !value.is_finite(),
+        GroupValue::Word(_) | GroupValue::Predicate(_) => false,
+    }
+}
+
+fn group_write(
+    runtime: &mut LazyRuntime<'_>,
+    operand: GroupOperand,
+    sample_offset: usize,
+    value: GroupValue,
+) {
+    match (operand, value) {
+        (GroupOperand::Scalar(register), GroupValue::Scalar(value)) => {
+            runtime.scalar_registers[register.index()] = value;
+        }
+        (GroupOperand::Audio(register), GroupValue::Audio(value)) => {
+            runtime.audio_registers[register.index()][sample_offset] = value;
+        }
+        (GroupOperand::Wide(register), GroupValue::Wide(value)) => {
+            runtime.wide_registers[register.index()][sample_offset] = value;
+        }
+        (GroupOperand::Word(register), GroupValue::Word(value)) => {
+            runtime.word_registers[register.index()][sample_offset] = value;
+        }
+        (GroupOperand::Predicate(register), GroupValue::Predicate(value)) => {
+            runtime.predicate_registers[register.index()][sample_offset] = value;
+        }
+        _ => panic!("verified lazy output type must match its destination"),
+    }
+}
+
+fn compare_values<T: PartialEq + PartialOrd>(op: CompareOp, left: T, right: T) -> bool {
+    match op {
+        CompareOp::Less => left < right,
+        CompareOp::LessEqual => left <= right,
+        CompareOp::Greater => left > right,
+        CompareOp::GreaterEqual => left >= right,
+        CompareOp::EqualEqual => left == right,
+        CompareOp::NotEqual => left != right,
+    }
+}
+
+fn unary_math_f32(op: UnaryMathOp, value: f32) -> f32 {
+    match op {
+        UnaryMathOp::Sin => value.sin(),
+        UnaryMathOp::Cos => value.cos(),
+        UnaryMathOp::Exp => value.exp(),
+        UnaryMathOp::Abs => value.abs(),
+    }
+}
+
+fn unary_math_f64(op: UnaryMathOp, value: f64) -> f64 {
+    match op {
+        UnaryMathOp::Sin => value.sin(),
+        UnaryMathOp::Cos => value.cos(),
+        UnaryMathOp::Exp => value.exp(),
+        UnaryMathOp::Abs => value.abs(),
+    }
+}
+
+fn min_max_f32(op: MinMaxOp, left: f32, right: f32) -> f32 {
+    match op {
+        MinMaxOp::Min => left.min(right),
+        MinMaxOp::Max => left.max(right),
+    }
+}
+
+fn min_max_f64(op: MinMaxOp, left: f64, right: f64) -> f64 {
+    match op {
+        MinMaxOp::Min => left.min(right),
+        MinMaxOp::Max => left.max(right),
     }
 }
 
@@ -180,12 +330,34 @@ impl<'program> Vm<'program> {
             checked_allocation_bytes(program.audio_register_count, audio_buffer_bytes)?;
         let audio_header_bytes =
             checked_allocation_bytes(program.audio_register_count, size_of::<Vec<f32>>())?;
+        let wide_buffer_bytes = checked_allocation_bytes(config.block_size, size_of::<f64>())?;
+        let wide_payload_bytes =
+            checked_allocation_bytes(program.wide_register_count, wide_buffer_bytes)?;
+        let wide_header_bytes =
+            checked_allocation_bytes(program.wide_register_count, size_of::<Vec<f64>>())?;
+        let word_buffer_bytes = checked_allocation_bytes(config.block_size, size_of::<u64>())?;
+        let word_payload_bytes =
+            checked_allocation_bytes(program.word_register_count, word_buffer_bytes)?;
+        let word_header_bytes =
+            checked_allocation_bytes(program.word_register_count, size_of::<Vec<u64>>())?;
+        let predicate_buffer_bytes =
+            checked_allocation_bytes(config.block_size, size_of::<bool>())?;
+        let predicate_payload_bytes =
+            checked_allocation_bytes(program.predicate_register_count, predicate_buffer_bytes)?;
+        let predicate_header_bytes =
+            checked_allocation_bytes(program.predicate_register_count, size_of::<Vec<bool>>())?;
         let state_bytes =
             checked_allocation_bytes(program.state_count, size_of::<Option<NodeState>>())?;
         let vm_memory_bytes = [
             scalar_bytes,
             audio_payload_bytes,
             audio_header_bytes,
+            wide_payload_bytes,
+            wide_header_bytes,
+            word_payload_bytes,
+            word_header_bytes,
+            predicate_payload_bytes,
+            predicate_header_bytes,
             state_bytes,
         ]
         .into_iter()
@@ -225,46 +397,58 @@ impl<'program> Vm<'program> {
         for _ in 0..program.audio_register_count {
             audio_registers.push(vec![0.0; config.block_size]);
         }
+        let mut wide_registers = Vec::with_capacity(program.wide_register_count);
+        for _ in 0..program.wide_register_count {
+            wide_registers.push(vec![0.0; config.block_size]);
+        }
+        let mut word_registers = Vec::with_capacity(program.word_register_count);
+        for _ in 0..program.word_register_count {
+            word_registers.push(vec![0; config.block_size]);
+        }
+        let mut predicate_registers = Vec::with_capacity(program.predicate_register_count);
+        for _ in 0..program.predicate_register_count {
+            predicate_registers.push(vec![false; config.block_size]);
+        }
 
         let mut states = Vec::with_capacity(program.state_count);
         states.resize_with(program.state_count, || None);
         for instruction in &program.instructions {
             match instruction {
-                Instruction::Sine { state, .. } => {
-                    states[state.index()] = Some(NodeState::Sine(Sine::new()));
-                }
-                Instruction::Phasor { state, .. } => {
-                    states[state.index()] = Some(NodeState::Phasor(Phasor::new()));
-                }
-                Instruction::Saw { state, .. } => {
-                    states[state.index()] = Some(NodeState::Saw(Saw::new()));
-                }
-                Instruction::Square { state, .. } => {
-                    states[state.index()] = Some(NodeState::Square(Square::new()));
-                }
-                Instruction::SawPolyblep { state, .. } => {
-                    states[state.index()] = Some(NodeState::SawPolyblep(SawPolyblep::new()));
-                }
-                Instruction::SquarePolyblep { state, .. } => {
-                    states[state.index()] = Some(NodeState::SquarePolyblep(SquarePolyblep::new()));
-                }
-                Instruction::Triangle { state, .. } => {
-                    states[state.index()] = Some(NodeState::Triangle(Triangle::new()));
-                }
-                Instruction::Noise { stream, state, .. } => {
-                    states[state.index()] = Some(NodeState::Noise(Noise::new(stream.seed())));
-                }
-                Instruction::OnePoleLowpass { state, .. } => {
-                    states[state.index()] = Some(NodeState::OnePoleLowpass(OnePoleLowpass::new()));
-                }
-                Instruction::BiquadLowpass { state, .. } => {
-                    states[state.index()] = Some(NodeState::BiquadLowpass(BiquadLowpass::new()));
-                }
                 Instruction::Delay { frames, state, .. } => {
                     states[state.index()] = Some(NodeState::Delay(Delay::new(*frames)));
                 }
                 Instruction::FeedbackRead { initial, state, .. } => {
                     states[state.index()] = Some(NodeState::Feedback(Feedback::new(*initial)));
+                }
+                Instruction::Phase { state, .. } => {
+                    states[state.index()] = Some(NodeState::Phase(Phase::new()));
+                }
+                Instruction::FeedbackWideRead { initial, state, .. } => {
+                    states[state.index()] =
+                        Some(NodeState::WideFeedback(WideFeedback::new(*initial)));
+                }
+                Instruction::FeedbackWordRead { initial, state, .. } => {
+                    states[state.index()] =
+                        Some(NodeState::WordFeedback(WordFeedback::new(*initial)));
+                }
+                Instruction::FeedbackGroupRead {
+                    dst,
+                    initial,
+                    state,
+                    ..
+                } => {
+                    states[state.index()] = Some(match (dst, initial) {
+                        (GroupOperand::Audio(_), FeedbackInitial::Audio(initial)) => {
+                            NodeState::Feedback(Feedback::new(*initial))
+                        }
+                        (GroupOperand::Wide(_), FeedbackInitial::Wide(initial)) => {
+                            NodeState::WideFeedback(WideFeedback::new(*initial))
+                        }
+                        (GroupOperand::Word(_), FeedbackInitial::Word(initial)) => {
+                            NodeState::WordFeedback(WordFeedback::new(*initial))
+                        }
+                        _ => panic!("verified group feedback initial must match its destination"),
+                    });
                 }
                 _ => {}
             }
@@ -275,6 +459,9 @@ impl<'program> Vm<'program> {
             config,
             scalar_registers,
             audio_registers,
+            wide_registers,
+            word_registers,
+            predicate_registers,
             states,
             sample_index: 0,
             poisoned: false,
@@ -298,11 +485,291 @@ impl<'program> Vm<'program> {
         for buffer in &mut self.audio_registers {
             buffer.fill(0.0);
         }
+        for buffer in &mut self.wide_registers {
+            buffer.fill(0.0);
+        }
+        for buffer in &mut self.word_registers {
+            buffer.fill(0);
+        }
+        for buffer in &mut self.predicate_registers {
+            buffer.fill(false);
+        }
         for state in self.states.iter_mut().flatten() {
             state.reset();
         }
         self.sample_index = 0;
         self.poisoned = false;
+    }
+
+    fn execute_lazy_block(
+        runtime: &mut LazyRuntime<'_>,
+        block: &LazyBlock,
+        sample_offset: usize,
+        sample_index: u64,
+    ) -> Result<(), VmRuntimeError> {
+        for (instruction_index, instruction) in block.instructions.iter().enumerate() {
+            Self::execute_pure_instruction(
+                runtime,
+                instruction_index,
+                instruction,
+                sample_offset,
+                sample_index,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn execute_pure_instruction(
+        runtime: &mut LazyRuntime<'_>,
+        instruction_index: usize,
+        instruction: &Instruction,
+        sample_offset: usize,
+        sample_index: u64,
+    ) -> Result<(), VmRuntimeError> {
+        match instruction {
+            Instruction::ConstScalar { dst, value } => {
+                runtime.scalar_registers[dst.index()] = *value;
+            }
+            Instruction::Lift { dst, src } => {
+                runtime.audio_registers[dst.index()][sample_offset] =
+                    runtime.scalar_registers[src.index()] as f32;
+            }
+            Instruction::NegScalar { dst, src } => {
+                runtime.scalar_registers[dst.index()] = -runtime.scalar_registers[src.index()];
+            }
+            Instruction::NegAudio { dst, src } => {
+                runtime.audio_registers[dst.index()][sample_offset] =
+                    -runtime.audio_registers[src.index()][sample_offset];
+            }
+            Instruction::BinaryScalar { op, dst, lhs, rhs } => {
+                let lhs = runtime.scalar_registers[lhs.index()];
+                let rhs = runtime.scalar_registers[rhs.index()];
+                runtime.scalar_registers[dst.index()] = match op {
+                    BinaryOp::Add => lhs + rhs,
+                    BinaryOp::Subtract => lhs - rhs,
+                    BinaryOp::Multiply => lhs * rhs,
+                    BinaryOp::Divide => lhs / rhs,
+                };
+            }
+            Instruction::BinaryAudio { op, dst, lhs, rhs } => {
+                let lhs = operand_at(
+                    *lhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                let rhs = operand_at(
+                    *rhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                runtime.audio_registers[dst.index()][sample_offset] = match op {
+                    BinaryOp::Add => lhs + rhs,
+                    BinaryOp::Subtract => lhs - rhs,
+                    BinaryOp::Multiply => lhs * rhs,
+                    BinaryOp::Divide => lhs / rhs,
+                };
+            }
+            Instruction::ConstWide { dst, value } => {
+                runtime.wide_registers[dst.index()][sample_offset] = *value;
+            }
+            Instruction::ConstWord { dst, value } => {
+                runtime.word_registers[dst.index()][sample_offset] = *value;
+            }
+            Instruction::ConstPredicate { dst, value } => {
+                runtime.predicate_registers[dst.index()][sample_offset] = *value;
+            }
+            Instruction::LiftWide { dst, src } => {
+                runtime.wide_registers[dst.index()][sample_offset] =
+                    runtime.scalar_registers[src.index()];
+            }
+            Instruction::WideFromAudio { dst, src } => {
+                runtime.wide_registers[dst.index()][sample_offset] = f64::from(operand_at(
+                    *src,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                ));
+            }
+            Instruction::NarrowToAudio { dst, src } => {
+                runtime.audio_registers[dst.index()][sample_offset] =
+                    runtime.wide_registers[src.index()][sample_offset] as f32;
+            }
+            Instruction::NarrowWordToAudio { dst, src } => {
+                runtime.audio_registers[dst.index()][sample_offset] =
+                    runtime.word_registers[src.index()][sample_offset] as f32;
+            }
+            Instruction::WordFromScalar { dst, src } => {
+                runtime.word_registers[dst.index()][sample_offset] =
+                    runtime.scalar_registers[src.index()] as u64;
+            }
+            Instruction::SampleRate { dst } => {
+                runtime.wide_registers[dst.index()][sample_offset] = f64::from(runtime.sample_rate);
+            }
+            Instruction::UnaryWideMath { op, dst, src } => {
+                let value = runtime.wide_registers[src.index()][sample_offset];
+                runtime.wide_registers[dst.index()][sample_offset] = unary_math_f64(*op, value);
+            }
+            Instruction::UnaryAudioMath { op, dst, src } => {
+                let value = operand_at(
+                    *src,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                runtime.audio_registers[dst.index()][sample_offset] = unary_math_f32(*op, value);
+            }
+            Instruction::BinaryWideMath { op, dst, lhs, rhs } => {
+                let lhs = runtime.wide_registers[lhs.index()][sample_offset];
+                let rhs = runtime.wide_registers[rhs.index()][sample_offset];
+                runtime.wide_registers[dst.index()][sample_offset] = min_max_f64(*op, lhs, rhs);
+            }
+            Instruction::BinaryAudioMath { op, dst, lhs, rhs } => {
+                let lhs = operand_at(
+                    *lhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                let rhs = operand_at(
+                    *rhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                runtime.audio_registers[dst.index()][sample_offset] = min_max_f32(*op, lhs, rhs);
+            }
+            Instruction::SelectWide {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                let source = if runtime.predicate_registers[condition.index()][sample_offset] {
+                    when_true
+                } else {
+                    when_false
+                };
+                runtime.wide_registers[dst.index()][sample_offset] =
+                    runtime.wide_registers[source.index()][sample_offset];
+            }
+            Instruction::SelectAudio {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                let source = if runtime.predicate_registers[condition.index()][sample_offset] {
+                    *when_true
+                } else {
+                    *when_false
+                };
+                runtime.audio_registers[dst.index()][sample_offset] = operand_at(
+                    source,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+            }
+            Instruction::SelectWord {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                let source = if runtime.predicate_registers[condition.index()][sample_offset] {
+                    when_true
+                } else {
+                    when_false
+                };
+                runtime.word_registers[dst.index()][sample_offset] =
+                    runtime.word_registers[source.index()][sample_offset];
+            }
+            Instruction::NegWide { dst, src } => {
+                runtime.wide_registers[dst.index()][sample_offset] =
+                    -runtime.wide_registers[src.index()][sample_offset];
+            }
+            Instruction::BinaryWide { op, dst, lhs, rhs } => {
+                let lhs = runtime.wide_registers[lhs.index()][sample_offset];
+                let rhs = runtime.wide_registers[rhs.index()][sample_offset];
+                runtime.wide_registers[dst.index()][sample_offset] = match op {
+                    BinaryOp::Add => lhs + rhs,
+                    BinaryOp::Subtract => lhs - rhs,
+                    BinaryOp::Multiply => lhs * rhs,
+                    BinaryOp::Divide => lhs / rhs,
+                };
+            }
+            Instruction::NegWord { dst, src } => {
+                runtime.word_registers[dst.index()][sample_offset] =
+                    runtime.word_registers[src.index()][sample_offset].wrapping_neg();
+            }
+            Instruction::BinaryWord { op, dst, lhs, rhs } => {
+                let lhs = runtime.word_registers[lhs.index()][sample_offset];
+                let rhs = runtime.word_registers[rhs.index()][sample_offset];
+                runtime.word_registers[dst.index()][sample_offset] = match op {
+                    BinaryOp::Add => lhs.wrapping_add(rhs),
+                    BinaryOp::Subtract => lhs.wrapping_sub(rhs),
+                    BinaryOp::Multiply => lhs.wrapping_mul(rhs),
+                    BinaryOp::Divide => panic!("verified U64 bytecode cannot contain division"),
+                };
+            }
+            Instruction::WordBinary { op, dst, lhs, rhs } => {
+                let lhs = runtime.word_registers[lhs.index()][sample_offset];
+                let rhs = runtime.word_registers[rhs.index()][sample_offset];
+                runtime.word_registers[dst.index()][sample_offset] = match op {
+                    WordOp::Xor => lhs ^ rhs,
+                    WordOp::ShiftLeft => lhs.wrapping_shl(rhs as u32),
+                    WordOp::ShiftRight => lhs.wrapping_shr(rhs as u32),
+                };
+            }
+            Instruction::CompareWide { op, dst, lhs, rhs } => {
+                let lhs = runtime.wide_registers[lhs.index()][sample_offset];
+                let rhs = runtime.wide_registers[rhs.index()][sample_offset];
+                runtime.predicate_registers[dst.index()][sample_offset] =
+                    compare_values(*op, lhs, rhs);
+            }
+            Instruction::CompareAudio { op, dst, lhs, rhs } => {
+                let lhs = operand_at(
+                    *lhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                let rhs = operand_at(
+                    *rhs,
+                    sample_offset,
+                    runtime.scalar_registers,
+                    runtime.audio_registers,
+                );
+                runtime.predicate_registers[dst.index()][sample_offset] =
+                    compare_values(*op, lhs, rhs);
+            }
+            Instruction::CompareWord { op, dst, lhs, rhs } => {
+                let lhs = runtime.word_registers[lhs.index()][sample_offset];
+                let rhs = runtime.word_registers[rhs.index()][sample_offset];
+                runtime.predicate_registers[dst.index()][sample_offset] =
+                    compare_values(*op, lhs, rhs);
+            }
+            Instruction::LazySelect {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                let block = if runtime.predicate_registers[condition.index()][sample_offset] {
+                    when_true
+                } else {
+                    when_false
+                };
+                Self::execute_lazy_block(runtime, block, sample_offset, sample_index)?;
+                let value = group_read(runtime, block.output, sample_offset);
+                group_write(runtime, *dst, sample_offset, value);
+            }
+            _ => panic!("verified lazy region must contain only pure instructions"),
+        }
+        let _ = instruction_index;
+        Ok(())
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError> {
@@ -386,60 +853,6 @@ impl<'program> Vm<'program> {
                                 BinaryOp::Divide => lhs / rhs,
                             };
                         }
-                        Instruction::Sine { dst, freq, state }
-                        | Instruction::Phasor { dst, freq, state }
-                        | Instruction::Saw { dst, freq, state }
-                        | Instruction::Square { dst, freq, state }
-                        | Instruction::SawPolyblep { dst, freq, state }
-                        | Instruction::SquarePolyblep { dst, freq, state }
-                        | Instruction::Triangle { dst, freq, state } => {
-                            let frequency = operand_at(
-                                *freq,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let result = match (instruction, node_state) {
-                                (Instruction::Sine { .. }, NodeState::Sine(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Phasor { .. }, NodeState::Phasor(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Saw { .. }, NodeState::Saw(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Square { .. }, NodeState::Square(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (
-                                    Instruction::SawPolyblep { .. },
-                                    NodeState::SawPolyblep(state),
-                                ) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (
-                                    Instruction::SquarePolyblep { .. },
-                                    NodeState::SquarePolyblep(state),
-                                ) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                (Instruction::Triangle { .. }, NodeState::Triangle(state)) => {
-                                    state.next_sample(f64::from(frequency), self.config.sample_rate)
-                                }
-                                _ => panic!("verified oscillator instruction must match its state"),
-                            };
-                            let sample =
-                                result.map_err(|_| VmRuntimeError::NonFiniteFrequency {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
-                        }
                         Instruction::MakeStereo {
                             dst_left,
                             dst_right,
@@ -450,115 +863,6 @@ impl<'program> Vm<'program> {
                             let right = self.audio_registers[src_right.index()][sample_offset];
                             self.audio_registers[dst_left.index()][sample_offset] = left;
                             self.audio_registers[dst_right.index()][sample_offset] = right;
-                        }
-                        Instruction::Pan {
-                            dst_left,
-                            dst_right,
-                            input,
-                            position,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let position = operand_at(
-                                *position,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let [left, right] = dsp::pan(input, position).map_err(|_| {
-                                VmRuntimeError::NonFinitePosition {
-                                    instruction: instruction_index,
-                                    sample_index,
-                                }
-                            })?;
-                            self.audio_registers[dst_left.index()][sample_offset] = left;
-                            self.audio_registers[dst_right.index()][sample_offset] = right;
-                        }
-                        Instruction::Noise { dst, state, .. } => {
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::Noise(noise) = node_state else {
-                                panic!("verified noise instruction must match its state");
-                            };
-                            self.audio_registers[dst.index()][sample_offset] = noise.next_sample();
-                        }
-                        Instruction::OnePoleLowpass {
-                            dst,
-                            input,
-                            cutoff,
-                            state,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let cutoff = operand_at(
-                                *cutoff,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::OnePoleLowpass(filter) = node_state else {
-                                panic!("verified one-pole instruction must match its state");
-                            };
-                            let sample = filter
-                                .next_sample(input, cutoff, self.config.sample_rate)
-                                .map_err(|_| VmRuntimeError::NonFiniteState {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
-                        }
-                        Instruction::BiquadLowpass {
-                            dst,
-                            input,
-                            cutoff,
-                            q,
-                            state,
-                        } => {
-                            let input = operand_at(
-                                *input,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let cutoff = operand_at(
-                                *cutoff,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let q = operand_at(
-                                *q,
-                                sample_offset,
-                                &self.scalar_registers,
-                                &self.audio_registers,
-                            );
-                            let node_state = self.states[state.index()]
-                                .as_mut()
-                                .expect("verified state slot must be initialized");
-                            let NodeState::BiquadLowpass(filter) = node_state else {
-                                panic!("verified biquad instruction must match its state");
-                            };
-                            let sample = filter
-                                .next_sample(input, cutoff, q, self.config.sample_rate)
-                                .map_err(|_| VmRuntimeError::NonFiniteState {
-                                    instruction: instruction_index,
-                                    state: *state,
-                                    sample_index,
-                                })?;
-                            self.audio_registers[dst.index()][sample_offset] = sample;
                         }
                         Instruction::Delay {
                             dst, input, state, ..
@@ -615,6 +919,438 @@ impl<'program> Vm<'program> {
                                 })?;
                             self.audio_registers[dst.index()][sample_offset] = value;
                         }
+                        Instruction::ConstWide { dst, value } => {
+                            self.wide_registers[dst.index()][sample_offset] = *value;
+                        }
+                        Instruction::ConstWord { dst, value } => {
+                            self.word_registers[dst.index()][sample_offset] = *value;
+                        }
+                        Instruction::ConstPredicate { dst, value } => {
+                            self.predicate_registers[dst.index()][sample_offset] = *value;
+                        }
+                        Instruction::LiftWide { dst, src } => {
+                            self.wide_registers[dst.index()][sample_offset] =
+                                self.scalar_registers[src.index()];
+                        }
+                        Instruction::WideFromAudio { dst, src } => {
+                            self.wide_registers[dst.index()][sample_offset] =
+                                f64::from(operand_at(
+                                    *src,
+                                    sample_offset,
+                                    &self.scalar_registers,
+                                    &self.audio_registers,
+                                ));
+                        }
+                        Instruction::NarrowToAudio { dst, src } => {
+                            self.audio_registers[dst.index()][sample_offset] =
+                                self.wide_registers[src.index()][sample_offset] as f32;
+                        }
+                        Instruction::NarrowWordToAudio { dst, src } => {
+                            self.audio_registers[dst.index()][sample_offset] =
+                                self.word_registers[src.index()][sample_offset] as f32;
+                        }
+                        Instruction::WordFromScalar { dst, src } => {
+                            self.word_registers[dst.index()][sample_offset] =
+                                self.scalar_registers[src.index()] as u64;
+                        }
+                        Instruction::SampleRate { dst } => {
+                            self.wide_registers[dst.index()][sample_offset] =
+                                f64::from(self.config.sample_rate);
+                        }
+                        Instruction::EnsureFiniteWide { dst, src } => {
+                            let value = self.wide_registers[src.index()][sample_offset];
+                            if !value.is_finite() {
+                                return Err(VmRuntimeError::NonFiniteValue {
+                                    instruction: instruction_index,
+                                    sample_index,
+                                });
+                            }
+                            self.wide_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::EnsureFiniteAudio { dst, src } => {
+                            let value = operand_at(
+                                *src,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            if !value.is_finite() {
+                                return Err(VmRuntimeError::NonFiniteValue {
+                                    instruction: instruction_index,
+                                    sample_index,
+                                });
+                            }
+                            self.audio_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::UnaryWideMath { op, dst, src } => {
+                            let value = self.wide_registers[src.index()][sample_offset];
+                            self.wide_registers[dst.index()][sample_offset] =
+                                unary_math_f64(*op, value);
+                        }
+                        Instruction::UnaryAudioMath { op, dst, src } => {
+                            let value = operand_at(
+                                *src,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            self.audio_registers[dst.index()][sample_offset] =
+                                unary_math_f32(*op, value);
+                        }
+                        Instruction::BinaryWideMath { op, dst, lhs, rhs } => {
+                            let lhs = self.wide_registers[lhs.index()][sample_offset];
+                            let rhs = self.wide_registers[rhs.index()][sample_offset];
+                            self.wide_registers[dst.index()][sample_offset] =
+                                min_max_f64(*op, lhs, rhs);
+                        }
+                        Instruction::BinaryAudioMath { op, dst, lhs, rhs } => {
+                            let lhs = operand_at(
+                                *lhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let rhs = operand_at(
+                                *rhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            self.audio_registers[dst.index()][sample_offset] =
+                                min_max_f32(*op, lhs, rhs);
+                        }
+                        Instruction::Phase { dst, freq, state } => {
+                            let frequency = operand_at(
+                                *freq,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::Phase(phase) = node_state else {
+                                panic!("verified phase instruction must match its state");
+                            };
+                            let sample = phase
+                                .next_sample(f64::from(frequency), self.config.sample_rate)
+                                .map_err(|_| VmRuntimeError::NonFiniteFrequency {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.wide_registers[dst.index()][sample_offset] = sample;
+                        }
+                        Instruction::PhaseStep { dst, freq } => {
+                            let frequency = operand_at(
+                                *freq,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            if !frequency.is_finite() {
+                                return Err(VmRuntimeError::NonFiniteValue {
+                                    instruction: instruction_index,
+                                    sample_index,
+                                });
+                            }
+                            self.wide_registers[dst.index()][sample_offset] =
+                                f64::from(frequency) / f64::from(self.config.sample_rate);
+                        }
+                        Instruction::SelectWide {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        } => {
+                            let source =
+                                if self.predicate_registers[condition.index()][sample_offset] {
+                                    when_true
+                                } else {
+                                    when_false
+                                };
+                            self.wide_registers[dst.index()][sample_offset] =
+                                self.wide_registers[source.index()][sample_offset];
+                        }
+                        Instruction::SelectAudio {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        } => {
+                            let source =
+                                if self.predicate_registers[condition.index()][sample_offset] {
+                                    *when_true
+                                } else {
+                                    *when_false
+                                };
+                            self.audio_registers[dst.index()][sample_offset] = operand_at(
+                                source,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                        }
+                        Instruction::SelectWord {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        } => {
+                            let source =
+                                if self.predicate_registers[condition.index()][sample_offset] {
+                                    when_true
+                                } else {
+                                    when_false
+                                };
+                            self.word_registers[dst.index()][sample_offset] =
+                                self.word_registers[source.index()][sample_offset];
+                        }
+                        Instruction::NegWide { dst, src } => {
+                            self.wide_registers[dst.index()][sample_offset] =
+                                -self.wide_registers[src.index()][sample_offset];
+                        }
+                        Instruction::BinaryWide { op, dst, lhs, rhs } => {
+                            let lhs = self.wide_registers[lhs.index()][sample_offset];
+                            let rhs = self.wide_registers[rhs.index()][sample_offset];
+                            self.wide_registers[dst.index()][sample_offset] = match op {
+                                BinaryOp::Add => lhs + rhs,
+                                BinaryOp::Subtract => lhs - rhs,
+                                BinaryOp::Multiply => lhs * rhs,
+                                BinaryOp::Divide => lhs / rhs,
+                            };
+                        }
+                        Instruction::NegWord { dst, src } => {
+                            self.word_registers[dst.index()][sample_offset] =
+                                self.word_registers[src.index()][sample_offset].wrapping_neg();
+                        }
+                        Instruction::BinaryWord { op, dst, lhs, rhs } => {
+                            let lhs = self.word_registers[lhs.index()][sample_offset];
+                            let rhs = self.word_registers[rhs.index()][sample_offset];
+                            self.word_registers[dst.index()][sample_offset] = match op {
+                                BinaryOp::Add => lhs.wrapping_add(rhs),
+                                BinaryOp::Subtract => lhs.wrapping_sub(rhs),
+                                BinaryOp::Multiply => lhs.wrapping_mul(rhs),
+                                BinaryOp::Divide => {
+                                    panic!("verified U64 bytecode cannot contain division")
+                                }
+                            };
+                        }
+                        Instruction::WordBinary { op, dst, lhs, rhs } => {
+                            let lhs = self.word_registers[lhs.index()][sample_offset];
+                            let rhs = self.word_registers[rhs.index()][sample_offset];
+                            self.word_registers[dst.index()][sample_offset] = match op {
+                                WordOp::Xor => lhs ^ rhs,
+                                WordOp::ShiftLeft => lhs.wrapping_shl(rhs as u32),
+                                WordOp::ShiftRight => lhs.wrapping_shr(rhs as u32),
+                            };
+                        }
+                        Instruction::CompareWide { op, dst, lhs, rhs } => {
+                            let lhs = self.wide_registers[lhs.index()][sample_offset];
+                            let rhs = self.wide_registers[rhs.index()][sample_offset];
+                            self.predicate_registers[dst.index()][sample_offset] =
+                                compare_values(*op, lhs, rhs);
+                        }
+                        Instruction::CompareAudio { op, dst, lhs, rhs } => {
+                            let lhs = operand_at(
+                                *lhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            let rhs = operand_at(
+                                *rhs,
+                                sample_offset,
+                                &self.scalar_registers,
+                                &self.audio_registers,
+                            );
+                            self.predicate_registers[dst.index()][sample_offset] =
+                                compare_values(*op, lhs, rhs);
+                        }
+                        Instruction::CompareWord { op, dst, lhs, rhs } => {
+                            let lhs = self.word_registers[lhs.index()][sample_offset];
+                            let rhs = self.word_registers[rhs.index()][sample_offset];
+                            self.predicate_registers[dst.index()][sample_offset] =
+                                compare_values(*op, lhs, rhs);
+                        }
+                        Instruction::FeedbackWideRead { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_ref()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::WideFeedback(feedback) = node_state else {
+                                panic!("verified wide feedback read must match its state");
+                            };
+                            self.wide_registers[dst.index()][sample_offset] = feedback.current();
+                        }
+                        Instruction::FeedbackWideWrite { dst, value, state } => {
+                            let value = self.wide_registers[value.index()][sample_offset];
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::WideFeedback(feedback) = node_state else {
+                                panic!("verified wide feedback write must match its state");
+                            };
+                            feedback
+                                .write(value)
+                                .map_err(|_| VmRuntimeError::NonFiniteState {
+                                    instruction: instruction_index,
+                                    state: *state,
+                                    sample_index,
+                                })?;
+                            self.wide_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::FeedbackWordRead { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_ref()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::WordFeedback(feedback) = node_state else {
+                                panic!("verified word feedback read must match its state");
+                            };
+                            self.word_registers[dst.index()][sample_offset] = feedback.current();
+                        }
+                        Instruction::FeedbackWordWrite { dst, value, state } => {
+                            let value = self.word_registers[value.index()][sample_offset];
+                            let node_state = self.states[state.index()]
+                                .as_mut()
+                                .expect("verified state slot must be initialized");
+                            let NodeState::WordFeedback(feedback) = node_state else {
+                                panic!("verified word feedback write must match its state");
+                            };
+                            feedback.write(value);
+                            self.word_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::FeedbackGroupRead { dst, state, .. } => {
+                            let node_state = self.states[state.index()]
+                                .as_ref()
+                                .expect("verified group state slot must be initialized");
+                            let value = match node_state {
+                                NodeState::Feedback(feedback) => GroupValue::Audio(feedback.read()),
+                                NodeState::WideFeedback(feedback) => {
+                                    GroupValue::Wide(feedback.current())
+                                }
+                                NodeState::WordFeedback(feedback) => {
+                                    GroupValue::Word(feedback.current())
+                                }
+                                _ => panic!("verified group read must match its state"),
+                            };
+                            let mut runtime = LazyRuntime {
+                                scalar_registers: &mut self.scalar_registers,
+                                audio_registers: &mut self.audio_registers,
+                                wide_registers: &mut self.wide_registers,
+                                word_registers: &mut self.word_registers,
+                                predicate_registers: &mut self.predicate_registers,
+                                sample_rate: self.config.sample_rate,
+                            };
+                            group_write(&mut runtime, *dst, sample_offset, value);
+                        }
+                        Instruction::FeedbackGroupWrite { dst, value, .. } => {
+                            let mut runtime = LazyRuntime {
+                                scalar_registers: &mut self.scalar_registers,
+                                audio_registers: &mut self.audio_registers,
+                                wide_registers: &mut self.wide_registers,
+                                word_registers: &mut self.word_registers,
+                                predicate_registers: &mut self.predicate_registers,
+                                sample_rate: self.config.sample_rate,
+                            };
+                            let value = feedback_read(&runtime, *value, sample_offset);
+                            group_write(&mut runtime, *dst, sample_offset, value);
+                        }
+                        Instruction::FeedbackGroupCommit {
+                            fields, outputs, ..
+                        } => {
+                            {
+                                let runtime = LazyRuntime {
+                                    scalar_registers: &mut self.scalar_registers,
+                                    audio_registers: &mut self.audio_registers,
+                                    wide_registers: &mut self.wide_registers,
+                                    word_registers: &mut self.word_registers,
+                                    predicate_registers: &mut self.predicate_registers,
+                                    sample_rate: self.config.sample_rate,
+                                };
+                                for output in outputs {
+                                    let value = feedback_read(&runtime, *output, sample_offset);
+                                    if group_value_is_nonfinite(value) {
+                                        return Err(VmRuntimeError::NonFiniteState {
+                                            instruction: instruction_index,
+                                            state: fields[0].state,
+                                            sample_index,
+                                        });
+                                    }
+                                }
+                                for field in fields {
+                                    let value = feedback_read(&runtime, field.value, sample_offset);
+                                    if group_value_is_nonfinite(value) {
+                                        return Err(VmRuntimeError::NonFiniteState {
+                                            instruction: instruction_index,
+                                            state: field.state,
+                                            sample_index,
+                                        });
+                                    }
+                                }
+                            }
+                            for field in fields {
+                                let value = {
+                                    let runtime = LazyRuntime {
+                                        scalar_registers: &mut self.scalar_registers,
+                                        audio_registers: &mut self.audio_registers,
+                                        wide_registers: &mut self.wide_registers,
+                                        word_registers: &mut self.word_registers,
+                                        predicate_registers: &mut self.predicate_registers,
+                                        sample_rate: self.config.sample_rate,
+                                    };
+                                    feedback_read(&runtime, field.value, sample_offset)
+                                };
+                                let node_state = self.states[field.state.index()]
+                                    .as_mut()
+                                    .expect("verified group state slot must be initialized");
+                                match (node_state, value) {
+                                    (NodeState::Feedback(feedback), GroupValue::Audio(value)) => {
+                                        feedback.write(value).expect(
+                                            "validated group audio value must commit successfully",
+                                        );
+                                    }
+                                    (
+                                        NodeState::WideFeedback(feedback),
+                                        GroupValue::Wide(value),
+                                    ) => {
+                                        feedback.write(value).expect(
+                                            "validated group wide value must commit successfully",
+                                        );
+                                    }
+                                    (
+                                        NodeState::WordFeedback(feedback),
+                                        GroupValue::Word(value),
+                                    ) => {
+                                        feedback.write(value);
+                                    }
+                                    _ => panic!("verified group commit must match its state"),
+                                }
+                            }
+                        }
+                        Instruction::LazySelect {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        } => {
+                            let block =
+                                if self.predicate_registers[condition.index()][sample_offset] {
+                                    when_true
+                                } else {
+                                    when_false
+                                };
+                            let runtime = &mut LazyRuntime {
+                                scalar_registers: &mut self.scalar_registers,
+                                audio_registers: &mut self.audio_registers,
+                                wide_registers: &mut self.wide_registers,
+                                word_registers: &mut self.word_registers,
+                                predicate_registers: &mut self.predicate_registers,
+                                sample_rate: self.config.sample_rate,
+                            };
+                            Self::execute_lazy_block(runtime, block, sample_offset, sample_index)?;
+                            let value = group_read(runtime, block.output, sample_offset);
+                            group_write(runtime, *dst, sample_offset, value);
+                        }
                         Instruction::SetOutput { src } => {
                             let OutputLayout::Mono(output) = program.output else {
                                 panic!("verified mono output must have mono layout");
@@ -665,5 +1401,63 @@ impl<'program> Vm<'program> {
 
         self.sample_index = next_sample_index;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RenderConfig, compile};
+
+    #[test]
+    fn spec_4_8_9_failed_last_group_field_leaves_all_current_slots_unchanged() {
+        let source = r#"
+type State = { a: Sig64, b: Sig64 };
+let invalid = wide(1 / narrow(phase(0)));
+let out = narrow(feedback(previous: State, State { a: 1, b: 2 }) {
+  step(previous.a, State { a: previous.a + 1, b: invalid })
+});
+render 1ms;
+"#;
+        let program = compile(source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("record feedback source must compile");
+        let states: Vec<_> = program
+            .bytecode
+            .instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Instruction::FeedbackGroupRead { field, state, .. } => Some((*field, *state)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states.len(), 2);
+        let mut vm = Vm::new(&program.bytecode, VmConfig::default()).unwrap();
+        assert_eq!(
+            vm.render_into(&mut [0.0]),
+            Err(VmRuntimeError::NonFiniteState {
+                instruction: program
+                    .bytecode
+                    .instructions
+                    .iter()
+                    .position(|instruction| matches!(
+                        instruction,
+                        Instruction::FeedbackGroupCommit { .. }
+                    ))
+                    .unwrap(),
+                state: states[1].1,
+                sample_index: 0,
+            })
+        );
+        for (field, state) in states {
+            let NodeState::WideFeedback(feedback) = vm.states[state.index()]
+                .as_ref()
+                .expect("group state must remain initialized")
+            else {
+                panic!("Sig64 group field must use wide feedback");
+            };
+            assert_eq!(feedback.current(), if field == 0 { 1.0 } else { 2.0 });
+        }
     }
 }

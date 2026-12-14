@@ -1,7 +1,13 @@
+mod common;
+
 use std::io;
 
 use linen::render::{WavError, quantize_pcm16, write_wav_header};
-use linen::{RenderConfig, RenderError, compile, render};
+use linen::{ModuleCompileOutcome, RenderConfig, RenderConfigError, RenderError, render};
+
+fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
+    Ok(common::compile_with_stdlib(source, config))
+}
 
 #[test]
 fn spec_6_3_wav_header_matches_independently_calculated_bytes() {
@@ -166,7 +172,7 @@ fn spec_6h_3_flush_failure_is_an_io_error() {
 #[test]
 fn spec_6h_3_runtime_diagnostic_is_not_replaced_by_flush_failure() {
     let program = compile(
-        "let out = sine(1) / 0; render 1ms;",
+        "use \"stdlib/oscillators.ln\" as oscillators; let out = oscillators.sine(1) / 0; render 1ms;",
         RenderConfig::default(),
     )
     .unwrap()

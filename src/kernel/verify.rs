@@ -1,0 +1,983 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    error::Error,
+    fmt,
+};
+
+use crate::{
+    SourceMap, SourceSpan,
+    bytecode::{BinaryOp, StateId, UnaryMathOp},
+    ir::{NodeOrigin, StateGroupId},
+};
+
+use super::{
+    BlockId, ConversionOp, FrameKernelIr, KernelOp, KernelOutput, KernelResources, OperationId,
+    ScalarType, ScalarValue, StateDescriptor, ValueId,
+};
+
+const MAX_LAZY_DEPTH: usize = 128;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KernelVerifyError {
+    UnknownValue {
+        operation: OperationId,
+        value: ValueId,
+    },
+    UninitializedValue {
+        operation: OperationId,
+        value: ValueId,
+    },
+    DuplicateValue {
+        operation: OperationId,
+        value: ValueId,
+    },
+    MissingValueDefinition(ValueId),
+    TypeMismatch {
+        operation: OperationId,
+        expected: ScalarType,
+        actual: ScalarType,
+    },
+    NonFiniteConstant {
+        operation: OperationId,
+    },
+    InvalidConversion {
+        operation: OperationId,
+    },
+    InvalidMathOperation {
+        operation: OperationId,
+    },
+    UnknownState {
+        operation: OperationId,
+        state: StateId,
+    },
+    DuplicateState {
+        operation: OperationId,
+        state: StateId,
+    },
+    MissingState(StateId),
+    InvalidFeedback {
+        operation: OperationId,
+        state: StateId,
+    },
+    InvalidGroup {
+        operation: OperationId,
+        group: StateGroupId,
+    },
+    MissingGroupCommit {
+        group: StateGroupId,
+    },
+    UnknownBlock {
+        operation: OperationId,
+        block: BlockId,
+    },
+    InvalidControlFlow {
+        operation: OperationId,
+    },
+    LazyDepthLimit,
+    InvalidLazyBlock {
+        operation: OperationId,
+    },
+    InvalidOperationId {
+        expected: usize,
+        actual: OperationId,
+    },
+    SourceInstructionCount {
+        instructions: usize,
+        mappings: usize,
+    },
+    InvalidSourceInstruction {
+        operation: OperationId,
+        instruction: usize,
+    },
+    OriginCount {
+        operations: usize,
+        origins: usize,
+    },
+    InvalidOrigin {
+        operation: OperationId,
+    },
+    OutputLayoutMismatch,
+    MissingOutput,
+    NonFinalOutput {
+        operation: OperationId,
+    },
+    ResourceOverflow,
+}
+
+impl fmt::Display for KernelVerifyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "invalid FrameKernelIr: {self:?}")
+    }
+}
+
+impl Error for KernelVerifyError {}
+
+#[derive(Clone, Default)]
+struct Scope {
+    initialized: BTreeSet<ValueId>,
+    known_f64: BTreeMap<usize, Option<f64>>,
+}
+
+#[derive(Clone, Default)]
+struct StateProtocol {
+    used: bool,
+    read: Option<OperationId>,
+    write: Option<OperationId>,
+    group: Option<StateGroupId>,
+    field: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+struct GroupProtocol {
+    fields: BTreeMap<usize, StateId>,
+    commit: Option<OperationId>,
+}
+
+struct Verifier<'a> {
+    kernel: &'a FrameKernelIr,
+    defined: BTreeSet<ValueId>,
+    visited: BTreeSet<usize>,
+    states: Vec<StateProtocol>,
+    groups: BTreeMap<StateGroupId, GroupProtocol>,
+    expected_operation: usize,
+    outputs: usize,
+}
+
+impl<'a> Verifier<'a> {
+    fn new(kernel: &'a FrameKernelIr) -> Self {
+        Self {
+            kernel,
+            defined: BTreeSet::new(),
+            visited: BTreeSet::new(),
+            states: vec![StateProtocol::default(); kernel.states.len()],
+            groups: BTreeMap::new(),
+            expected_operation: 0,
+            outputs: 0,
+        }
+    }
+
+    fn check_value(
+        &self,
+        scope: &Scope,
+        operation: OperationId,
+        value: ValueId,
+        expected: Option<ScalarType>,
+    ) -> Result<(), KernelVerifyError> {
+        if value.index() >= self.kernel.value_counts.count(value.ty()) {
+            return Err(KernelVerifyError::UnknownValue { operation, value });
+        }
+        if let Some(expected) = expected
+            && value.ty() != expected
+        {
+            return Err(KernelVerifyError::TypeMismatch {
+                operation,
+                expected,
+                actual: value.ty(),
+            });
+        }
+        if !scope.initialized.contains(&value) {
+            return Err(KernelVerifyError::UninitializedValue { operation, value });
+        }
+        Ok(())
+    }
+
+    fn check_same_type(
+        &self,
+        scope: &Scope,
+        operation: OperationId,
+        left: ValueId,
+        right: ValueId,
+    ) -> Result<ScalarType, KernelVerifyError> {
+        self.check_value(scope, operation, left, None)?;
+        self.check_value(scope, operation, right, Some(left.ty()))?;
+        Ok(left.ty())
+    }
+
+    fn reserve_definition(
+        &mut self,
+        operation: OperationId,
+        value: ValueId,
+    ) -> Result<(), KernelVerifyError> {
+        if value.index() >= self.kernel.value_counts.count(value.ty()) {
+            return Err(KernelVerifyError::UnknownValue { operation, value });
+        }
+        if !self.defined.insert(value) {
+            return Err(KernelVerifyError::DuplicateValue { operation, value });
+        }
+        Ok(())
+    }
+
+    fn define(
+        &mut self,
+        scope: &mut Scope,
+        operation: OperationId,
+        value: ValueId,
+        known_f64: Option<f64>,
+    ) -> Result<(), KernelVerifyError> {
+        self.reserve_definition(operation, value)?;
+        scope.initialized.insert(value);
+        if value.ty() == ScalarType::F64 {
+            scope.known_f64.insert(value.index(), known_f64);
+        }
+        Ok(())
+    }
+
+    fn state(
+        &mut self,
+        operation: OperationId,
+        state: StateId,
+    ) -> Result<&mut StateProtocol, KernelVerifyError> {
+        self.states
+            .get_mut(state.index())
+            .ok_or(KernelVerifyError::UnknownState { operation, state })
+    }
+
+    fn descriptor(
+        &self,
+        operation: OperationId,
+        state: StateId,
+    ) -> Result<&StateDescriptor, KernelVerifyError> {
+        self.kernel
+            .states
+            .get(state.index())
+            .ok_or(KernelVerifyError::UnknownState { operation, state })
+    }
+
+    fn use_unique_state(
+        &mut self,
+        operation: OperationId,
+        state: StateId,
+    ) -> Result<(), KernelVerifyError> {
+        let protocol = self.state(operation, state)?;
+        if protocol.used {
+            return Err(KernelVerifyError::DuplicateState { operation, state });
+        }
+        protocol.used = true;
+        Ok(())
+    }
+
+    fn verify_group_read(
+        &mut self,
+        operation: OperationId,
+        group: StateGroupId,
+        field: usize,
+        dst: ValueId,
+        state: StateId,
+    ) -> Result<(), KernelVerifyError> {
+        if self.groups.get(&group).is_some_and(|g| g.commit.is_some())
+            || group.index() >= self.kernel.states.len()
+        {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        }
+        self.use_unique_state(operation, state)?;
+        let initial_ty = match self.descriptor(operation, state)? {
+            StateDescriptor::Feedback { initial } => initial.ty(),
+            _ => return Err(KernelVerifyError::InvalidFeedback { operation, state }),
+        };
+        if initial_ty != dst.ty() || initial_ty == ScalarType::Bool {
+            return Err(KernelVerifyError::InvalidFeedback { operation, state });
+        }
+        let protocol = self.state(operation, state)?;
+        protocol.read = Some(operation);
+        protocol.group = Some(group);
+        protocol.field = Some(field);
+        let group_protocol = self.groups.entry(group).or_default();
+        if group_protocol.fields.insert(field, state).is_some() {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        }
+        Ok(())
+    }
+
+    fn verify_group_write(
+        &mut self,
+        operation: OperationId,
+        group: StateGroupId,
+        field: usize,
+        value: ValueId,
+        state: StateId,
+    ) -> Result<(), KernelVerifyError> {
+        let Some(group_protocol) = self.groups.get(&group) else {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        };
+        if group_protocol.commit.is_some() || group_protocol.fields.get(&field) != Some(&state) {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        }
+        let protocol = self.state(operation, state)?;
+        if protocol.read.is_none()
+            || protocol.write.is_some()
+            || protocol.group != Some(group)
+            || protocol.field != Some(field)
+        {
+            return Err(KernelVerifyError::InvalidFeedback { operation, state });
+        }
+        let initial_ty = match self.descriptor(operation, state)? {
+            StateDescriptor::Feedback { initial } => initial.ty(),
+            _ => return Err(KernelVerifyError::InvalidFeedback { operation, state }),
+        };
+        if initial_ty != value.ty() {
+            return Err(KernelVerifyError::InvalidFeedback { operation, state });
+        }
+        self.state(operation, state)?.write = Some(operation);
+        Ok(())
+    }
+
+    fn verify_group_commit(
+        &mut self,
+        scope: &Scope,
+        operation: OperationId,
+        group: StateGroupId,
+        fields: &[super::KernelGroupField],
+        outputs: &[ValueId],
+    ) -> Result<(), KernelVerifyError> {
+        if fields.is_empty() || outputs.is_empty() {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        }
+        for output in outputs {
+            self.check_value(scope, operation, *output, None)?;
+        }
+        let Some(group_protocol) = self.groups.get(&group) else {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        };
+        if group_protocol.commit.is_some() || fields.len() != group_protocol.fields.len() {
+            return Err(KernelVerifyError::InvalidGroup { operation, group });
+        }
+        let group_fields = group_protocol.fields.clone();
+        let mut seen = BTreeSet::new();
+        for (position, field) in fields.iter().enumerate() {
+            self.check_value(scope, operation, field.value, None)?;
+            let state = field.state;
+            let protocol = self.state(operation, state)?;
+            if protocol.group != Some(group)
+                || protocol.field != Some(position)
+                || protocol.write.is_none()
+                || !seen.insert(position)
+                || group_fields.get(&position) != Some(&state)
+            {
+                return Err(KernelVerifyError::InvalidGroup { operation, group });
+            }
+            let initial_ty = match self.descriptor(operation, state)? {
+                StateDescriptor::Feedback { initial } => initial.ty(),
+                _ => return Err(KernelVerifyError::InvalidFeedback { operation, state }),
+            };
+            if field.value.ty() != initial_ty {
+                return Err(KernelVerifyError::InvalidGroup { operation, group });
+            }
+        }
+        self.groups.entry(group).or_default().commit = Some(operation);
+        Ok(())
+    }
+
+    fn verify_operation(
+        &mut self,
+        scope: &mut Scope,
+        operation: OperationId,
+        kind: &KernelOp,
+        pure: bool,
+        depth: usize,
+    ) -> Result<(), KernelVerifyError> {
+        if pure && !kind.is_pure() {
+            return Err(KernelVerifyError::InvalidLazyBlock { operation });
+        }
+        match kind {
+            KernelOp::Const { dst, value } => {
+                if value.ty() != dst.ty() {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: dst.ty(),
+                        actual: value.ty(),
+                    });
+                }
+                if !value.is_finite() {
+                    return Err(KernelVerifyError::NonFiniteConstant { operation });
+                }
+                let known = match value {
+                    ScalarValue::F64(value) => Some(*value),
+                    _ => None,
+                };
+                self.define(scope, operation, *dst, known)?;
+            }
+            KernelOp::Convert { op, dst, src } => {
+                self.check_value(scope, operation, *src, None)?;
+                let valid = match op {
+                    ConversionOp::Copy => dst.ty() == src.ty(),
+                    ConversionOp::F64ToF32 => {
+                        src.ty() == ScalarType::F64 && dst.ty() == ScalarType::F32
+                    }
+                    ConversionOp::F32ToF64 => {
+                        src.ty() == ScalarType::F32 && dst.ty() == ScalarType::F64
+                    }
+                    ConversionOp::F64ToU64 => {
+                        src.ty() == ScalarType::F64 && dst.ty() == ScalarType::U64
+                    }
+                    ConversionOp::U64ToF32 => {
+                        src.ty() == ScalarType::U64 && dst.ty() == ScalarType::F32
+                    }
+                };
+                if !valid {
+                    return Err(KernelVerifyError::InvalidConversion { operation });
+                }
+                let known = if src.ty() == ScalarType::F64 {
+                    scope.known_f64.get(&src.index()).copied().flatten()
+                } else {
+                    None
+                };
+                if *op == ConversionOp::F64ToU64 {
+                    let Some(value) = known else {
+                        return Err(KernelVerifyError::InvalidConversion { operation });
+                    };
+                    if !value.is_finite()
+                        || !(0.0..=9_007_199_254_740_991.0).contains(&value)
+                        || value.fract() != 0.0
+                    {
+                        return Err(KernelVerifyError::InvalidConversion { operation });
+                    }
+                }
+                self.define(
+                    scope,
+                    operation,
+                    *dst,
+                    known.filter(|_| *op == ConversionOp::Copy),
+                )?;
+            }
+            KernelOp::Neg { dst, src } => {
+                self.check_value(scope, operation, *src, Some(dst.ty()))?;
+                if dst.ty() == ScalarType::Bool {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                let known = if src.ty() == ScalarType::F64 {
+                    scope
+                        .known_f64
+                        .get(&src.index())
+                        .copied()
+                        .flatten()
+                        .map(|value| -value)
+                } else {
+                    None
+                };
+                self.define(scope, operation, *dst, known)?;
+            }
+            KernelOp::Binary { op, dst, lhs, rhs } => {
+                let ty = self.check_same_type(scope, operation, *lhs, *rhs)?;
+                if ty != dst.ty()
+                    || ty == ScalarType::Bool
+                    || (ty == ScalarType::U64 && *op == BinaryOp::Divide)
+                {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                let known = if ty == ScalarType::F64 {
+                    let lhs = scope.known_f64.get(&lhs.index()).copied().flatten();
+                    let rhs = scope.known_f64.get(&rhs.index()).copied().flatten();
+                    match (lhs, rhs) {
+                        (Some(lhs), Some(rhs)) => Some(match op {
+                            BinaryOp::Add => lhs + rhs,
+                            BinaryOp::Subtract => lhs - rhs,
+                            BinaryOp::Multiply => lhs * rhs,
+                            BinaryOp::Divide => lhs / rhs,
+                        }),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                self.define(scope, operation, *dst, known)?;
+            }
+            KernelOp::SampleRate { dst } => {
+                if dst.ty() != ScalarType::F64 {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::F64,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::EnsureFinite { dst, src } => {
+                self.check_value(scope, operation, *src, Some(dst.ty()))?;
+                if !matches!(dst.ty(), ScalarType::F32 | ScalarType::F64) {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::UnaryMath { op, dst, src } => {
+                self.check_value(scope, operation, *src, Some(dst.ty()))?;
+                if !matches!(dst.ty(), ScalarType::F32 | ScalarType::F64)
+                    || (dst.ty() == ScalarType::F32
+                        && matches!(op, UnaryMathOp::Exp | UnaryMathOp::Abs))
+                {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::MinMax { dst, lhs, rhs, .. } => {
+                let ty = self.check_same_type(scope, operation, *lhs, *rhs)?;
+                if ty != dst.ty() || !matches!(ty, ScalarType::F32 | ScalarType::F64) {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Compare {
+                op: _,
+                dst,
+                lhs,
+                rhs,
+            } => {
+                let ty = self.check_same_type(scope, operation, *lhs, *rhs)?;
+                if dst.ty() != ScalarType::Bool || ty == ScalarType::Bool {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::WordBinary { dst, lhs, rhs, .. } => {
+                self.check_value(scope, operation, *lhs, Some(ScalarType::U64))?;
+                self.check_value(scope, operation, *rhs, Some(ScalarType::U64))?;
+                if dst.ty() != ScalarType::U64 {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Select {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                self.check_value(scope, operation, *condition, Some(ScalarType::Bool))?;
+                self.check_same_type(scope, operation, *when_true, *when_false)?;
+                self.check_value(scope, operation, *when_true, Some(dst.ty()))?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::LazySelect {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                self.check_value(scope, operation, *condition, Some(ScalarType::Bool))?;
+                self.reserve_definition(operation, *dst)?;
+                let true_output =
+                    self.verify_block(*when_true, scope, operation, true, depth + 1)?;
+                let false_output =
+                    self.verify_block(*when_false, scope, operation, true, depth + 1)?;
+                if true_output.ty() != dst.ty() || false_output.ty() != dst.ty() {
+                    return Err(KernelVerifyError::InvalidLazyBlock { operation });
+                }
+                scope.initialized.insert(*dst);
+                if dst.ty() == ScalarType::F64 {
+                    scope.known_f64.insert(dst.index(), None);
+                }
+            }
+            KernelOp::Phase {
+                dst,
+                frequency,
+                state,
+            } => {
+                self.check_value(scope, operation, *frequency, Some(ScalarType::F32))?;
+                if dst.ty() != ScalarType::F64
+                    || !matches!(self.descriptor(operation, *state)?, StateDescriptor::Phase)
+                {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                self.use_unique_state(operation, *state)?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::PhaseStep { dst, frequency } => {
+                self.check_value(scope, operation, *frequency, Some(ScalarType::F32))?;
+                if dst.ty() != ScalarType::F64 {
+                    return Err(KernelVerifyError::InvalidMathOperation { operation });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Delay { dst, input, state } => {
+                self.check_value(scope, operation, *input, Some(ScalarType::F32))?;
+                if dst.ty() != ScalarType::F32
+                    || !matches!(
+                        self.descriptor(operation, *state)?,
+                        StateDescriptor::Delay { frames: 1.. }
+                    )
+                {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                self.use_unique_state(operation, *state)?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::FeedbackRead { dst, state } => {
+                self.use_unique_state(operation, *state)?;
+                let initial_ty = match self.descriptor(operation, *state)? {
+                    StateDescriptor::Feedback { initial } => initial.ty(),
+                    _ => {
+                        return Err(KernelVerifyError::InvalidFeedback {
+                            operation,
+                            state: *state,
+                        });
+                    }
+                };
+                if initial_ty != dst.ty() || initial_ty == ScalarType::Bool {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                let protocol = self.state(operation, *state)?;
+                protocol.read = Some(operation);
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::FeedbackWrite { dst, value, state } => {
+                self.check_value(scope, operation, *value, Some(dst.ty()))?;
+                let protocol = self.state(operation, *state)?;
+                if protocol.read.is_none()
+                    || protocol.write.is_some()
+                    || protocol.group.is_some()
+                    || protocol.field.is_some()
+                {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                let initial_ty = match self.descriptor(operation, *state)? {
+                    StateDescriptor::Feedback { initial } => initial.ty(),
+                    _ => {
+                        return Err(KernelVerifyError::InvalidFeedback {
+                            operation,
+                            state: *state,
+                        });
+                    }
+                };
+                if initial_ty != value.ty() {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                self.state(operation, *state)?.write = Some(operation);
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::FeedbackGroupRead {
+                group,
+                field,
+                dst,
+                state,
+            } => {
+                self.verify_group_read(operation, *group, *field, *dst, *state)?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::FeedbackGroupWrite {
+                group,
+                field,
+                dst,
+                value,
+                state,
+            } => {
+                self.check_value(scope, operation, *value, Some(dst.ty()))?;
+                self.verify_group_write(operation, *group, *field, *value, *state)?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::FeedbackGroupCommit {
+                group,
+                fields,
+                outputs,
+            } => {
+                self.verify_group_commit(scope, operation, *group, fields, outputs)?;
+            }
+            KernelOp::SetOutput { src } => {
+                self.check_value(scope, operation, *src, Some(ScalarType::F32))?;
+                if self.kernel.output != KernelOutput::Mono {
+                    return Err(KernelVerifyError::OutputLayoutMismatch);
+                }
+                self.outputs += 1;
+            }
+            KernelOp::SetStereoOutput { left, right } => {
+                self.check_value(scope, operation, *left, Some(ScalarType::F32))?;
+                self.check_value(scope, operation, *right, Some(ScalarType::F32))?;
+                if self.kernel.output != KernelOutput::Stereo {
+                    return Err(KernelVerifyError::OutputLayoutMismatch);
+                }
+                self.outputs += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_block(
+        &mut self,
+        block: BlockId,
+        outer: &Scope,
+        parent_operation: OperationId,
+        pure: bool,
+        depth: usize,
+    ) -> Result<ValueId, KernelVerifyError> {
+        if depth > MAX_LAZY_DEPTH {
+            return Err(KernelVerifyError::LazyDepthLimit);
+        }
+        if !self.visited.insert(block.index()) {
+            return Err(KernelVerifyError::InvalidControlFlow {
+                operation: parent_operation,
+            });
+        }
+        let Some(operations) = self
+            .kernel
+            .blocks
+            .get(block.index())
+            .map(|block| block.operations.clone())
+        else {
+            return Err(KernelVerifyError::UnknownBlock {
+                operation: parent_operation,
+                block,
+            });
+        };
+        let mut scope = outer.clone();
+        for operation in operations {
+            if operation.id.index() != self.expected_operation {
+                return Err(KernelVerifyError::InvalidOperationId {
+                    expected: self.expected_operation,
+                    actual: operation.id,
+                });
+            }
+            let source = self
+                .kernel
+                .source_instructions
+                .get(self.expected_operation)
+                .copied()
+                .ok_or(KernelVerifyError::SourceInstructionCount {
+                    instructions: self.expected_operation + 1,
+                    mappings: self.kernel.source_instructions.len(),
+                })?;
+            if source >= self.kernel.source_instruction_count {
+                return Err(KernelVerifyError::InvalidSourceInstruction {
+                    operation: operation.id,
+                    instruction: source,
+                });
+            }
+            self.expected_operation += 1;
+            self.verify_operation(&mut scope, operation.id, &operation.kind, pure, depth)?;
+        }
+        let output = self.kernel.blocks[block.index()].output;
+        match (pure, output) {
+            (true, Some(output)) => {
+                if !scope.initialized.contains(&output) {
+                    return Err(KernelVerifyError::InvalidLazyBlock {
+                        operation: parent_operation,
+                    });
+                }
+                Ok(output)
+            }
+            (false, None) => Ok(ValueId::new(0, ScalarType::F32)),
+            _ => Err(KernelVerifyError::InvalidLazyBlock {
+                operation: parent_operation,
+            }),
+        }
+    }
+
+    fn finish(self) -> Result<(), KernelVerifyError> {
+        if self.visited.len() != self.kernel.blocks.len()
+            || self.expected_operation != self.kernel.source_instructions.len()
+        {
+            return Err(KernelVerifyError::InvalidControlFlow {
+                operation: OperationId::new(self.expected_operation),
+            });
+        }
+        for ty in [
+            ScalarType::F32,
+            ScalarType::F64,
+            ScalarType::U64,
+            ScalarType::Bool,
+        ] {
+            let defined = self.defined.iter().filter(|value| value.ty() == ty).count();
+            let declared = self.kernel.value_counts.count(ty);
+            if defined != declared {
+                let value = ValueId::new(defined, ty);
+                return Err(KernelVerifyError::MissingValueDefinition(value));
+            }
+        }
+        if self.outputs == 0 {
+            return Err(KernelVerifyError::MissingOutput);
+        }
+        if self.outputs != 1 {
+            return Err(KernelVerifyError::OutputLayoutMismatch);
+        }
+        let last = self
+            .kernel
+            .blocks
+            .get(self.kernel.entry.index())
+            .and_then(|block| block.operations.last());
+        if !matches!(
+            last.map(|operation| &operation.kind),
+            Some(KernelOp::SetOutput { .. } | KernelOp::SetStereoOutput { .. })
+        ) {
+            return Err(KernelVerifyError::NonFinalOutput {
+                operation: last
+                    .map(|operation| operation.id)
+                    .unwrap_or(OperationId::new(0)),
+            });
+        }
+        for (index, protocol) in self.states.iter().enumerate() {
+            let state = StateId::new(index);
+            if !protocol.used {
+                return Err(KernelVerifyError::MissingState(state));
+            }
+            match self.kernel.states[index] {
+                StateDescriptor::Feedback { .. } => {
+                    if protocol.read.is_none() || protocol.write.is_none() {
+                        return Err(KernelVerifyError::InvalidFeedback {
+                            operation: protocol.read.unwrap_or(OperationId::new(0)),
+                            state,
+                        });
+                    }
+                }
+                StateDescriptor::Phase | StateDescriptor::Delay { .. } => {}
+            }
+        }
+        for (index, (group, protocol)) in self.groups.into_iter().enumerate() {
+            if group.index() != index {
+                return Err(KernelVerifyError::InvalidGroup {
+                    operation: OperationId::new(self.expected_operation),
+                    group,
+                });
+            }
+            if protocol.commit.is_none() {
+                return Err(KernelVerifyError::MissingGroupCommit { group });
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn verify(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
+    if kernel.entry.index() >= kernel.blocks.len() {
+        return Err(KernelVerifyError::UnknownBlock {
+            operation: OperationId::new(0),
+            block: kernel.entry,
+        });
+    }
+    if let Some(origins) = &kernel.origins
+        && origins.len() != kernel.source_instructions.len()
+    {
+        return Err(KernelVerifyError::OriginCount {
+            operations: kernel.source_instructions.len(),
+            origins: origins.len(),
+        });
+    }
+    for ty in [
+        ScalarType::F32,
+        ScalarType::F64,
+        ScalarType::U64,
+        ScalarType::Bool,
+    ] {
+        checked_bytes(kernel.value_counts.count(ty), ty.size())?;
+    }
+    let mut delay_frames = 0_usize;
+    for state in &kernel.states {
+        match state {
+            StateDescriptor::Phase => {}
+            StateDescriptor::Delay { frames } => {
+                if *frames == 0 {
+                    return Err(KernelVerifyError::ResourceOverflow);
+                }
+                checked_bytes(*frames, size_of::<f32>())?;
+                delay_frames = delay_frames
+                    .checked_add(*frames)
+                    .ok_or(KernelVerifyError::ResourceOverflow)?;
+            }
+            StateDescriptor::Feedback { initial } => {
+                if !initial.is_finite() || initial.ty() == ScalarType::Bool {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation: OperationId::new(0),
+                        state: StateId::new(0),
+                    });
+                }
+            }
+        }
+    }
+    checked_bytes(delay_frames, size_of::<f32>())?;
+
+    let mut verifier = Verifier::new(kernel);
+    verifier.verify_block(
+        kernel.entry,
+        &Scope::default(),
+        OperationId::new(0),
+        false,
+        0,
+    )?;
+    verifier.finish()
+}
+
+pub fn resources(kernel: &FrameKernelIr) -> Result<KernelResources, KernelVerifyError> {
+    verify(kernel)?;
+    let mut state_bytes = 0_usize;
+    let mut delay_buffer_frames = 0_usize;
+    for state in &kernel.states {
+        let bytes = match state {
+            StateDescriptor::Phase => size_of::<f64>(),
+            StateDescriptor::Delay { frames } => {
+                delay_buffer_frames = delay_buffer_frames
+                    .checked_add(*frames)
+                    .ok_or(KernelVerifyError::ResourceOverflow)?;
+                size_of::<usize>()
+            }
+            StateDescriptor::Feedback { initial } => initial.ty().size() * 2,
+        };
+        state_bytes = state_bytes
+            .checked_add(bytes)
+            .ok_or(KernelVerifyError::ResourceOverflow)?;
+    }
+    Ok(KernelResources {
+        values: kernel.value_counts,
+        state_slots: kernel.states.len(),
+        state_bytes,
+        delay_buffer_frames,
+        operations: kernel.operation_count(),
+        blocks: kernel.blocks.len(),
+    })
+}
+
+fn checked_bytes(count: usize, size: usize) -> Result<usize, KernelVerifyError> {
+    let bytes = count
+        .checked_mul(size)
+        .ok_or(KernelVerifyError::ResourceOverflow)?;
+    if bytes > isize::MAX as usize {
+        return Err(KernelVerifyError::ResourceOverflow);
+    }
+    Ok(bytes)
+}
+
+pub fn verify_origins(
+    kernel: &FrameKernelIr,
+    sources: &SourceMap,
+) -> Result<(), KernelVerifyError> {
+    verify(kernel)?;
+    if let Some(origins) = &kernel.origins {
+        for (index, origin) in origins.iter().enumerate() {
+            if !origin_is_valid(sources, origin) {
+                return Err(KernelVerifyError::InvalidOrigin {
+                    operation: OperationId::new(index),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn origin_is_valid(sources: &SourceMap, origin: &NodeOrigin) -> bool {
+    span_is_valid(sources, origin.primary)
+        && origin
+            .inlined_from
+            .iter()
+            .all(|call| span_is_valid(sources, call.call_span))
+}
+
+fn span_is_valid(sources: &SourceMap, span: SourceSpan) -> bool {
+    let Some(source) = sources.get(span.source()) else {
+        return false;
+    };
+    let text = source.text();
+    span.start() <= span.end()
+        && span.end() <= text.len()
+        && text.is_char_boundary(span.start())
+        && text.is_char_boundary(span.end())
+}

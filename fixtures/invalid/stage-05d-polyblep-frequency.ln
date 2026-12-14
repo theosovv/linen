@@ -1,3 +1,5 @@
-let zero = sine(0);
-let out = saw_polyblep(zero / zero);
+use "stdlib/oscillators.ln" as oscillators;
+
+let zero = oscillators.sine(0);
+let out = oscillators.saw_polyblep(zero / zero);
 render 1ms;

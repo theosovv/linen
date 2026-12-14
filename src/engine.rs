@@ -8,6 +8,41 @@ use crate::{
     vm::{SharedBytecode, Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError},
 };
 
+pub trait EngineExecutor: fmt::Debug + Send {
+    fn sample_index(&self) -> u64;
+    fn reset(&mut self);
+    fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError>;
+}
+
+#[derive(Debug)]
+enum Execution<'program> {
+    Reference(Vm<'program>),
+    Provided(Box<dyn EngineExecutor>),
+}
+
+impl Execution<'_> {
+    fn sample_index(&self) -> u64 {
+        match self {
+            Self::Reference(vm) => vm.sample_index(),
+            Self::Provided(executor) => executor.sample_index(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Reference(vm) => vm.reset(),
+            Self::Provided(executor) => executor.reset(),
+        }
+    }
+
+    fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError> {
+        match self {
+            Self::Reference(vm) => vm.render_into(output),
+            Self::Provided(executor) => executor.render_into(output),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RenderConfig {
     pub sample_rate: u32,
@@ -199,11 +234,27 @@ impl ExecutableProgram {
         Engine::from_compiled(&self.program, config)
     }
 
+    pub fn create_engine_with_executor(
+        &self,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+    ) -> Result<Engine<'_>, EngineCreateError> {
+        Engine::from_compiled_with_executor(&self.program, config, executor)
+    }
+
     pub fn create_owned_engine(
         self: &Arc<Self>,
         config: EngineConfig,
     ) -> Result<OwnedEngine, EngineCreateError> {
         OwnedEngine::from_executable(Arc::clone(self), config)
+    }
+
+    pub fn create_owned_engine_with_executor(
+        self: &Arc<Self>,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+    ) -> Result<OwnedEngine, EngineCreateError> {
+        OwnedEngine::from_executor(Arc::clone(self), config, executor)
     }
 }
 
@@ -234,7 +285,7 @@ fn validate_engine_config(
 #[derive(Debug)]
 pub struct Engine<'program> {
     program: &'program CompiledProgram,
-    vm: Vm<'program>,
+    execution: Execution<'program>,
     config: EngineConfig,
 }
 
@@ -247,7 +298,20 @@ impl<'program> Engine<'program> {
         let vm = Vm::new(&program.bytecode, config.into())?;
         Ok(Self {
             program,
-            vm,
+            execution: Execution::Reference(vm),
+            config,
+        })
+    }
+
+    pub fn from_compiled_with_executor(
+        program: &'program CompiledProgram,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+    ) -> Result<Self, EngineCreateError> {
+        validate_engine_config(program, config)?;
+        Ok(Self {
+            program,
+            execution: Execution::Provided(executor),
             config,
         })
     }
@@ -260,16 +324,16 @@ impl<'program> Engine<'program> {
         self.config
     }
 
-    pub const fn sample_index(&self) -> u64 {
-        self.vm.sample_index()
+    pub fn sample_index(&self) -> u64 {
+        self.execution.sample_index()
     }
 
     pub fn reset(&mut self) {
-        self.vm.reset();
+        self.execution.reset();
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
-        self.vm.render_into(output)
+        self.execution.render_into(output)
     }
 }
 
@@ -277,7 +341,7 @@ impl<'program> Engine<'program> {
 #[derive(Debug)]
 pub struct OwnedEngine {
     program: Arc<ExecutableProgram>,
-    vm: Vm<'static>,
+    execution: Execution<'static>,
     config: EngineConfig,
 }
 
@@ -290,7 +354,20 @@ impl OwnedEngine {
         let vm = Vm::new_owned(Arc::clone(&program), config.into())?;
         Ok(Self {
             program,
-            vm,
+            execution: Execution::Reference(vm),
+            config,
+        })
+    }
+
+    fn from_executor(
+        program: Arc<ExecutableProgram>,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+    ) -> Result<Self, EngineCreateError> {
+        validate_engine_config(&program.program, config)?;
+        Ok(Self {
+            program,
+            execution: Execution::Provided(executor),
             config,
         })
     }
@@ -303,15 +380,15 @@ impl OwnedEngine {
         self.config
     }
 
-    pub const fn sample_index(&self) -> u64 {
-        self.vm.sample_index()
+    pub fn sample_index(&self) -> u64 {
+        self.execution.sample_index()
     }
 
     pub fn reset(&mut self) {
-        self.vm.reset();
+        self.execution.reset();
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
-        self.vm.render_into(output)
+        self.execution.render_into(output)
     }
 }

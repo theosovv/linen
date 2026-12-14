@@ -14,7 +14,7 @@
 
 Its first product scenario is **Explainable FM**: helping users understand how operator topology, frequency ratios, modulation index, and envelopes shape a sound. Linen itself remains a general-purpose DSP core rather than becoming an FM-specific language.
 
-> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, **7E**, and **7F** are complete. The implemented paths are `source set → Typed module graph → IR → baseline-optimized bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, continuous `play` until Ctrl+C, and an explicit unoptimized oracle. The next production stage is **7G**, and **Linen Core 0.1.0 has not been released**.
+> **Current status:** stages 0–6, corrective **6H**, **7A**, **7B**, **7C**, corrective **7C.1**, **7D**, the post-review **pre-7E corrective**, **7E**, **7F**, **7G**, and correctives **7G.2**, **7G.3**, **7G.4**, **7G.5**, and **7G.6** are complete. The implemented paths are `source set → Typed module graph → IR → baseline-optimized typed bytecode → ExecutableProgram → preallocated Engine → WAV` and `ExecutableProgram → OwnedEngine → CPAL realtime output`, including the explicitly imported embedded source stdlib, canonical offline `render`, continuous `play` until Ctrl+C, and an explicit unoptimized oracle. Corrective **7G.5** established the supported Cranelift adapter and first accepted source baseline. Corrective **7G.6** is complete under SPEC 0.24.0 and ADR 0034/0037: algorithm-specific native builtins/mirrors and legacy expansion are removed, old unqualified algorithm calls return `E2102`, and explicit canonical source is the only production algorithm path. Core/CLI retain reference defaults; adapter `Auto` selects Cranelift on x86-64 Linux and reference elsewhere without error-triggered fallback. Clean commit `e0db04e39a14e97180014dd1177306ac9fd69f8a` establishes the new accepted source baseline with supported Engine p99 **311.075/347.881 µs** and offline **17.882/18.059 ms** in `None`/`Baseline`; all required A/A, absolute, and same-source gates pass. The only next production stage is **8A**, subject to a separate task and allowlist. **Linen Core 0.1.0 has not been released**.
 
 ## Direction
 
@@ -47,11 +47,13 @@ Core 0.1 is intended to provide the language, execution, diagnostics, probes, an
 - One-time function arguments and locals, sharing, fresh per-call state, and inner-to-outer call origins.
 - Typed DAG IR, typed register bytecode, structural and origin verifiers, capability/resource metadata, and a preallocated block VM.
 - A default correctness-first baseline optimizer with finite scalar folding/hoisting, pure CSE and safe compaction, constant-rate scalar forwarding/lift elimination, and checked audio-register reuse. `OptimizationLevel::None` retains the unoptimized differential oracle; optimized/unoptimized samples, PCM, and source diagnostics preserve the documented bitwise/exact contract.
-- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks over the shared VM execution path.
+- Opaque validated `ExecutableProgram`, checked `EngineConfig`, independent borrowing `Engine` instances with preallocated state, explicit `render_offline`, and Arc-backed `OwnedEngine` for `Send + 'static` realtime callbacks. Core uses the reference VM by default; the separate supported Cranelift adapter creates Engines through the same contract on x86-64 Linux and provides explicit reference selection. See [execution backends](docs/execution.md).
 - Deterministic reset and block-partition-independent samples and runtime diagnostics for the implemented stage-6 language.
 - `sine`, `phasor`, naive `saw`/`square`/`triangle`, and separate `saw_polyblep`/`square_polyblep` oscillators with independent `f64` phase state.
 - Arithmetic `gain`/`mix`, explicit `stereo(left, right)`, equal-power `pan`, and explicit-seed SplitMix64 `noise`.
-- Initial `stdlib/mixing.ln` with explicitly imported `mixing.gain`/`mixing.mix`, root-relative imports from entry and nested modules, and an embedded canonical CLI provider that works from arbitrary entry directories without local stdlib copies. Native/source primitive operations and resource counts, exact audio/WAV parity, and source-order user-function shadowing of builtin names are preserved.
+- Typed `Sig64`, `U64`, and `Bool` execution with exact hexadecimal literals, width-specific conversions/math, comparisons, eager and pure-region lazy select, `phase`/`phase_step`/`sample_rate`, and typed `Sig64`/`U64` feedback. Wide/word/predicate register banks are verified, preallocated, reset deterministically, and included in the checked VM memory budget.
+- Atomic flat record feedback with ordered `Sig`/`Sig64`/`U64` state, contextual terminal `step(output, next)`, structured and Stereo output, typed group read/write/commit, verified malformed-protocol rejection, and unchanged current state on failed commits.
+- Source-only `stdlib/mixing.ln`, `stdlib/oscillators.ln`, `stdlib/filters.ln`, and `stdlib/random.ln` with root-relative embedded CLI imports. All 13 inventory algorithms require explicit canonical imports; native builtins/mirrors and legacy algorithm lowering were removed in 7G.6. Old unqualified calls return ordinary `E2102` diagnostics, while independent native algorithms remain only in test support as oracles.
 - One-pole and RBJ lowpass filters, static-seconds `delay` with a checked memory budget, and `feedback` with an explicit one-sample delay.
 - Streaming mono/stereo PCM16 RIFF/WAVE output with interleaved channels, checked sizes, clipping, structured non-finite-sample diagnostics, and buffered library-boundary writes with explicit flush handling.
 - Checked source/token/AST limits, aggregate non-delay VM working-memory and separate delay budgets, and poisoned-until-reset VM behavior after dispatch errors.
@@ -88,7 +90,21 @@ Stage **7E** is complete under SPEC 0.16.0 and ADR 0028. The backend/ownership s
 
 Stage **7F** is complete under SPEC 0.17.0 and ADR 0029. The default baseline optimizer and explicit `None` oracle pass generated/static bitwise parity, partition/reset/poison/debug-stripping, exact nonfinite diagnostic, verifier, resource, and allocation checks. Debug and release each recorded **467 integration + 9 allocation tests (476 total)**, with no failed or ignored tests. The separate release benchmark reports per-transform compile/create/VM-only/end-to-end medians and resource reductions for representative stdlib/DSP graphs. See the [7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
 
-Not implemented yet: gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Further source DSP migration and canonical switching remain assigned to 7G. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
+Stage **7G** is complete under SPEC 0.18.0 and ADR 0030/0031. Typed wide/word execution and source oscillator/pan/one-pole/SplitMix64 alternatives pass independent native/source, partition/reset/nonfinite, optimizer, verifier, real-CLI, and allocation checks. Debug and release each recorded **489 integration + 11 allocation tests (500 total)**, with no failed or ignored tests. The 21-repetition release benchmark separates compile/create/VM-only/render and accepts `gain` canonically; other candidates remain native by the measured budget, and RBJ is deferred. Native deletion was not performed. See the [7G report](docs/development/stages/stage-07g-dual-source-dsp-migration.md).
+
+Corrective **7G.1 is on hold for audit**: lazy pure regions and fused blocks are implemented as an experiment, while record feedback/RBJ and native deletion are not implemented and the 5% performance gate is not met. See the [approach and evidence report](docs/development/stages/stage-07g1-source-execution-and-native-removal.md).
+
+Corrective **7G.2 is complete** under SPEC 0.20.0 and ADR 0035/0037. The rejected `FusedBlock` experiment and nested executor are removed; lazy pure regions pass an independent semantic/verifier/generated matrix, including regressions for destination/branch types, branch-local initialization, and nested origins. Debug and release each recorded **5 library unit + 10 allocation + 496 other integration = 511 tests**, with no failed or ignored tests. The migration benchmark reports absolute timings, median/MAD, environment, source/native, Baseline-vs-None, and A/A noise; all 12 parity checks passed, while 10/24 A/A comparisons met all 5% diagnostic thresholds, so no accepted performance baseline is claimed. Record feedback/RBJ, kernel/backend work, canonical migration, and native deletion remain separate 7G.3–7G.6 stages. See the [7G.2 report](docs/development/stages/stage-07g2-cleanup-semantic-stabilization.md).
+
+Corrective **7G.3 is complete** under SPEC 0.21.0 and ADR 0038. Atomic record feedback separates materialized output from next state and rejects partial/malformed group protocols. Source RBJ passes independent impulse, high-Q, endpoint, nonfinite, reset, partition, allocation, and repeated-process CLI checks. Debug and release each recorded **6 library unit + 11 allocation + 515 other integration = 532 tests**, with no failed or ignored tests. The migration benchmark passed 13/13 parity checks; source RBJ Baseline measured 71.730 µs per 128-frame block and 5618.316 µs per 200 ms offline render on the documented working-tree host. A/A noise exceeded the 5% diagnostic threshold, so this is not an accepted performance baseline. Native RBJ remains canonical. See the [7G.3 report](docs/development/stages/stage-07g3-atomic-record-feedback-source-rbj.md).
+
+Corrective **7G.4 is complete** under SPEC 0.22.0 and ADR 0036. The experimental `FrameKernelIr` uses typed scalar values and explicit lazy branches instead of per-temporary block buffers. Its safe and isolated Cranelift candidates share the same verifier, state, origins, and differential/generated/PCM corpus; neither is an Engine/CLI production default. Commit-bound measurements select Cranelift for 7G.5 with 92.391/91.959% aggregate improvement and passing absolute stress gates, while safe production execution is rejected. Root debug/release each pass **552 tests**, and the Cranelift crate passes **14 tests** in each profile. Native 5% and noisy A/A limitations are documented in the [7G.4 report](docs/development/stages/stage-07g4-frame-kernel-backend-spike.md).
+
+Corrective **7G.5 is complete** under SPEC 0.23.0 and ADR 0039. The owned `EngineExecutor` and separate supported Cranelift adapter share Engine, offline WAV, and bounded realtime callback contracts with the reference VM. Universal legacy lowering covers old unqualified builtins without native substitution; all 13 inventory algorithms are canonical source with explicit example imports. Root debug/release each pass **555 tests**, and the adapter passes **24 tests** in each profile with no failed or ignored tests. Commit `a81a1f5b3b1133d684ad761988645779584f2727` establishes the first accepted source baseline: supported Engine p99 **559.233/560.414 µs**, offline **34.861/34.514 ms**, and aggregate improvement **91.094/91.315%** in `None`/`Baseline`, with all required Engine A/A comparisons valid. Migration VM parity is 13/13, while 6/26 A/A comparisons are valid, so it is not an accepted baseline. See the [7G.5 report](docs/development/stages/stage-07g5-production-execution-canonical-source.md) and [execution backend documentation](docs/execution.md).
+
+Corrective **7G.6 is complete** under SPEC 0.24.0 and ADR 0034/0037. All 13 algorithm-specific native builtins/mirrors, dedicated IR/bytecode/VM/DSP paths, and legacy kernel expansion are removed. All fixtures and generated programs use explicit canonical imports; each removed unqualified name has an exact `E2102` regression, and independent native algorithms survive only in `test-support/reference`. Root debug/release each pass **555 tests**, and the adapter passes **24 tests** in each profile with no failed or ignored tests. Clean commit `e0db04e39a14e97180014dd1177306ac9fd69f8a` establishes the new accepted source baseline: supported Engine p50/p95/p99 **242.211/295.640/311.075 µs** in `None` and **238.649/293.265/347.881 µs** in `Baseline`, with offline **17.882/18.059 ms**. All required Engine A/A, absolute budgets, and same-source regression gates pass. See the [7G.6 report](docs/development/stages/stage-07g6-native-deletion-explicit-import.md).
+
+Not implemented yet: gate/ADSR, phase modulation, offline events, voices, public probes, spectrum export, `inspect`, and FM Lab. Realtime support is limited to the documented reference configuration; no production-grade realtime, cross-platform bitwise-output, MIDI, GUI, plugin, or hardware readiness is claimed.
 
 ## Requirements
 
@@ -121,11 +137,11 @@ A stage must not be marked complete with failing, newly ignored, or flaky checks
 
 ## Current CLI
 
-Check and render the Beep fixture:
+Check and render the canonical Beep fixture through the embedded source stdlib:
 
 ```bash
-cargo run -- check fixtures/valid/stage-01-beep.ln
-cargo run -- render fixtures/valid/stage-01-beep.ln --output beep.wav
+cargo run -- check fixtures/valid/stage-07g5/beep.ln
+cargo run -- render fixtures/valid/stage-07g5/beep.ln --output beep.wav
 ```
 
 The standard-library fixture works directly through the embedded CLI provider:
@@ -183,14 +199,20 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **7D — Executable/Engine/offline host** | **Complete** | Opaque validated executable, preallocated Engine, canonical `render`, compatible `run`, WAV through shared execution |
 | **7E — Minimal realtime output** | **Complete** | CPAL `play`, OwnedEngine, fake-device parity, audible RT-01, lifecycle/xrun/allocation/benchmark acceptance |
 | **7F — Baseline optimizer** | **Complete** | Bitwise-verified folding, pure CSE/DCE, lift elimination, buffer reuse, and measured acceptance |
-| **7G — Dual source DSP migration** | Next; specified, not implemented | Measured native/source migration, canonical-switch decisions and stdlib expansion |
-| **8A — Gate and ADSR** | Specified, not implemented | Deterministic envelope lifecycle |
+| **7G — Dual source DSP migration** | **Complete** | Typed execution, source alternatives, measured canonical decisions and native mirrors |
+| **7G.2 — Cleanup and semantic stabilization** | **Complete** | Independent lazy regions without `FusedBlock` |
+| **7G.3 — Atomic record feedback/source RBJ** | **Complete** | `step(output, next)`, atomic group commit, source RBJ candidate |
+| **7G.4 — FrameKernelIr/backend spike** | **Complete** | Bufferless kernel and measured backend decision |
+| **7G.5 — Production/canonical source** | **Complete** | Supported Cranelift adapter, universal legacy lowering, canonical source and first accepted baseline |
+| **7G.6 — Native deletion/pre-8A** | **Complete** | Source-only Kernel, independent native oracles, explicit-import break, accepted clean baseline |
+| **8A — Gate and ADSR** | Next; specified, not implemented | Deterministic envelope lifecycle; requires a separate task and allowlist |
 | **8B — Phase modulation** | Specified, not implemented | Precise PM operator/state contract and two-operator FM |
 | **8C — Offline events** | Specified, not implemented | Sample-accurate note/gate sequencing |
 | **8D — Offline polyphony** | Specified, not implemented | Bounded deterministic voice pool and independent voice state |
 | **9A — Probe core** | Specified, not implemented | Pass-through probes, capture, and summaries without output changes |
 | **9B — Analysis and export** | Specified, not implemented | Waveform data, peak/RMS, FFT/spectrum contracts |
 | **9C — Inspection manifest** | Specified, not implemented | Origins, probe/parameter/route/resource metadata |
+| **Pre-0.1 RC — production VM retirement and execution cleanup** | Planned; blocked by 8A–9C and retirement gates | Compiled-only production, safe scalar oracle in test support, Core/CLI without bytecode VM, explicit target contract, and full correctness/realtime/allocation/performance gates; VM removal is mandatory and unmet gates delay RC |
 | **0.1 RC** | Not reached | FM-01/FM-02, RT-01, compatibility, release benchmarks and documentation |
 
 ### After Core 0.1.0
@@ -208,14 +230,18 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Explainable FM product concept](docs/explainable-fm.md).
 - [Ecosystem and artifact boundaries](<docs/linen — подготовка к экосистеме.md>).
 - [Development process and current state](docs/development/README.md).
+- [Execution backends, adapter defaults, and target limitations](docs/execution.md).
 - [Completed stage 7A report](docs/development/stages/stage-07a-minimal-modules.md).
 - [Completed stage 7B report](docs/development/stages/stage-07b-structured-graph-construction.md).
 - [Completed stage 7C report](docs/development/stages/stage-07c-kernel-numeric-stdlib.md), [corrective 7C.1 report](docs/development/stages/stage-07c1-canonical-stdlib-provider.md), and [DSP inventory](docs/development/dsp-inventory.md).
 - [Completed stage 7D report](docs/development/stages/stage-07d-executable-engine-offline-host.md).
 - [Completed stage 7E report](docs/development/stages/stage-07e-minimal-realtime-output.md).
 - [Completed stage 7F report](docs/development/stages/stage-07f-baseline-optimizer.md).
+- [Completed stage 7G report](docs/development/stages/stage-07g-dual-source-dsp-migration.md) and [migration inventory](docs/development/dsp-inventory.md).
+- [Completed corrective 7G.5 report](docs/development/stages/stage-07g5-production-execution-canonical-source.md).
+- [Completed corrective 7G.6 report](docs/development/stages/stage-07g6-native-deletion-explicit-import.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer ADR 0024–0029.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer/typed-migration/source-only/VM-retirement ADR 0024–0040.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

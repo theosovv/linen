@@ -1,3 +1,5 @@
+mod common;
+
 use std::panic::catch_unwind;
 
 use linen::syntax::{
@@ -61,7 +63,7 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
     assert_eq!(expression.span.source(), source);
 
     match &expression.kind {
-        ExprKind::Number(_) => {}
+        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::U64(_) => {}
         ExprKind::Identifier(identifier) => assert_eq!(identifier.span.source(), source),
         ExprKind::Call { callee, arguments } => {
             assert_eq!(callee.span.source(), source);
@@ -85,6 +87,7 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
             name,
             initial,
             body,
+            ..
         } => {
             assert_eq!(name.span.source(), source);
             assert_expression_source(initial, source);
@@ -130,39 +133,53 @@ fn assert_pattern_source(pattern: &linen::syntax::Pattern, source: SourceId) {
 #[test]
 fn spec_4_3_beep_fixture_builds_the_expected_ast() {
     let source = include_str!("../fixtures/valid/stage-01-beep.ln");
-    let program = parse(source, test_source_id()).expect("Beep should parse");
+    let program = common::parse_module_program(source, test_source_id());
 
-    assert_eq!(program.span, span(0, 37));
+    assert_eq!(program.span, span(0, source.trim_end().len()));
     assert_eq!(program.bindings().len(), 1);
     let binding = &program.bindings()[0];
     assert_eq!(binding.name.name, "out");
-    assert_eq!(binding.name.span, span(4, 7));
-    assert_eq!(binding.span, span(0, 26));
+    let declaration = source.find("let out").unwrap();
+    let out = source.find("out").unwrap();
+    assert_eq!(binding.name.span, span(out, out + 3));
+    let semicolon = declaration + source[declaration..].find(';').unwrap();
+    assert_eq!(binding.span, span(declaration, semicolon + 1));
     assert!(binding.annotation.is_none());
 
     let (operator, left, right) = as_binary(&binding.value);
     assert_eq!(operator, BinaryOp::Multiply);
-    assert_eq!(binding.value.span, span(10, 25));
+    let value = source.find("oscillators.sine(440) * 0.1").unwrap();
+    assert_eq!(
+        binding.value.span,
+        span(value, value + "oscillators.sine(440) * 0.1".len())
+    );
     assert!(matches!(right.kind, ExprKind::Number(value) if value == 0.1));
-    assert_eq!(right.span, span(22, 25));
+    let decimal = source.find("0.1").unwrap();
+    assert_eq!(right.span, span(decimal, decimal + 3));
 
     match &left.kind {
         ExprKind::Call { callee, arguments } => {
             assert_eq!(callee.name, "sine");
-            assert_eq!(callee.span, span(10, 14));
+            assert_eq!(callee.span, span(value, value + "oscillators.sine".len()));
             assert_eq!(arguments.len(), 1);
             assert!(matches!(arguments[0].kind, ExprKind::Number(value) if value == 440.0));
-            assert_eq!(arguments[0].span, span(15, 18));
+            let frequency = source.find("440").unwrap();
+            assert_eq!(arguments[0].span, span(frequency, frequency + 3));
         }
         other => panic!("expected sine call, got {other:?}"),
     }
-    assert_eq!(left.span, span(10, 19));
+    assert_eq!(
+        left.span,
+        span(value, value + "oscillators.sine(440)".len())
+    );
 
     assert!(!program.render.negative);
     assert_eq!(program.render.duration.value, 2.0);
     assert_eq!(program.render.duration.unit, DurationUnit::Seconds);
-    assert_eq!(program.render.duration.span, span(34, 36));
-    assert_eq!(program.render.span, span(27, 37));
+    let render = source.find("render").unwrap();
+    let duration = source.find("2s").unwrap();
+    assert_eq!(program.render.duration.span, span(duration, duration + 2));
+    assert_eq!(program.render.span, span(render, source.trim_end().len()));
 }
 
 #[test]
@@ -325,9 +342,9 @@ fn spec_4_3_missing_and_duplicate_out_have_stable_spans() {
 fn spec_4_3_top_level_expressions_and_durations_outside_render_are_rejected() {
     assert_parse_error("1;", ErrorCode::UnexpectedToken, span(0, 1));
     assert_parse_error(
-        "let out = true; render 1s;",
+        "let out = event; render 1s;",
         ErrorCode::UnexpectedToken,
-        span(10, 14),
+        span(10, 15),
     );
     assert_parse_error(
         "let out = 1s; render 1s;",
@@ -721,8 +738,8 @@ fn regression_stage_07a_direct_call_counts_toward_the_ast_node_budget() {
         },
     )
     .expect_err("the direct call is the third node and must be charged after its argument");
-    let callee = source.find("sine").expect("the fixture has a call");
-    assert_eq!(diagnostic.primary().span(), span(callee, callee + 4));
+    let callee = source.find("phase").expect("the fixture has a call");
+    assert_eq!(diagnostic.primary().span(), span(callee, callee + 5));
 }
 
 #[test]
@@ -731,7 +748,7 @@ fn spec_4_6_structured_ast_spans_keep_a_nondefault_source_id() {
     let mut sources = SourceMap::new();
     sources.add_source("first.ln", "");
     let source_id = sources.add_source("structured.ln", source);
-    let program = parse(source, source_id).expect("structured source should parse");
+    let program = common::parse_module_program(source, source_id);
 
     assert_eq!(program.span.source(), source_id);
     assert_eq!(program.render.span.source(), source_id);

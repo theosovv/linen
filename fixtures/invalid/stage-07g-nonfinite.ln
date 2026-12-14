@@ -1,0 +1,5 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+let zero = oscillators.sine(0);
+let out = narrow(ensure_finite64(1 / wide(zero)));
+render 1ms;

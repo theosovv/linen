@@ -1,10 +1,12 @@
+use "stdlib/random.ln" as random;
+
 type Inner = | A | B;
 type Outer = | Wrap { inner: Inner };
 let validate = (inner: Inner): Sig => {
   let outer = Wrap { inner: inner };
   match outer {
     | Wrap { inner: A } => 0,
-    | Wrap { inner: B } => noise(-1),
+    | Wrap { inner: B } => random.noise(-1),
   }
 };
 let out = 1;

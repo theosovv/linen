@@ -1,6 +1,6 @@
 # 0024. `f64` phase в периодах и fused oscillator/PM intrinsics
 
-- Статус: принят для 7C.
+- Статус: принят для 7C; запрет source composition поверх отдельного phase/state representation заменён ADR 0030 в 7G. Numeric phase/PM contract сохраняется.
 - Дата: 2026-12-11.
 - Связанные документы: `SPEC.md` 0.13.0 §4.8–§4.10, §5.13–§5.15 и §9 (7C); ADR 0003, 0006, 0009, 0013, 0016, 0017 и 0019.
 
