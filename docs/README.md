@@ -12,7 +12,8 @@
 
 ## Решения и планирование
 
-- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020 и detailed ADR 0021–0027.
+- [Архитектурные решения](adr/README.md), включая direction ADR 0018–0020 и detailed ADR 0021–0040.
+- [ADR 0040 — Retire the bytecode VM before 0.1 RC](adr/0040-retire-bytecode-vm-before-0-1-rc.md) — обязательный compiled-only pre-RC cleanup после 8A–9C и его release gates.
 - [Подготовка к экосистеме](<linen — подготовка к экосистеме.md>) — source libraries, instruments, presets, packages, capabilities/resources и device artifacts; не заменяет спецификацию или FM product document.
 - [Завершённый corrective stage 6H](development/stages/stage-06h-reliability-and-release-foundations.md) — reliability/release foundations с фактической приёмкой и измерениями.
 - [Завершённый этап 7B](development/stages/stage-07b-structured-graph-construction.md) — nominal records/variants и graph-construction `match`.

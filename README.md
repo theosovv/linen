@@ -212,6 +212,7 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 | **9A — Probe core** | Specified, not implemented | Pass-through probes, capture, and summaries without output changes |
 | **9B — Analysis and export** | Specified, not implemented | Waveform data, peak/RMS, FFT/spectrum contracts |
 | **9C — Inspection manifest** | Specified, not implemented | Origins, probe/parameter/route/resource metadata |
+| **Pre-0.1 RC — production VM retirement and execution cleanup** | Planned; blocked by 8A–9C and retirement gates | Compiled-only production, safe scalar oracle in test support, Core/CLI without bytecode VM, explicit target contract, and full correctness/realtime/allocation/performance gates; VM removal is mandatory and unmet gates delay RC |
 | **0.1 RC** | Not reached | FM-01/FM-02, RT-01, compatibility, release benchmarks and documentation |
 
 ### After Core 0.1.0
@@ -240,7 +241,7 @@ Every stage requires a separate task and file allowlist. “Specified” does no
 - [Completed corrective 7G.5 report](docs/development/stages/stage-07g5-production-execution-canonical-source.md).
 - [Completed corrective 7G.6 report](docs/development/stages/stage-07g6-native-deletion-explicit-import.md).
 - [Completed stage 6H report](docs/development/stages/stage-06h-reliability-and-release-foundations.md).
-- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer/typed-migration/source-only ADR 0024–0039.
+- [Architecture decisions](docs/adr/README.md), including direction ADR 0018–0020 and detailed numeric/stdlib/execution/realtime/optimizer/typed-migration/source-only/VM-retirement ADR 0024–0040.
 - [Contribution guide](CONTRIBUTING.md) and [agent rules](AGENTS.md).
 
 Completed stage reports and ADR 0001–0017 are historical records; they are not rewritten as if the new direction had existed from the beginning.

@@ -47,3 +47,35 @@ jobs:
 
       - name: Check documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
+
+  frame-kernel-cranelift:
+    name: Frame kernel Cranelift checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        run: rustup show
+
+      - name: Install ALSA development files
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - name: Check formatting
+        run: cargo fmt --manifest-path backends/frame-kernel-cranelift/Cargo.toml --check
+
+      - name: Run clippy
+        run: cargo clippy --manifest-path backends/frame-kernel-cranelift/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --manifest-path backends/frame-kernel-cranelift/Cargo.toml --all-targets --locked
+
+      - name: Run release tests
+        run: cargo test --manifest-path backends/frame-kernel-cranelift/Cargo.toml --all-targets --locked --release
+
+      - name: Run doctests
+        run: cargo test --manifest-path backends/frame-kernel-cranelift/Cargo.toml --doc --locked
+
+      - name: Check documentation
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --manifest-path backends/frame-kernel-cranelift/Cargo.toml --no-deps --locked

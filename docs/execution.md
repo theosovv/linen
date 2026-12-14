@@ -1,13 +1,15 @@
 # Execution backends
 
+## Current execution after 7G.6
+
 Corrective 7G.5 defines two supported ways to execute the same verified bytecode through the same Core `Engine`/`OwnedEngine` contracts:
 
 - **Reference VM:** the portability fallback and execution oracle, supported by the existing Core targets.
 - **Cranelift frame kernel:** the bufferless compiled path provided by `backends/frame-kernel-cranelift/` for `x86_64-unknown-linux-gnu` with pinned Cranelift 0.138.0.
 
-The safe scalar `FrameKernel` remains an experimental interpreter and test oracle, not a supported production default.
+The safe scalar `FrameKernel` interpreter still lives in the Core `kernel` module and serves as a simple experimental executor and test oracle. Its final move to test support has not happened; it is not a supported production default. Cranelift is the production execution candidate, while the generic bytecode VM remains a production path. The semantics planned for 8A–9C still require compiled parity acceptance.
 
-## Defaults and explicit selection
+### Defaults and explicit selection
 
 Core `ExecutableProgram::create_engine`, `create_owned_engine`, `linen render`, `linen run`, and `linen play` use the reference VM. The adapter provides `create_engine` and `create_owned_engine` with `ExecutionBackend::Auto` by default:
 
@@ -21,7 +23,7 @@ Use `create_engine_with_backend` or `create_owned_engine_with_backend` for expli
 
 Corrective 7G.6 removes the legacy algorithm instructions and their expansion path. Canonical source programs lower directly into scalar phase, arithmetic, conversion, selection, and checked feedback operations. Old unqualified algorithm calls are rejected with `E2102`; neither backend provides an algorithm fallback.
 
-## Offline rendering
+### Offline rendering
 
 An adapter-created borrowing Engine uses the existing offline host:
 
@@ -46,7 +48,7 @@ let report = render_offline(&mut engine, &mut wav, 1)?;
 
 Compilation, `FrameKernelIr` lowering, Cranelift code generation, helper resolution, and kernel-state creation happen before the first render. JIT and executable-memory costs belong to adapter construction and are measured separately from steady-state rendering. Each adapter constructor currently creates its own compiled kernel.
 
-## Realtime callback and device host
+### Realtime callback and device host
 
 An adapter-created `OwnedEngine` can be passed to the existing bounded callback:
 
@@ -66,7 +68,7 @@ assert!(!monitor.is_stop_requested());
 
 `RealtimeDevice::start_with_engine` accepts the same owned Engine after device negotiation. The existing `RealtimeDevice::start` constructor retains reference VM behavior. Both paths share fail-stop errors, poison/reset, absolute sample metadata, xrun reporting, and stream cleanup. No code compilation or module loading is permitted in the audio callback.
 
-## Canonical source algorithms
+### Canonical source algorithms
 
 The canonical implementations of `gain`, `mix`, `pan`, `sine`, `phasor`, naive `saw`/`square`/`triangle`, `saw_polyblep`, `square_polyblep`, `one_pole_lowpass`, `biquad_lowpass`, and `noise` are the explicit source modules:
 
@@ -79,9 +81,25 @@ use "stdlib/random.ln" as random;
 
 Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. Corrective 7G.6 removed the `stdlib/native/*.ln` mirrors and old unqualified builtins. Every algorithm call requires an explicit canonical source import.
 
-## Limits
+### Limits
 
 The compiled target is currently only x86-64 Linux. Cross-platform bitwise output, other architectures, production-grade realtime, real FM/voice workloads, VST3, and hardware readiness are not established by the synthetic stress benchmark. SIMD, fast-math, AOT artifacts, executable caching, serialization, hot reload, and stable backend ABI are outside this stage.
+
+## Target execution before 0.1 RC
+
+[ADR 0040](adr/0040-retire-bytecode-vm-before-0-1-rc.md) defines a separate **Pre-0.1 RC — production VM retirement and execution cleanup** stage after successful 8A–9C and before 0.1 RC. It is planned and blocked by those stages and its retirement gates; the current defaults above remain effective during 8A–9C.
+
+The target state is:
+
+- production execution uses only explicitly supported compiled backends;
+- Core and CLI no longer depend on or construct the generic bytecode VM;
+- the generic VM and genuinely dead bytecode-only execution paths are removed;
+- the safe scalar interpreter lives in test support as a simple oracle, not a second production engine;
+- no hidden reference fallback remains in `Auto` or any other constructor;
+- the supported target matrix is explicit, and an unsupported target returns a predictable `UnsupportedTarget` or uses another explicitly supported compiled/AOT path;
+- JIT compilation, helper resolution, and executable-memory allocation finish before notes, automation, or audio-callback execution.
+
+All functional parity, realtime/resource, entry-point, target, test-support, and release-verification gates in ADR 0040 are mandatory. An unmet gate keeps the VM in place and delays 0.1 RC. This target does not implement a new backend, device AOT, SIMD, or FM Lab.
 
 ## Accepted 7G.6 baseline
 

@@ -60,6 +60,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0037 — source DSP performance acceptance: absolute budgets и same-source regression](0037-source-dsp-performance-acceptance.md).
 - [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
 - [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); реализован в 7G.5 с первым accepted source baseline.
+- [0040 — retire the bytecode VM before 0.1 RC](0040-retire-bytecode-vm-before-0-1-rc.md); обязательный compiled-only retirement после 8A–9C и до 0.1 RC с блокирующими correctness/realtime/resource/target gates.
 
 ### Решения о направлении Core 0.1 и продукта
 
