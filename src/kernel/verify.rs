@@ -498,6 +498,17 @@ impl<'a> Verifier<'a> {
                 }
                 self.define(scope, operation, *dst, None)?;
             }
+            KernelOp::Ensure { dst, condition } => {
+                self.check_value(scope, operation, *condition, Some(ScalarType::Bool))?;
+                if dst.ty() != ScalarType::Bool {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::Bool,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
             KernelOp::UnaryMath { op, dst, src } => {
                 self.check_value(scope, operation, *src, Some(dst.ty()))?;
                 if !matches!(dst.ty(), ScalarType::F32 | ScalarType::F64)

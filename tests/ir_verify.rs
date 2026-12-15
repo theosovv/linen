@@ -1,6 +1,8 @@
 mod common;
 
-use linen::ir::{Graph, Node, NodeId, NodeOp, NodeOrigin, ValueType, lower, verify};
+use linen::ir::{
+    Graph, Node, NodeId, NodeOp, NodeOrigin, OptimizationClass, ValueType, lower, verify,
+};
 use linen::sema::{BuiltinId, ResourceModel, RuntimeCapability, builtin_descriptor};
 use linen::{CompiledProgram, RenderConfig, SourceMap, SourceSpan};
 
@@ -394,4 +396,58 @@ fn spec_9_every_ir_op_has_explicit_capability_and_resource_metadata() {
     assert_eq!(phase.resources, builtin.resources);
     assert_eq!(phase.resources.state_slots, 1);
     assert_eq!(phase.resources.state_bytes, size_of::<f64>());
+}
+
+#[test]
+fn spec_4_8_7_ensure_ir_checks_bool_types_origins_and_resources() {
+    let (sources, span) = context();
+    let graph = Graph {
+        nodes: vec![
+            node(0, NodeOp::ConstBool(true), ValueType::Bool, span),
+            node(1, NodeOp::Ensure(NodeId::new(0)), ValueType::Bool, span),
+            node(2, NodeOp::ConstFloat(0.25), ValueType::Float, span),
+            node(
+                3,
+                NodeOp::LiftFloatToSig(NodeId::new(2)),
+                ValueType::Sig,
+                span,
+            ),
+        ],
+        roots: vec![NodeId::new(1), NodeId::new(3)],
+        output: NodeId::new(3),
+        render_samples: 1,
+    };
+    verify(&graph, &sources).unwrap();
+
+    let mut wrong_input = graph.clone();
+    wrong_input.nodes[0] = node(0, NodeOp::ConstFloat(1.0), ValueType::Float, span);
+    assert_eq!(
+        verify(&wrong_input, &sources),
+        Err(linen::ir::IrVerifyError::InputTypeMismatch {
+            node: NodeId::new(1),
+            input: NodeId::new(0),
+            expected: ValueType::Bool,
+            actual: ValueType::Float,
+        })
+    );
+
+    let mut wrong_result = graph;
+    wrong_result.nodes[1].result_type = ValueType::Sig;
+    assert_eq!(
+        verify(&wrong_result, &sources),
+        Err(linen::ir::IrVerifyError::ResultTypeMismatch {
+            node: NodeId::new(1),
+            expected: ValueType::Bool,
+            actual: ValueType::Sig,
+        })
+    );
+
+    let op = NodeOp::Ensure(NodeId::new(0));
+    let descriptor = op.descriptor(ValueType::Bool);
+    let builtin = builtin_descriptor(BuiltinId::ENSURE).unwrap();
+    assert_eq!(op.optimization_class(), OptimizationClass::Checked);
+    assert_eq!(descriptor.capability, builtin.capability);
+    assert_eq!(descriptor.resources, builtin.resources);
+    assert_eq!(descriptor.resources.predicate_registers, 1);
+    assert_eq!(descriptor.resources.state_slots, 0);
 }

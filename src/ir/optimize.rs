@@ -62,6 +62,7 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::NarrowU64(input)
         | NodeOp::U64FromFloat(input)
         | NodeOp::EnsureFinite(input)
+        | NodeOp::Ensure(input)
         | NodeOp::Sin(input)
         | NodeOp::Cos(input)
         | NodeOp::Exp(input)
@@ -139,6 +140,7 @@ pub(crate) fn remap_op(
         NodeOp::U64FromFloat(input) => NodeOp::U64FromFloat(remap(*input)?),
         NodeOp::SampleRate => NodeOp::SampleRate,
         NodeOp::EnsureFinite(input) => NodeOp::EnsureFinite(remap(*input)?),
+        NodeOp::Ensure(input) => NodeOp::Ensure(remap(*input)?),
         NodeOp::Sin(input) => NodeOp::Sin(remap(*input)?),
         NodeOp::Cos(input) => NodeOp::Cos(remap(*input)?),
         NodeOp::Exp(input) => NodeOp::Exp(remap(*input)?),

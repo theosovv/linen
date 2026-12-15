@@ -1381,3 +1381,64 @@ fn spec_9_stage7g6_canonical_beep_and_unqualified_break_are_explicit() {
         assert_eq!(actual, linen::render::quantize_pcm16(sample).unwrap());
     }
 }
+
+#[test]
+fn spec_9_stage8a_cli_embedded_envelope_matches_independent_pcm_and_repeats() {
+    let project = TempSource::new(
+        "stage8a-adsr",
+        include_str!("../fixtures/valid/stage-08a/one-note.ln"),
+    );
+    let (first_output, first_path) = run_output(
+        &project,
+        "first.wav",
+        &["--sample-rate", "8192", "--block-size", "128"],
+    );
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        stderr(&first_output)
+    );
+    let (second_output, second_path) = run_output(
+        &project,
+        "second.wav",
+        &["--sample-rate", "8192", "--block-size", "3"],
+    );
+    assert!(
+        second_output.status.success(),
+        "stderr: {}",
+        stderr(&second_output)
+    );
+
+    let first = fs::read(&first_path).expect("the first ADSR WAV must exist");
+    let second = fs::read(&second_path).expect("the second ADSR WAV must exist");
+    assert_eq!(first, second);
+    assert_eq!(first.len(), 44 + 8192 * 2);
+    assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 8192);
+
+    let mut adsr = reference::envelope::Adsr::new();
+    let mut carrier = reference::native::Sine::new();
+    let expected: Vec<f32> = (0..8192)
+        .map(|frame| {
+            let envelope = adsr
+                .next_sample(
+                    frame % 4096 < 1024,
+                    reference::envelope::Parameters {
+                        attack: 0.03125,
+                        decay: 0.0625,
+                        sustain: 0.5,
+                        release: 0.03125,
+                    },
+                    8192,
+                )
+                .unwrap();
+            carrier.next_sample(440.0, 8192).unwrap() * envelope * 0.2
+        })
+        .collect();
+    for frame in [0, 1, 256, 512, 768, 1024, 1280, 4096, 4352] {
+        let expected = linen::render::quantize_pcm16(expected[frame]).unwrap();
+        let offset = 44 + frame * 2;
+        let actual = i16::from_le_bytes([first[offset], first[offset + 1]]);
+        assert_eq!(actual, expected, "frame {frame}");
+    }
+    assert_no_temporary_files(&project);
+}

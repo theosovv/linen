@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../../../test-support/reference/envelope.rs"]
+mod envelope;
 #[path = "../../../test-support/reference/stress.rs"]
 mod stress;
 
@@ -19,6 +22,7 @@ use linen_frame_kernel_cranelift::{
 const MEASURED_SERIES: usize = 31;
 const WARMUP_SERIES: usize = 5;
 const VM_BLOCKS: usize = 128;
+const SHORT_TIMING_BATCH: usize = 16;
 const SAMPLE_RATE: u32 = 48_000;
 const BLOCK_FRAMES: usize = 128;
 const BLOCK_INTERVAL_US: f64 = 2_666.666_666_666_667;
@@ -31,6 +35,7 @@ enum Family {
     Mixing,
     Oscillators,
     Filters,
+    Envelopes,
     Random,
 }
 
@@ -52,6 +57,11 @@ impl Family {
                 "filters",
                 include_str!("../../../stdlib/filters.ln"),
             ),
+            Self::Envelopes => (
+                "stdlib/envelopes.ln",
+                "envelopes",
+                include_str!("../../../stdlib/envelopes.ln"),
+            ),
             Self::Random => (
                 "stdlib/random.ln",
                 "random",
@@ -67,7 +77,7 @@ struct Workload {
     source_call: &'static str,
 }
 
-const WORKLOADS: [Workload; 14] = [
+const WORKLOADS: [Workload; 15] = [
     Workload {
         name: "gain",
         family: Some(Family::Mixing),
@@ -134,6 +144,11 @@ const WORKLOADS: [Workload; 14] = [
         source_call: "random.noise(42)",
     },
     Workload {
+        name: "adsr",
+        family: Some(Family::Envelopes),
+        source_call: "envelopes.adsr(phase(46.875) < 0.25, 0.001, 0.002, 0.5, 0.001)",
+    },
+    Workload {
         name: "source_dsp_stress_16",
         family: None,
         source_call: "",
@@ -175,6 +190,12 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
         workload.source_call
     );
     let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
     sources.add_module(path, module).unwrap();
     sources
 }
@@ -372,12 +393,17 @@ struct Execution {
     offline: Summary,
 }
 
-fn execution(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend) -> Execution {
+fn execution(
+    program: &CompiledProgram,
+    ir: &FrameKernelIr,
+    backend: Backend,
+    batch: usize,
+) -> Execution {
     let channels = program.bytecode.output.channels();
     let mut runtime = create_runtime(program, ir, backend);
     let mut block = vec![0.0; BLOCK_FRAMES * channels];
     for _ in 0..WARMUP_SERIES {
-        for _ in 0..VM_BLOCKS {
+        for _ in 0..VM_BLOCKS * batch {
             runtime.render(black_box(&mut block));
         }
         runtime.reset();
@@ -385,24 +411,28 @@ fn execution(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend) ->
     let mut blocks = Vec::with_capacity(MEASURED_SERIES);
     for _ in 0..MEASURED_SERIES {
         let start = Instant::now();
-        for _ in 0..VM_BLOCKS {
+        for _ in 0..VM_BLOCKS * batch {
             runtime.render(black_box(&mut block));
         }
-        blocks.push(elapsed_us(start) / VM_BLOCKS as f64);
+        blocks.push(elapsed_us(start) / (VM_BLOCKS * batch) as f64);
         runtime.reset();
     }
 
     let frames = program.typed.render.render_samples as usize;
     let mut wav = Vec::with_capacity(44 + frames * channels * 2);
     for _ in 0..WARMUP_SERIES {
-        offline(&mut runtime, program, &mut wav, &mut block);
+        for _ in 0..batch {
+            offline(&mut runtime, program, &mut wav, &mut block);
+        }
         runtime.reset();
     }
     let mut offline_values = Vec::with_capacity(MEASURED_SERIES);
     for _ in 0..MEASURED_SERIES {
         let start = Instant::now();
-        offline(&mut runtime, program, &mut wav, &mut block);
-        offline_values.push(elapsed_us(start));
+        for _ in 0..batch {
+            offline(&mut runtime, program, &mut wav, &mut block);
+        }
+        offline_values.push(elapsed_us(start) / batch as f64);
         runtime.reset();
     }
     Execution {
@@ -483,6 +513,14 @@ fn block_distribution(
     }
 }
 
+fn timing_batch(workload: &Workload) -> usize {
+    if matches!(workload.name, "gain" | "mix") {
+        SHORT_TIMING_BATCH
+    } else {
+        1
+    }
+}
+
 fn aa_percent(left: f64, right: f64) -> f64 {
     (left - right).abs() / ((left + right) / 2.0) * 100.0
 }
@@ -532,6 +570,12 @@ fn environment() {
     );
     println!("ENV,rustc={}", command("rustc", &["-vV"]));
     println!("ENV,uname={}", command("uname", &["-a"]));
+    println!(
+        "ENV,clocksource={}",
+        fs::read_to_string("/sys/devices/system/clocksource/clocksource0/current_clocksource")
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_else(|_| "unknown".into())
+    );
     println!("ENV,commit={}", command("git", &["rev-parse", "HEAD"]));
     println!("ENV,tree={}", command("git", &["status", "--porcelain"]));
     println!(
@@ -540,7 +584,7 @@ fn environment() {
         fnv1a64(&spike_lock)
     );
     println!(
-        "CONFIG,rate={SAMPLE_RATE},block={BLOCK_FRAMES},block_interval_us={BLOCK_INTERVAL_US},audio_us={AUDIO_US},warmup={WARMUP_SERIES},series={MEASURED_SERIES},vm_blocks={VM_BLOCKS},stress_warmup={STRESS_WARMUP},stress_blocks={STRESS_BLOCKS}"
+        "CONFIG,rate={SAMPLE_RATE},block={BLOCK_FRAMES},block_interval_us={BLOCK_INTERVAL_US},audio_us={AUDIO_US},warmup={WARMUP_SERIES},series={MEASURED_SERIES},vm_blocks={VM_BLOCKS},short_workloads=gain|mix,short_batch={SHORT_TIMING_BATCH},default_batch=1,stress_warmup={STRESS_WARMUP},stress_blocks={STRESS_BLOCKS}"
     );
 }
 
@@ -556,6 +600,24 @@ fn native_values(workload: &Workload) -> Vec<f32> {
 
     if workload.family.is_none() {
         return stress::native_samples(9_600);
+    }
+    if workload.name == "adsr" {
+        let mut adsr = envelope::Adsr::new();
+        return (0..9_600)
+            .map(|frame| {
+                adsr.next_sample(
+                    frame % 1_024 < 256,
+                    envelope::Parameters {
+                        attack: 0.001,
+                        decay: 0.002,
+                        sustain: 0.5,
+                        release: 0.001,
+                    },
+                    SAMPLE_RATE,
+                )
+                .unwrap()
+            })
+            .collect();
     }
     let kind = match workload.name {
         "sine" => OscillatorKind::Sine,
@@ -674,8 +736,9 @@ fn main() {
             );
 
             for backend in Backend::ALL {
+                let batch = timing_batch(workload);
                 let create = create_timing(&pair.source, &ir, backend);
-                let measured = execution(&pair.source, &ir, backend);
+                let measured = execution(&pair.source, &ir, backend, batch);
                 aggregate
                     .entry((optimization_name(optimization), backend))
                     .and_modify(|total| {
@@ -684,7 +747,7 @@ fn main() {
                     })
                     .or_insert((measured.block.median, measured.offline.median));
                 println!(
-                    "TIMING,{},{},{},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},block_interval_pct={:.6},audio_pct={:.6}",
+                    "TIMING,{},{},{},batch={batch},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},block_interval_pct={:.6},audio_pct={:.6}",
                     workload.name,
                     optimization_name(optimization),
                     backend.name(),
@@ -697,8 +760,11 @@ fn main() {
                     measured.block.median / BLOCK_INTERVAL_US * 100.0,
                     measured.offline.median / AUDIO_US * 100.0
                 );
-                if matches!(workload.name, "gain" | "mix" | "source_dsp_stress_16") {
-                    let repeated = execution(&pair.source, &ir, backend);
+                if matches!(
+                    workload.name,
+                    "gain" | "mix" | "one_pole_lowpass" | "source_dsp_stress_16"
+                ) {
+                    let repeated = execution(&pair.source, &ir, backend, batch);
                     let block_aa = aa_percent(measured.block.median, repeated.block.median);
                     let offline_aa = aa_percent(measured.offline.median, repeated.offline.median);
                     println!(

@@ -654,6 +654,7 @@ fn lower_stage7g_builtin(
                 value.span,
             )
         }
+        BuiltinId::ENSURE => unary(NodeOp::Ensure, lowering),
         _ => panic!("unknown kernel builtin passed to lowering"),
     }
 }

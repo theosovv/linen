@@ -78,8 +78,8 @@ fn adr_0004_unused_bindings_keep_runtime_error_span_and_order() {
         .result
         .as_ref()
         .expect("runtime-error source must compile");
-    assert_eq!(program.ir.roots.len(), 6);
-    assert_eq!(program.ir.roots[5], program.ir.output);
+    assert_eq!(program.ir.roots.len(), 19);
+    assert_eq!(program.ir.roots[18], program.ir.output);
 
     let error = render(program, &mut Vec::new()).expect_err("unused binding must still fail");
     let RenderError::Diagnostic(diagnostic) = error else {

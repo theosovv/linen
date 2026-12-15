@@ -193,6 +193,10 @@ pub enum KernelRuntimeError {
         sample_index: u64,
     },
     SampleIndexOverflow,
+    CheckFailed {
+        operation: OperationId,
+        sample_index: u64,
+    },
 }
 
 impl fmt::Display for KernelRuntimeError {

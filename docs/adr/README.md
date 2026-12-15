@@ -61,6 +61,10 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0038 — atomic record feedback с раздельными `step(output, next)` values](0038-atomic-record-feedback-step-output-next.md); заменяет 0033 для 7G.3.
 - [0039 — supported Cranelift executor, adapter defaults и canonical source](0039-supported-cranelift-executor-and-canonical-source.md); реализован в 7G.5 с первым accepted source baseline.
 - [0040 — retire the bytecode VM before 0.1 RC](0040-retire-bytecode-vm-before-0-1-rc.md); обязательный compiled-only retirement после 8A–9C и до 0.1 RC с блокирующими correctness/realtime/resource/target gates.
+- [0041 — source linear ADSR с position-based segments и checked predicate](0041-source-linear-adsr-position-segments.md); принят и реализован, 8A завершена с полным acceptance.
+- [0042 — static named U64 constants in record feedback initial](0042-static-u64-named-constants-record-feedback-initial.md); принят и реализован для 8A, additive contract подтверждён root/adapter debug/release.
+- [0043 — batched performance sampling на coarse clocksource](0043-hpet-batched-performance-sampling.md); global scope заменён решением 0044.
+- [0044 — scoped batch performance sampling](0044-scoped-batch-performance-sampling.md); реализован и принят: batch 16 только для `gain`/`mix`, batch 1 для остальных; complete A/B подтвердил performance gate 8A.
 
 ### Решения о направлении Core 0.1 и продукта
 

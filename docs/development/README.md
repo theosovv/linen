@@ -59,11 +59,13 @@ Post-review pre-7E corrective завершён по `SPEC.md` 0.15.1. Partially-
 
 Pre-8A infrastructure/docs corrective добавляет отдельный обязательный `frame-kernel-cranelift` CI job с полным fmt/Clippy/debug/release/doctest/rustdoc corpus для манифеста adapter. Root CI сохранён без ослаблений.
 
-**Pre-0.1 RC — production VM retirement and execution cleanup:** **planned / blocked by 8A–9C and retirement gates**. Отдельный будущий этап следует после 9C и до 0.1 RC: production становится compiled-only, safe scalar interpreter переносится в `test-support`, Core/CLI перестают зависеть от bytecode VM, target contract становится явным, а полные correctness/realtime/allocation/performance gates обязательны. Удаление VM — обязательный pre-RC cleanup; невыполнение gates задерживает RC. До этого этапа generic VM остаётся Core/CLI default и не удаляется во время 8A–9C; следующий implementation stage по-прежнему 8A. Стратегия и gates: [ADR 0040](../adr/0040-retire-bytecode-vm-before-0-1-rc.md).
+**Этап 8A завершён 2026-12-15 по `SPEC.md` 0.28.0 и ADR 0041–0044.** Общий `Ensure`, source linear `adsr`, scalar refactor и named static `U64` initial реализованы; обе исходные заглушки устранены. Root debug/release — по **589 tests**, adapter — по **27 tests**, 0 failed/ignored; fmt/Clippy/doctest/rustdoc зелёные. Финальный graph сократился на 58.2%/55.0%, working bytes — на 47.0%/39.6%. Scoped baseline/HEAD benchmark прошёл required Engine A/A и absolute budgets; same-source stress p50 улучшился на 2.512%/3.980%, offline — на 2.336%/7.064% в `None`/`Baseline`. Полный DoD и performance gate пройдены; следующий этап — **8B** по отдельной задаче. Документы: [`task 8A`](tasks/stage-08a-gate-adsr.md), [`stage 8A`](stages/stage-08a-gate-adsr.md).
+
+**Pre-0.1 RC — production VM retirement and execution cleanup:** **planned / blocked by 8A–9C and retirement gates**. Отдельный будущий этап следует после 9C и до 0.1 RC: production становится compiled-only, safe scalar interpreter переносится в `test-support`, Core/CLI перестают зависеть от bytecode VM, target contract становится явным, а полные correctness/realtime/allocation/performance gates обязательны. Удаление VM — обязательный pre-RC cleanup; невыполнение gates задерживает RC. До этого этапа generic VM остаётся Core/CLI default и не удаляется во время 8A–9C; следующий implementation stage — 8B. Стратегия и gates: [ADR 0040](../adr/0040-retire-bytecode-vm-before-0-1-rc.md).
 
 Roadmap: **7A–7G → 7G.2 cleanup → 7G.3 record/RBJ → 7G.4 kernel/backend → 7G.5 production/canonical source → 7G.6 deletion/pre-8A → 8A–8D → 9A–9C → pre-0.1 RC production VM retirement and execution cleanup → Core 0.1.0**. Minimal modules, начальная source stdlib, `ExecutableProgram`/`Engine`, один minimal realtime backend и baseline optimizer входят в 0.1. MIDI, FM Lab GUI, playable standalone, VST3 и hardware — после 0.1. Нормативные языковые и внешние контракты находятся в `SPEC.md`; стратегия и placement pre-RC cleanup зафиксированы в ADR 0040 и актуальном roadmap.
 
-`inspect`, events, ADSR, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Multi-file programs работают с 7A, initial source stdlib — с 7C, root-relative embedded CLI stdlib — с corrective 7C.1, `ExecutableProgram`/`Engine` и offline `render` — с 7D, OwnedEngine/CPAL `play` — с 7E, baseline optimizer — с 7F, typed execution и measured source alternatives — с 7G. Не создавайте stage documents-пустышки 8–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
+`inspect`, events, PM, voices, probes, spectrum export и FM Lab пока не реализованы. Multi-file programs работают с 7A, initial source stdlib — с 7C, root-relative embedded CLI stdlib — с corrective 7C.1, `ExecutableProgram`/`Engine` и offline `render` — с 7D, OwnedEngine/CPAL `play` — с 7E, baseline optimizer — с 7F, typed execution и measured source alternatives — с 7G. Не создавайте stage documents-пустышки 8–9, detailed ADR с непринятыми решениями или placeholder modules заранее.
 
 Завершённые reports:
 
@@ -75,7 +77,8 @@ Roadmap: **7A–7G → 7G.2 cleanup → 7G.3 record/RBJ → 7G.4 kernel/backend 
 - [этап 7D](stages/stage-07d-executable-engine-offline-host.md);
 - [этап 7E](stages/stage-07e-minimal-realtime-output.md);
 - [этап 7F](stages/stage-07f-baseline-optimizer.md), [этап 7G](stages/stage-07g-dual-source-dsp-migration.md), [corrective 7G.2](stages/stage-07g2-cleanup-semantic-stabilization.md), [corrective 7G.3](stages/stage-07g3-atomic-record-feedback-source-rbj.md), [corrective 7G.4](stages/stage-07g4-frame-kernel-backend-spike.md), [corrective 7G.5](stages/stage-07g5-production-execution-canonical-source.md), [corrective 7G.6](stages/stage-07g6-native-deletion-explicit-import.md);
-- [post-review pre-7E corrective](stages/stage-pre-7e-corrective.md).
+- [post-review pre-7E corrective](stages/stage-pre-7e-corrective.md);
+- [этап 8A](stages/stage-08a-gate-adsr.md).
 
 ## Цикл работы
 

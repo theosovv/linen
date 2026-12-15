@@ -347,6 +347,7 @@ fn spec_5_17_every_lowered_operation_has_explicit_optimizer_effects() {
         (NodeOp::Phase(id), OptimizationClass::Stateful),
         (NodeOp::PhaseStep(id), OptimizationClass::Checked),
         (NodeOp::EnsureFinite(id), OptimizationClass::Checked),
+        (NodeOp::Ensure(id), OptimizationClass::Checked),
         (NodeOp::Stereo(id, id), OptimizationClass::Pure),
         (
             NodeOp::Delay {
@@ -369,7 +370,7 @@ fn spec_5_17_every_lowered_operation_has_explicit_optimizer_effects() {
             OptimizationClass::StateMutation,
         ),
     ];
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 15);
     for (operation, expected) in cases {
         assert_eq!(operation.optimization_class(), expected);
     }
@@ -691,6 +692,12 @@ fn spec_7_12_structured_and_stdlib_graphs_preserve_optimizer_parity() {
     )
     .unwrap();
     sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .unwrap();
     sources
@@ -835,4 +842,32 @@ fn spec_5_17_ir_optimizer_none_and_verifier_boundaries_are_explicit() {
         &outcome.sources,
     )
     .expect("optimized origins must remain valid in the original source map");
+}
+
+#[test]
+fn spec_4_8_7_ensure_checked_operations_are_not_cse_or_removed() {
+    let source = "let first = ensure(false); let second = ensure(false); let out = 0; render 1ms;";
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_program(source, optimization);
+        assert_eq!(
+            program
+                .bytecode
+                .instructions
+                .iter()
+                .filter(|instruction| matches!(instruction, Instruction::Ensure { .. }))
+                .count(),
+            2,
+            "{optimization:?}"
+        );
+        let diagnostic = offline_diagnostic(&program);
+        let needle = "ensure(false)";
+        let start = source.find(needle).unwrap();
+        let span = diagnostic.primary().span();
+        assert_eq!(diagnostic.sample_index(), Some(0));
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + needle.len()),
+            "{optimization:?}"
+        );
+    }
 }

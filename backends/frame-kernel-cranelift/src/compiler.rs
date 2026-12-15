@@ -512,6 +512,11 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 self.branch_finite(finite, 1, operation, linen::bytecode::StateId::new(0));
                 self.define(*dst, source);
             }
+            KernelOp::Ensure { dst, condition } => {
+                let condition = self.use_value(*condition);
+                self.branch_finite(condition, 6, operation, linen::bytecode::StateId::new(0));
+                self.define(*dst, condition);
+            }
             KernelOp::UnaryMath { op, dst, src } => self.compile_math(*op, *dst, *src),
             KernelOp::MinMax { op, dst, lhs, rhs } => {
                 self.compile_min_max(*op, *dst, *lhs, *rhs);

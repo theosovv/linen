@@ -1,0 +1,154 @@
+use "stdlib/constants.ln" as constants;
+
+type AdsrState = {
+  stage: U64,
+  previous_gate: U64,
+  level: Sig64,
+  start: Sig64,
+  target: Sig64,
+  position: Sig64,
+  duration: Sig64,
+};
+
+let IDLE = u64(0);
+let ATTACK = u64(1);
+let DECAY = u64(2);
+let SUSTAIN = u64(3);
+let RELEASE = u64(4);
+
+let both = (left: Bool, right: Bool): Bool =>
+  select_u64(left, select_u64(right, u64(1), u64(0)), u64(0)) == u64(1);
+
+let either = (left: Bool, right: Bool): Bool =>
+  select_u64(left, u64(1), select_u64(right, u64(1), u64(0))) == u64(1);
+
+let following_stage = (stage: U64): U64 =>
+  select_u64(
+    stage == ATTACK,
+    DECAY,
+    select_u64(
+      stage == DECAY,
+      SUSTAIN,
+      select_u64(stage == RELEASE, IDLE, stage)
+    )
+  );
+
+let seconds_to_samples = (input: Sig): Sig64 => {
+  let value = wide(ensure_finite32(input));
+  let nonnegative = ensure(value >= 0);
+  let samples = value * sample_rate();
+  let exact = ensure(samples <= constants.MAX_EXACT_POSITION);
+  select64(samples == 0, 0, samples)
+};
+
+export let adsr = (
+  gate: Bool,
+  attack: Sig,
+  decay: Sig,
+  sustain: Sig,
+  release: Sig
+): Sig => {
+  let attack_samples = seconds_to_samples(attack);
+  let decay_samples = seconds_to_samples(decay);
+
+  let sustain_value = wide(ensure_finite32(sustain));
+  let sustain_nonnegative = ensure(sustain_value >= 0);
+  let sustain_bounded = ensure(sustain_value <= 1);
+  let sustain_level = select64(sustain_value == 0, 0, sustain_value);
+
+  let release_samples = seconds_to_samples(release);
+  let current_gate = select_u64(gate, u64(1), u64(0));
+
+  feedback(previous: AdsrState, AdsrState {
+    stage: IDLE,
+    previous_gate: u64(0),
+    level: 0,
+    start: 0,
+    target: 0,
+    position: 0,
+    duration: 0,
+  }) {
+    let rising = select_u64(gate, previous.previous_gate, u64(1)) == u64(0);
+    let falling = select_u64(gate, u64(0), previous.previous_gate) == u64(1);
+    let enter_release = select_u64(falling, previous.stage, u64(0)) != u64(0);
+    let gated_stage = select_u64(
+      rising,
+      ATTACK,
+      select_u64(enter_release, RELEASE, previous.stage)
+    );
+    let gated_duration = select64(
+      rising,
+      0,
+      select64(enter_release, 0, previous.duration)
+    );
+
+    let attack_fresh = both(gated_stage == ATTACK, gated_duration == 0);
+    let attack_skip = either(attack_samples == 0, previous.level == 1);
+    let attack_next_stage = select_u64(attack_skip, DECAY, gated_stage);
+    let attack_next_level = select64(attack_skip, 1, previous.level);
+    let attack_next_duration = select64(attack_skip, 0, attack_samples);
+    let attack_stage = select_u64(attack_fresh, attack_next_stage, gated_stage);
+    let attack_level = select64(attack_fresh, attack_next_level, previous.level);
+    let attack_start = select64(attack_fresh, previous.level, previous.start);
+    let attack_target = select64(attack_fresh, 1, previous.target);
+    let attack_position = select64(attack_fresh, 0, previous.position);
+    let attack_duration = select64(attack_fresh, attack_next_duration, gated_duration);
+
+    let decay_fresh = both(attack_stage == DECAY, attack_duration == 0);
+    let decay_skip = either(decay_samples == 0, attack_level == sustain_level);
+    let decay_next_stage = select_u64(decay_skip, SUSTAIN, attack_stage);
+    let decay_next_level = select64(decay_skip, sustain_level, attack_level);
+    let decay_next_duration = select64(decay_skip, 0, decay_samples);
+    let decay_stage = select_u64(decay_fresh, decay_next_stage, attack_stage);
+    let decay_level = select64(decay_fresh, decay_next_level, attack_level);
+    let decay_start = select64(decay_fresh, attack_level, attack_start);
+    let decay_target = select64(decay_fresh, sustain_level, attack_target);
+    let decay_position = select64(decay_fresh, 0, attack_position);
+    let decay_duration = select64(decay_fresh, decay_next_duration, attack_duration);
+
+    let release_fresh = both(decay_stage == RELEASE, decay_duration == 0);
+    let release_skip = either(release_samples == 0, decay_level == 0);
+    let release_next_stage = select_u64(release_skip, IDLE, decay_stage);
+    let release_next_level = select64(release_skip, 0, decay_level);
+    let release_next_duration = select64(release_skip, 0, release_samples);
+    let resolved_stage = select_u64(release_fresh, release_next_stage, decay_stage);
+    let resolved_level = select64(release_fresh, release_next_level, decay_level);
+    let resolved_start = select64(release_fresh, decay_level, decay_start);
+    let resolved_target = select64(release_fresh, 0, decay_target);
+    let resolved_position = select64(release_fresh, 0, decay_position);
+    let resolved_duration = select64(release_fresh, release_next_duration, decay_duration);
+
+    let active = resolved_duration > 0;
+    let next_frame = resolved_position + 1;
+    let reached = next_frame >= resolved_duration;
+    let safe_duration = select64(active, resolved_duration, 1);
+    let interpolated = resolved_start
+      + (resolved_target - resolved_start) * (next_frame / safe_duration);
+    let advanced_stage = select_u64(reached, following_stage(resolved_stage), resolved_stage);
+    let advanced_level = select64(reached, resolved_target, interpolated);
+    let advanced_position = select64(reached, 0, next_frame);
+    let advanced_duration = select64(reached, 0, resolved_duration);
+    let next_stage = select_u64(active, advanced_stage, resolved_stage);
+    let next_level = select64(active, advanced_level, resolved_level);
+    let next_position = select64(active, advanced_position, resolved_position);
+    let next_duration = select64(active, advanced_duration, resolved_duration);
+
+    let checked_output = ensure_finite64(resolved_level);
+    let checked_sample = ensure_finite32(narrow(checked_output));
+    let checked_level = ensure_finite64(next_level);
+    let checked_start = ensure_finite64(resolved_start);
+    let checked_target = ensure_finite64(resolved_target);
+    let checked_position = ensure_finite64(next_position);
+    let checked_duration = ensure_finite64(next_duration);
+
+    step(checked_sample, AdsrState {
+      stage: next_stage,
+      previous_gate: current_gate,
+      level: checked_level,
+      start: checked_start,
+      target: checked_target,
+      position: checked_position,
+      duration: checked_duration,
+    })
+  }
+};

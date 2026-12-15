@@ -36,6 +36,12 @@ fn compile_with_options(
 ) -> linen::CompiledProgram {
     let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
     sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .unwrap();
     if oscillators {
@@ -870,6 +876,32 @@ fn spec_4_8_8_unselected_pure_overflow_and_nonfinite_arithmetic_stay_unchecked()
 }
 
 #[test]
+fn spec_4_8_7_ensure_forces_eager_lazy_fallback_and_preserves_first_error() {
+    let source =
+        "let out = lazy_select32(false, { let validation = ensure(false); 1 }, 0); render 1ms;";
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert!(
+            !program
+                .bytecode
+                .instructions
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::LazySelect { .. }))
+        );
+        let diagnostic = runtime_diagnostic(&program);
+        assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
+        assert_eq!(diagnostic.sample_index(), Some(0));
+        let needle = "ensure(false)";
+        let start = source.find(needle).unwrap();
+        let span = diagnostic.primary().span();
+        assert_eq!(
+            (span.source().index(), span.start(), span.end()),
+            (0, start, start + needle.len())
+        );
+    }
+}
+
+#[test]
 fn spec_4_8_8_eager_lazy_fallback_preserves_fresh_and_shared_phase_state() {
     let source = concat!(
         "let make = (frequency: Sig): Sig64 => lazy_select64(false, 1, phase(frequency)); ",
@@ -937,6 +969,20 @@ fn spec_4_8_8_lazy_verifier_rejects_non_pure_mismatched_and_leaked_regions() {
         Err(BytecodeVerifyError::InvalidLazySelect {
             instruction: lazy_index
         })
+    );
+
+    let mut checked = valid.clone();
+    let (_, instruction) = lazy_instruction_mut(&mut checked);
+    let Instruction::LazySelect { when_true, .. } = instruction else {
+        panic!("the helper returned a non-lazy instruction");
+    };
+    when_true.instructions[0] = Instruction::Ensure {
+        dst: PredicateRegister::new(0),
+        condition: PredicateRegister::new(0),
+    };
+    assert_eq!(
+        linen::bytecode::verify(&checked.bytecode),
+        Err(BytecodeVerifyError::InvalidMathOperation { instruction: 0 })
     );
 
     let mut bad_condition = valid.clone();

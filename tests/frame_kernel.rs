@@ -127,6 +127,12 @@ fn compile_source(workload: &Workload, optimization: OptimizationLevel) -> Compi
         workload.call
     );
     let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
     sources.add_module(path, module).unwrap();
     compile_modules(
         &sources,
@@ -281,6 +287,8 @@ fn spec_5_20_kernel_error_maps_to_exact_source_diagnostic() {
     for source in [
         "let frequency = narrow(0) / narrow(0); let out = narrow(phase(frequency)); render 1s;",
         "let value = narrow(0) / narrow(0); let out = ensure_finite32(value); render 1s;",
+        "let validation = ensure(false); let out = 0; render 1s;",
+        "let validation = ensure(phase(480) < 0.5); let out = 0; render 1s;",
         "let out = narrow(0) / narrow(0); render 1s;",
     ] {
         let (program, _) = error_program(source);
@@ -300,5 +308,32 @@ fn spec_5_20_kernel_error_maps_to_exact_source_diagnostic() {
             kernel.render_into(&mut empty),
             Err(KernelRuntimeError::Poisoned)
         );
+    }
+}
+
+#[test]
+fn spec_4_8_7_ensure_true_matches_reference_vm_in_both_optimizer_modes() {
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let outcome = linen::compile_with_config(
+            "ensure-true.ln",
+            "let validation = ensure(true); let out = select32(validation, 0.25, 0.5); render 1ms;",
+            CompileConfig {
+                optimization,
+                ..CompileConfig::default()
+            },
+            RenderConfig {
+                block_size: BLOCK_SIZE,
+                ..RenderConfig::default()
+            },
+        )
+        .unwrap();
+        let program = outcome.result.unwrap();
+        let (expected, expected_error) = vm_render(&program);
+        let (actual, actual_error, _) = kernel_render(&program);
+        assert_eq!(expected_error, None);
+        assert_eq!(actual_error, None);
+        common::assert_bitwise(&actual, &expected);
+        assert!(actual.iter().all(|sample| *sample == 0.25));
+        assert_eq!(program.bytecode.state_count, 0);
     }
 }

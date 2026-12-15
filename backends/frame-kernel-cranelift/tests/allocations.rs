@@ -97,6 +97,12 @@ fn spec_10_1_compiled_render_error_and_reset_have_zero_steady_state_allocations(
     .unwrap();
     sources
         .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
             "stdlib/filters.ln",
             include_str!("../../../stdlib/filters.ln"),
         )
@@ -143,6 +149,12 @@ fn spec_10_1_adapter_engine_and_callback_have_zero_steady_state_allocations() {
     .unwrap();
     sources
         .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
             "stdlib/oscillators.ln",
             include_str!("../../../stdlib/oscillators.ln"),
         )
@@ -177,6 +189,98 @@ fn spec_10_1_adapter_engine_and_callback_have_zero_steady_state_allocations() {
         measure(|| {
             callback.render_output(&mut output);
             callback.reset();
+        }),
+        0
+    );
+}
+
+#[test]
+fn spec_10_1_stage8a_compiled_adsr_render_and_reset_have_zero_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08a/one-note.ln"),
+    )
+    .unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/envelopes.ln",
+            include_str!("../../../stdlib/envelopes.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        )
+        .unwrap();
+    let config = RenderConfig {
+        sample_rate: 8192,
+        block_size: 128,
+        ..RenderConfig::default()
+    };
+    let program = compile_modules(&sources, Default::default(), config)
+        .unwrap()
+        .result
+        .expect("the compiled ADSR allocation fixture must compile");
+    let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+    let vm_config = VmConfig {
+        sample_rate: 8192,
+        block_size: 128,
+        ..VmConfig::default()
+    };
+    let mut kernel = CompiledKernel::new(&ir, vm_config).unwrap();
+    let mut output = [0.0; 128];
+    let exercise = |kernel: &mut CompiledKernel, output: &mut [f32]| {
+        for _ in 0..64 {
+            kernel.render_into(output).unwrap();
+        }
+        kernel.reset();
+    };
+
+    exercise(&mut kernel, &mut output);
+    assert_eq!(measure(|| exercise(&mut kernel, &mut output)), 0);
+}
+
+#[test]
+fn spec_10_1_compiled_ensure_success_error_and_reset_have_zero_allocations() {
+    let _guard = test_lock();
+    let successful = compile(
+        "let validation = ensure(true); let out = select32(validation, 0.25, 0.5); render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("successful compiled Ensure must compile");
+    let ir = FrameKernelIr::lower(&successful.bytecode).unwrap();
+    let mut kernel = CompiledKernel::new(&ir, VmConfig::default()).unwrap();
+    let mut output = [0.0; 128];
+    exercise(&mut kernel, &mut output);
+    assert_eq!(measure(|| exercise(&mut kernel, &mut output)), 0);
+
+    let failing = compile(
+        "let validation = ensure(false); let out = 0; render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("failing compiled Ensure must compile");
+    let ir = FrameKernelIr::lower(&failing.bytecode).unwrap();
+    let mut kernel = CompiledKernel::new(&ir, VmConfig::default()).unwrap();
+    let mut sample = [0.0];
+    kernel.render_into(&mut sample).unwrap_err();
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            kernel.render_into(&mut sample).unwrap_err();
+            kernel.render_into(&mut []).unwrap_err();
+            kernel.reset();
         }),
         0
     );

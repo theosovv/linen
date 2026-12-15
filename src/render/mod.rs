@@ -216,6 +216,7 @@ enum InvalidParameter {
     PanPosition,
     NumericValue,
     NodeState,
+    CheckedPredicate,
 }
 
 fn output_span(program: &CompiledProgram) -> SourceSpan {
@@ -258,6 +259,14 @@ fn map_vm_runtime_error(
             instruction,
             sample_index,
         } => (instruction, sample_index, InvalidParameter::PanPosition),
+        VmRuntimeError::CheckFailed {
+            instruction,
+            sample_index,
+        } => (
+            instruction,
+            sample_index,
+            InvalidParameter::CheckedPredicate,
+        ),
         VmRuntimeError::NonFiniteValue {
             instruction,
             sample_index,
@@ -298,6 +307,10 @@ fn map_vm_runtime_error(
         InvalidParameter::NodeState => (
             "audio node input, parameter, or state contains NaN or infinity",
             "this expression cannot commit a finite audio state",
+        ),
+        InvalidParameter::CheckedPredicate => (
+            "checked predicate is false",
+            "this condition must evaluate to true",
         ),
     };
     let mut diagnostic = Diagnostic::error(

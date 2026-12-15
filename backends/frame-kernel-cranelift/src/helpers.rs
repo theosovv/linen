@@ -48,6 +48,10 @@ impl FrameContext {
                 operation,
                 sample_index,
             },
+            6 => KernelRuntimeError::CheckFailed {
+                operation,
+                sample_index,
+            },
             _ => panic!("generated failure code must be known"),
         }
     }

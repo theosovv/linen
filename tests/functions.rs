@@ -489,20 +489,17 @@ fn adr_0007_shared_binding_and_parameter_reuse_one_sine_and_eager_roots() {
         .iter()
         .map(|node| node.op.clone())
         .collect();
-    assert_eq!(operations.len(), 9);
+    assert_eq!(operations.len(), 21);
     assert!(matches!(operations[2], NodeOp::Phase(_)));
+    let output = program.ir.output;
+    let shared = linen::ir::NodeId::new(19);
+    assert_eq!(output, linen::ir::NodeId::new(20));
+    assert_eq!(operations[output.index()], NodeOp::Add(shared, shared));
+    assert_eq!(program.ir.roots.len(), 17);
+    assert_eq!(program.ir.roots[0], linen::ir::NodeId::new(1));
     assert_eq!(
-        operations[8],
-        NodeOp::Add(linen::ir::NodeId::new(7), linen::ir::NodeId::new(7))
-    );
-    assert_eq!(
-        program.ir.roots,
-        [
-            linen::ir::NodeId::new(1),
-            linen::ir::NodeId::new(7),
-            linen::ir::NodeId::new(7),
-            linen::ir::NodeId::new(8)
-        ]
+        &program.ir.roots[program.ir.roots.len() - 3..],
+        &[shared, shared, output]
     );
     assert_eq!(program.bytecode.state_count, 1);
 }
@@ -535,7 +532,7 @@ fn adr_0007_unused_parameter_still_has_an_eager_root() {
             .any(|node| matches!(node.op, NodeOp::Phase(_)))
     );
     assert!(program.ir.roots.contains(&program.ir.output));
-    assert_eq!(program.ir.roots.len(), 3);
+    assert_eq!(program.ir.roots.len(), 16);
     assert_eq!(program.bytecode.state_count, 1);
 }
 
@@ -614,7 +611,7 @@ fn spec_5_6_and_5_7_origin_verifiers_reject_invalid_inline_spans() {
     other.add_source("one.ln", "1");
     let unknown = other.add_source("two.ln", "2");
     let span = SourceSpan::new(source, 0, 1).unwrap();
-    let invalid_span = SourceSpan::empty(unknown, 0);
+    let invalid_span = SourceSpan::empty(unknown, usize::MAX);
     let mut graph = linen::ir::Graph {
         nodes: vec![
             linen::ir::Node {

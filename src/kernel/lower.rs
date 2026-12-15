@@ -501,6 +501,22 @@ impl Lower {
                         self.ensure_finite(block, source_instruction, origin, src, ScalarType::F64);
                     registers.wide.insert(dst.index(), value);
                 }
+                Instruction::Ensure { dst, condition } => {
+                    let condition = registers.predicate[&condition.index()];
+                    let value = self.alloc(ScalarType::Bool);
+
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Ensure {
+                            dst: value,
+                            condition,
+                        },
+                    );
+
+                    registers.predicate.insert(dst.index(), value);
+                }
                 Instruction::EnsureFiniteAudio { dst, src } => {
                     let src =
                         self.audio_operand(block, source_instruction, origin, registers, *src);

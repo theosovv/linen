@@ -381,6 +381,12 @@ fn spec_10_1_stdlib_mixing_render_and_reset_have_zero_steady_state_allocations()
     )
     .expect("the stdlib entry path is valid");
     sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .expect("the stdlib constants path is valid and unique");
+    sources
         .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
         .expect("the stdlib module path is valid and unique");
     sources
@@ -556,6 +562,10 @@ fn spec_10_1_stage7g_typed_source_render_and_reset_have_zero_steady_state_alloca
     )
     .unwrap();
     for (path, source) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        ),
         ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
         (
             "stdlib/oscillators.ln",
@@ -610,6 +620,12 @@ fn spec_10_1_stage7g3_record_feedback_and_source_rbj_have_zero_steady_state_allo
     )
     .unwrap();
     sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
         .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
         .unwrap();
     let rbj = compile_modules(&sources, CompileConfig::default(), RenderConfig::default())
@@ -649,6 +665,12 @@ fn spec_10_1_stage7g4_safe_kernel_render_error_and_reset_have_zero_allocations()
         ),
     )
     .unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
     sources
         .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
         .unwrap();
@@ -692,4 +714,78 @@ fn spec_10_1_stage7g4_safe_kernel_render_error_and_reset_have_zero_allocations()
         kernel.reset();
     });
     assert_eq!(measurement.after, measurement.before);
+}
+
+#[test]
+fn spec_10_1_stage8a_adsr_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile(
+        include_str!("../fixtures/valid/stage-08a/one-note.ln"),
+        RenderConfig {
+            sample_rate: 8192,
+            block_size: 128,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .expect("the ADSR allocation fixture must compile");
+    let mut vm = create_vm(&program).expect("ADSR bytecode must create a VM");
+    let mut block = vec![0.0; 128];
+    let exercise = |vm: &mut Vm<'_>, block: &mut [f32]| -> Result<(), VmRuntimeError> {
+        for _ in 0..64 {
+            vm.render_into(block)?;
+        }
+        vm.reset();
+        Ok(())
+    };
+
+    exercise(&mut vm, &mut block).expect("the complete ADSR warm-up must succeed");
+    let measurement = measure(|| exercise(&mut vm, &mut block));
+    assert_zero_allocations("stage-8A ADSR", measurement);
+}
+
+#[test]
+fn spec_10_1_ensure_success_error_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let successful = compile(
+        "let validation = ensure(true); let out = select32(validation, 0.25, 0.5); render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("successful Ensure must compile");
+    let mut vm = create_vm(&successful).unwrap();
+    let mut block = vec![0.0; successful.config.block_size];
+    let lengths = [1, 7, 2, 128, 3, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).unwrap();
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("successful Ensure", measurement);
+
+    let failing = compile(
+        "let validation = ensure(false); let out = 0; render 1ms;",
+        RenderConfig::default(),
+    )
+    .unwrap()
+    .result
+    .expect("failing Ensure must compile");
+    let mut vm = create_vm(&failing).unwrap();
+    let mut sample = [0.0];
+    assert!(matches!(
+        vm.render_into(&mut sample),
+        Err(VmRuntimeError::CheckFailed {
+            sample_index: 0,
+            ..
+        })
+    ));
+    vm.reset();
+    let measurement = measure(|| {
+        vm.render_into(&mut sample).unwrap_err();
+        vm.render_into(&mut []).unwrap_err();
+        vm.reset();
+    });
+    assert_eq!(
+        measurement.after, measurement.before,
+        "failing Ensure allocated in steady state"
+    );
 }

@@ -66,6 +66,12 @@ fn spec_4_8_9_source_rbj_compiles_and_matches_native_baseline() {
     )
     .unwrap();
     sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
         .add_module("stdlib/filters.ln", include_str!("../stdlib/filters.ln"))
         .unwrap();
     let source = compile_modules(
@@ -949,4 +955,73 @@ fn spec_4_8_9_ir_verifier_rejects_unit_lazy_select_result() {
         linen::ir::verify(&invalid, &sources),
         Err(IrVerifyError::UnsupportedStereoOperation { node: lazy_select })
     );
+}
+
+#[test]
+fn spec_4_8_9_named_static_u64_initial_values_work_and_reset() {
+    for (name, initial) in [("IDLE", 0_u64), ("ONE", 1_u64)] {
+        let initializer = if initial == 0 { "u64(0)" } else { "0x1" };
+        let source = format!(
+            "type State = {{ value: U64 }}; let {name} = {initializer}; let result = feedback(previous: State, State {{ value: {name} }}) {{ step(previous.value, State {{ value: previous.value + u64(1) }}) }}; let out = narrow_u64(result); render 1ms;"
+        );
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let program = compile_record(&source, optimization, 3);
+            let expected: Vec<f32> = (0..48)
+                .map(|frame| (initial + frame as u64) as f32)
+                .collect();
+            assert_eq!(vm_values(&program), expected);
+            assert_reset_repeats(&program, &expected);
+        }
+    }
+
+    let source = "type State = { value: U64 }; let GLOBAL = u64(1); let ALIAS = GLOBAL; let out = narrow_u64({ let local = ALIAS; feedback(previous: State, State { value: local }) { step(previous.value, State { value: previous.value + u64(1) }) } }); render 1ms;";
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_record(source, optimization, 3);
+        let expected: Vec<f32> = (1..=48).map(|value| value as f32).collect();
+        assert_eq!(vm_values(&program), expected);
+        assert_reset_repeats(&program, &expected);
+    }
+}
+
+#[test]
+fn spec_4_8_9_runtime_u64_initial_is_rejected_with_exact_span() {
+    let arithmetic = "type State = { value: U64 }; let DYNAMIC = u64(0) + u64(0); let out = narrow_u64(feedback(previous: State, State { value: DYNAMIC }) { step(previous.value, State { value: previous.value }) }); render 1ms;";
+    let direct_function = "type State = { value: U64 }; let make = (): U64 => u64(0); let out = narrow_u64(feedback(previous: State, State { value: make() }) { step(previous.value, State { value: previous.value }) }); render 1ms;";
+    let named_function = "type State = { value: U64 }; let make = (): U64 => u64(0); let ZERO = make(); let out = narrow_u64(feedback(previous: State, State { value: ZERO }) { step(previous.value, State { value: previous.value }) }); render 1ms;";
+    let block = "type State = { value: U64 }; let ZERO = { let INNER = u64(0); INNER }; let out = narrow_u64(feedback(previous: State, State { value: ZERO }) { step(previous.value, State { value: previous.value }) }); render 1ms;";
+    let record_feedback = "type State = { value: U64 }; let DYNAMIC = feedback(previous: State, State { value: 0x0 }) { step(previous.value, State { value: previous.value }) }; let out = narrow_u64(feedback(previous: State, State { value: DYNAMIC }) { step(previous.value, State { value: previous.value }) }); render 1ms;";
+
+    for (source, needle, primary) in [
+        (arithmetic, "value: DYNAMIC", "DYNAMIC"),
+        (direct_function, "value: make()", "make()"),
+        (named_function, "value: ZERO", "ZERO"),
+        (block, "value: ZERO", "ZERO"),
+        (record_feedback, "value: DYNAMIC", "DYNAMIC"),
+    ] {
+        assert_static_error(source, ErrorCode::TypeMismatch, needle, primary);
+    }
+
+    let source = "let value = (): Float => 0; let FIRST = u64(value()); let SECOND = u64(value()); let out = narrow_u64(SECOND); render 1ms;";
+    let outcome = compile_with_config(
+        "static-u64-budget.ln",
+        source,
+        CompileConfig {
+            functions: linen::sema::FunctionLimits {
+                max_expanded_nodes: 1,
+                ..linen::sema::FunctionLimits::default()
+            },
+            ..CompileConfig::default()
+        },
+        RenderConfig::default(),
+    )
+    .unwrap();
+    let error = outcome
+        .result
+        .expect_err("static U64 evaluation must retain the cumulative expansion budget");
+    let diagnostic = error.as_diagnostic().unwrap();
+    assert_eq!(diagnostic.code(), ErrorCode::FunctionExpansionLimit);
+    let start = source.rfind("value()").unwrap();
+    let span = diagnostic.primary().span();
+    assert_eq!(span.source().index(), 0);
+    assert_eq!((span.start(), span.end()), (start, start + 7));
 }

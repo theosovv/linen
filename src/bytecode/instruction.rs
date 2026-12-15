@@ -410,6 +410,10 @@ pub enum Instruction {
         src_left: AudioRegister,
         src_right: AudioRegister,
     },
+    Ensure {
+        dst: PredicateRegister,
+        condition: PredicateRegister,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

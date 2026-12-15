@@ -1,6 +1,6 @@
 # Execution backends
 
-## Current execution after 7G.6
+## Current execution after 8A
 
 Corrective 7G.5 defines two supported ways to execute the same verified bytecode through the same Core `Engine`/`OwnedEngine` contracts:
 
@@ -81,9 +81,22 @@ use "stdlib/random.ln" as random;
 
 Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. Corrective 7G.6 removed the `stdlib/native/*.ln` mirrors and old unqualified builtins. Every algorithm call requires an explicit canonical source import.
 
+Stage 8A adds the general checked predicate `ensure(Bool): Bool` and explicit `stdlib/envelopes.ln` source linear ADSR. Both reference and Cranelift execution preserve checked failures, source origins, absolute frame indices, poison/reset, and zero steady-state allocations. ADSR uses scalar record feedback and has no algorithm-specific native builtin.
+
 ### Limits
 
 The compiled target is currently only x86-64 Linux. Cross-platform bitwise output, other architectures, production-grade realtime, real FM/voice workloads, VST3, and hardware readiness are not established by the synthetic stress benchmark. SIMD, fast-math, AOT artifacts, executable caching, serialization, hot reload, and stable backend ABI are outside this stage.
+
+## Stage 8A working-tree performance acceptance
+
+The final scoped baseline/HEAD comparison uses ADR 0044 on the same HPET reference host: batch 16 for `gain`/`mix`, batch 1 for other workloads, 5 warmup and 31 measured series, and 256 warmup/4096 measured stress blocks. Both runs pass all six required Engine A/A comparisons and the absolute budgets. HEAD passes 30/30 workload/mode parity checks; all 28 common graph identities and machine-code sizes match baseline.
+
+| Mode | Baseline → HEAD p50 | p50 change | Baseline → HEAD offline 200 ms | Offline change |
+|---|---:|---:|---|---:|
+| `None` | 236.275 → 230.339 µs | −2.512% | 17.529 → 17.120 ms | −2.336% |
+| `Baseline` | 238.649 → 229.151 µs | −3.980% | 18.185 → 16.900 ms | −7.064% |
+
+This is working-tree acceptance on `30d327be426b247d41e2839ab5082df840a01779` plus the documented 8A diff; no new commit was created. The clean commit-bound 7G.6 baseline below remains the last clean accepted baseline. Full commands, one-pole diagnostics, resource tables, and timing-noise limitations are in the [8A report](development/stages/stage-08a-gate-adsr.md).
 
 ## Target execution before 0.1 RC
 

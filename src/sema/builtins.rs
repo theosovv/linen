@@ -101,6 +101,10 @@ const PHASE_STATE_RESOURCE: ResourceModel = ResourceModel {
     state_bytes: size_of::<f64>(),
     ..NO_RESOURCES
 };
+const PREDICATE_RESOURCE: ResourceModel = ResourceModel {
+    predicate_registers: 1,
+    ..NO_RESOURCES
+};
 
 const fn stage7g_builtin(
     id: BuiltinId,
@@ -123,7 +127,7 @@ const fn stage7g_builtin(
     }
 }
 
-pub static BUILTINS: [BuiltinDescriptor; 27] = [
+pub static BUILTINS: [BuiltinDescriptor; 28] = [
     BuiltinDescriptor {
         id: BuiltinId::STEREO,
         name: "stereo",
@@ -351,6 +355,14 @@ pub static BUILTINS: [BuiltinDescriptor; 27] = [
         Type::U64,
         Statefulness::Stateless,
         WORD_RESOURCE,
+    ),
+    stage7g_builtin(
+        BuiltinId::ENSURE,
+        "ensure",
+        &[Type::Bool],
+        Type::Bool,
+        Statefulness::Stateless,
+        PREDICATE_RESOURCE,
     ),
 ];
 

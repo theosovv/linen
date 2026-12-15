@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod envelope;
 pub mod native;
 
 use linen::sema::{

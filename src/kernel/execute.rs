@@ -178,6 +178,13 @@ pub fn map_runtime_error(ir: &FrameKernelIr, error: super::KernelRuntimeError) -
             VmRuntimeError::NonFiniteOutput { sample_index }
         }
         KernelRuntimeError::SampleIndexOverflow => VmRuntimeError::SampleIndexOverflow,
+        KernelRuntimeError::CheckFailed {
+            operation,
+            sample_index,
+        } => VmRuntimeError::CheckFailed {
+            instruction: instruction(operation),
+            sample_index,
+        },
     }
 }
 
@@ -270,6 +277,16 @@ fn execute_operation(
                 });
             }
             state.write_value(*dst, value);
+        }
+        KernelOp::Ensure { dst, condition } => {
+            let condition = read_bool(state, *condition);
+            if !condition {
+                return Err(KernelRuntimeError::CheckFailed {
+                    operation,
+                    sample_index,
+                });
+            }
+            state.write_value(*dst, ScalarValue::Bool(condition));
         }
         KernelOp::UnaryMath { op, dst, src } => {
             let value = match state.read_value(*src) {

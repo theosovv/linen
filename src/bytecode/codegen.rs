@@ -801,6 +801,15 @@ fn generate_stage7g_node(
             let dst = alloc_wide(codegen);
             (ValueRegisters::Wide(dst), Instruction::SampleRate { dst })
         }
+        NodeOp::Ensure(input) => {
+            let dst = alloc_predicate(codegen);
+            let condition = predicate_input(codegen.registers[input]);
+
+            (
+                ValueRegisters::Predicate(dst),
+                Instruction::Ensure { dst, condition },
+            )
+        }
         NodeOp::EnsureFinite(input) => match node.result_type {
             ValueType::Sig64 => {
                 let src = wide_input(codegen.registers[input]);
