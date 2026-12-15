@@ -66,7 +66,7 @@ fn one_note_parameters() -> Parameters {
 
 fn expected_one_note_samples(frames: usize) -> Vec<f32> {
     let mut adsr = Adsr::new();
-    let mut carrier = native_reference::Sine::new();
+    let mut carrier = native_reference::SawPolyblep::new();
     (0..frames)
         .map(|frame| {
             let envelope = adsr

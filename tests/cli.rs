@@ -1416,7 +1416,7 @@ fn spec_9_stage8a_cli_embedded_envelope_matches_independent_pcm_and_repeats() {
     assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 8192);
 
     let mut adsr = reference::envelope::Adsr::new();
-    let mut carrier = reference::native::Sine::new();
+    let mut carrier = reference::native::SawPolyblep::new();
     let expected: Vec<f32> = (0..8192)
         .map(|frame| {
             let envelope = adsr

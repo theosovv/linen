@@ -876,6 +876,15 @@ fn spec_4_8_8_unselected_pure_overflow_and_nonfinite_arithmetic_stay_unchecked()
 }
 
 #[test]
+fn spec_4_8_8_lazy_region_loads_first_use_imported_constant() {
+    let source = "use \"stdlib/constants.ln\" as constants; let out = lazy_select32(false, 1, constants.HALF_PHASE); render 1ms;";
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_with_options(source, false, optimization, 128);
+        assert_eq!(common::vm_values(&program), vec![0.5; 48]);
+    }
+}
+
+#[test]
 fn spec_4_8_7_ensure_forces_eager_lazy_fallback_and_preserves_first_error() {
     let source =
         "let out = lazy_select32(false, { let validation = ensure(false); 1 }, 0); render 1ms;";

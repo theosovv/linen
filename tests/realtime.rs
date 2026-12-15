@@ -417,7 +417,7 @@ fn spec_9_stage8a_fake_realtime_adsr_matches_offline_and_independent_samples() {
         .expect("the realtime ADSR source must compile"),
     );
     let mut adsr = envelope_reference::Adsr::new();
-    let mut carrier = native_reference::Sine::new();
+    let mut carrier = native_reference::SawPolyblep::new();
     let expected: Vec<f32> = (0..8192)
         .map(|frame| {
             let envelope = adsr
