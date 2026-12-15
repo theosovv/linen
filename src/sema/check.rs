@@ -400,8 +400,21 @@ fn check_declarations(
                 )?;
                 let value =
                     apply_declaration_type(declaration, value, constants, scopes, symbols, *entry)?;
-                let constant =
-                    evaluator.evaluate(&value, constants, functions, &mut HashMap::new())?;
+                let constant = if value.ty == Type::U64 {
+                    if matches!(
+                        &value.kind,
+                        TypedExprKind::BuiltinCall {
+                            builtin: super::BuiltinId::U64,
+                            ..
+                        }
+                    ) {
+                        evaluator.evaluate(&value, constants, functions, &mut HashMap::new())?
+                    } else {
+                        evaluate_static_u64(&value, constants, functions, evaluator, &mut values)?
+                    }
+                } else {
+                    evaluator.evaluate(&value, constants, functions, &mut HashMap::new())?
+                };
                 if value.ty == Type::Float && constant.is_none() {
                     return Err(invalid_float(value.span));
                 }
@@ -804,6 +817,27 @@ fn check_block(
     result
 }
 
+fn evaluate_static_u64(
+    value: &TypedExpr,
+    constants: &Constants,
+    functions: &[TypedFunction],
+    evaluator: &ExpansionEvaluator,
+    values: &mut Values,
+) -> Result<Option<EvalValue>, Diagnostic> {
+    match &value.kind {
+        TypedExprKind::U64(value) => Ok(Some(EvalValue::u64(*value))),
+        TypedExprKind::BuiltinCall {
+            builtin: super::BuiltinId::U64,
+            ..
+        } => evaluate_during_check(value, constants, functions, evaluator, values),
+        TypedExprKind::Identifier { id, .. } => Ok(Some(match values.get(id) {
+            Some(value) => value.clone().unwrap_or(EvalValue::runtime()),
+            None => constants.get(id).cloned().unwrap_or(EvalValue::runtime()),
+        })),
+        _ => Ok(Some(EvalValue::runtime())),
+    }
+}
+
 fn check_block_bindings(
     bindings: &[LetDecl],
     context: &mut CheckContext<'_>,
@@ -844,9 +878,14 @@ fn check_block_bindings(
                 context.evaluator,
                 context.values,
             )?,
-            Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
-                Some(EvalValue::runtime())
-            }
+            Type::U64 => evaluate_static_u64(
+                &value,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?,
+            Type::Sig | Type::Sig64 | Type::Bool | Type::Stereo => Some(EvalValue::runtime()),
         };
         let id = context
             .symbols
@@ -2196,26 +2235,21 @@ fn check_record_feedback(
             }
             Type::U64 => {
                 let static_initial = matches!(
-                    &initial_field.value.kind,
-                    TypedExprKind::U64(_)
-                        | TypedExprKind::BuiltinCall {
-                            builtin: super::BuiltinId::U64,
-                            ..
-                        }
+                    evaluate_static_u64(
+                        &initial_field.value,
+                        context.constants,
+                        context.functions,
+                        context.evaluator,
+                        context.values,
+                    )?,
+                    Some(EvalValue::U64(_))
                 );
                 if !static_initial {
                     return Err(record_feedback_error(
                         initial_field.value.span,
-                        "U64 record feedback initial must be a static literal or `u64(Float)`",
+                        "U64 record feedback initial must be a static literal, checked `u64(Float)`, or a named constant resolving to those values",
                     ));
                 }
-                evaluate_during_check(
-                    &initial_field.value,
-                    context.constants,
-                    context.functions,
-                    context.evaluator,
-                    context.values,
-                )?;
             }
             _ => panic!("record feedback field types were validated"),
         }
@@ -2601,9 +2635,13 @@ impl ExpansionEvaluator {
                 }
                 Ok(Some(EvalValue::float(*value)))
             }
-            TypedExprKind::Bool(_) | TypedExprKind::U64(_) => {
+            TypedExprKind::Bool(_) => {
                 self.charge_node()?;
                 Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::U64(value) => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::u64(*value)))
             }
             TypedExprKind::Identifier { id, identifier } => {
                 self.charge_node()?;
@@ -2644,6 +2682,9 @@ impl ExpansionEvaluator {
                     let seed_span = arguments[0].span;
                     validate_noise_seed(seed_span, noise_seed)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seed_span))?;
+                    if let Some(seed) = noise_seed {
+                        return Ok(Some(EvalValue::u64(seed as u64)));
+                    }
                 }
                 if *builtin == super::BuiltinId::DELAY
                     && let Some(seconds) = delay_seconds

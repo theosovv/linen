@@ -1,3 +1,5 @@
+use "stdlib/constants.ln" as constants;
+
 type OnePoleState = {
   history: Sig64,
 };
@@ -10,7 +12,7 @@ export let one_pole_lowpass = (input: Sig, cutoff: Sig): Sig => {
   feedback(previous: OnePoleState, OnePoleState {
     history: 0,
   }) {
-    let coefficient = 1 - exp64(-2 * 3.141592653589793 * c / rate);
+    let coefficient = 1 - exp64(-2 * constants.PI * c / rate);
     let interior = previous.history + coefficient * (x - previous.history);
     let output = select64(
       c <= 0,
@@ -41,7 +43,7 @@ type BiquadState = {
 export let biquad_lowpass = (input: Sig, cutoff: Sig, q: Sig): Sig => {
   let x = wide(ensure_finite32(input));
   let c = wide(ensure_finite32(cutoff));
-  let q64 = max64(wide(ensure_finite32(q)), 0.000000119925289154052734375);
+  let q64 = max64(wide(ensure_finite32(q)), constants.MIN_Q);
   let rate = sample_rate();
   let nyquist = rate / 2;
 
@@ -51,7 +53,7 @@ export let biquad_lowpass = (input: Sig, cutoff: Sig, q: Sig): Sig => {
     y1: 0,
     y2: 0,
   }) {
-    let w0 = 2 * 3.141592653589793 * c / rate;
+    let w0 = 2 * constants.PI * c / rate;
     let alpha = sin64(w0) / (2 * q64);
     let cos_w0 = cos64(w0);
     let a0 = 1 + alpha;

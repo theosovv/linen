@@ -126,6 +126,10 @@ pub enum VmRuntimeError {
         sample_index: u64,
     },
     SampleIndexOverflow,
+    CheckFailed {
+        instruction: usize,
+        sample_index: u64,
+    },
 }
 
 impl fmt::Display for VmRuntimeError {
@@ -966,6 +970,19 @@ impl<'program> Vm<'program> {
                                 });
                             }
                             self.wide_registers[dst.index()][sample_offset] = value;
+                        }
+                        Instruction::Ensure { dst, condition } => {
+                            let condition =
+                                self.predicate_registers[condition.index()][sample_offset];
+
+                            if !condition {
+                                return Err(VmRuntimeError::CheckFailed {
+                                    instruction: instruction_index,
+                                    sample_index,
+                                });
+                            }
+
+                            self.predicate_registers[dst.index()][sample_offset] = true;
                         }
                         Instruction::EnsureFiniteAudio { dst, src } => {
                             let value = operand_at(

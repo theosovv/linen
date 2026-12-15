@@ -29,12 +29,20 @@ pub fn parse_module_program(source: &str, source_id: linen::SourceId) -> Program
 pub fn stdlib_sources(logical_name: &str, source: &str) -> ModuleSourceSet {
     let mut sources = ModuleSourceSet::new(logical_name, source).unwrap();
     for (path, module) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../stdlib/constants.ln"),
+        ),
         ("stdlib/mixing.ln", include_str!("../../stdlib/mixing.ln")),
         (
             "stdlib/oscillators.ln",
             include_str!("../../stdlib/oscillators.ln"),
         ),
         ("stdlib/filters.ln", include_str!("../../stdlib/filters.ln")),
+        (
+            "stdlib/envelopes.ln",
+            include_str!("../../stdlib/envelopes.ln"),
+        ),
         ("stdlib/random.ln", include_str!("../../stdlib/random.ln")),
     ] {
         sources.add_module(path, module).unwrap();

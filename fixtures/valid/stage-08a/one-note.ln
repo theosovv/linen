@@ -1,0 +1,7 @@
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/oscillators.ln" as oscillators;
+
+let gate = phase(2) < 0.25;
+let envelope = envelopes.adsr(gate, 0.03125, 0.0625, 0.5, 0.03125);
+let out = oscillators.saw_polyblep(440) * envelope * 0.2;
+render 1s;

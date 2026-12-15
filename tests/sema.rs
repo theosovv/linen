@@ -172,7 +172,7 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 27);
+    assert_eq!(BUILTINS.len(), 28);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);

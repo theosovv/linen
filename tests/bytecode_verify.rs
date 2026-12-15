@@ -2,7 +2,8 @@ mod common;
 
 use linen::bytecode::{
     AudioRegister, BinaryOp, Bytecode, BytecodeVerifyError, Instruction, Operand, OutputLayout,
-    ScalarRegister, StateId, UnaryMathOp, WideRegister, codegen, verify, verify_origins,
+    PredicateRegister, ScalarRegister, StateId, UnaryMathOp, WideRegister, codegen, verify,
+    verify_origins,
 };
 use linen::ir::NodeOrigin;
 use linen::{
@@ -445,4 +446,107 @@ fn adr_0005_stripping_debug_info_changes_only_origins() {
     assert_eq!(stripped.state_count, original.state_count);
     assert_eq!(stripped.output, original.output);
     assert_eq!(stripped.debug_origins, None);
+}
+
+#[test]
+fn spec_4_8_7_ensure_codegen_uses_allocated_result_register() {
+    let outcome = compile_with_config(
+        "ensure.ln",
+        "let validation = ensure(true); let out = select32(validation, 0.25, 0.5); render 1ms;",
+        CompileConfig {
+            optimization: OptimizationLevel::None,
+            ..CompileConfig::default()
+        },
+        RenderConfig::default(),
+    )
+    .unwrap();
+    let program = outcome.result.as_ref().unwrap();
+    let (ensure_index, ensure_dst) = program
+        .bytecode
+        .instructions
+        .iter()
+        .enumerate()
+        .find_map(|(index, instruction)| match instruction {
+            Instruction::Ensure { dst, .. } => Some((index, *dst)),
+            _ => None,
+        })
+        .expect("the source must contain Ensure");
+    let (select_index, select_condition) = program
+        .bytecode
+        .instructions
+        .iter()
+        .enumerate()
+        .find_map(|(index, instruction)| match instruction {
+            Instruction::SelectAudio { condition, .. } => Some((index, *condition)),
+            _ => None,
+        })
+        .expect("the Ensure result must feed SelectAudio");
+
+    assert!(ensure_index < select_index);
+    assert_eq!(select_condition, ensure_dst);
+    assert_eq!(program.bytecode.predicate_register_count, 2);
+    assert_eq!(program.bytecode.state_count, 0);
+    verify(&program.bytecode).unwrap();
+    verify_origins(&program.bytecode, &outcome.sources).unwrap();
+}
+
+#[test]
+fn spec_4_8_7_ensure_verifier_rejects_unknown_and_uninitialized_predicates() {
+    let (_, span) = context();
+    let mut valid = constant_program(span);
+    valid.instructions.splice(
+        0..0,
+        [
+            Instruction::ConstPredicate {
+                dst: PredicateRegister::new(0),
+                value: true,
+            },
+            Instruction::Ensure {
+                dst: PredicateRegister::new(1),
+                condition: PredicateRegister::new(0),
+            },
+        ],
+    );
+    valid.predicate_register_count = 2;
+    valid.debug_origins = Some(vec![origin(span); 5]);
+    verify(&valid).unwrap();
+
+    let mut unknown_condition = valid.clone();
+    let Instruction::Ensure { condition, .. } = &mut unknown_condition.instructions[1] else {
+        panic!("Ensure must remain at instruction 1");
+    };
+    *condition = PredicateRegister::new(2);
+    assert_eq!(
+        verify(&unknown_condition),
+        Err(BytecodeVerifyError::UnknownPredicateRegister {
+            instruction: 1,
+            register: PredicateRegister::new(2),
+        })
+    );
+
+    let mut uninitialized_condition = valid.clone();
+    let Instruction::Ensure { condition, .. } = &mut uninitialized_condition.instructions[1] else {
+        panic!("Ensure must remain at instruction 1");
+    };
+    *condition = PredicateRegister::new(1);
+    assert_eq!(
+        verify(&uninitialized_condition),
+        Err(BytecodeVerifyError::UninitializedPredicateRegister {
+            instruction: 1,
+            register: PredicateRegister::new(1),
+        })
+    );
+
+    let mut unknown_dst = valid;
+    let Instruction::Ensure { dst, .. } = &mut unknown_dst.instructions[1] else {
+        panic!("Ensure must remain at instruction 1");
+    };
+    *dst = PredicateRegister::new(2);
+    assert_eq!(
+        verify(&unknown_dst),
+        Err(BytecodeVerifyError::UnknownPredicateRegister {
+            instruction: 1,
+            register: PredicateRegister::new(2),
+        })
+    );
 }

@@ -136,6 +136,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::WordFromScalar { .. }
             | Instruction::SampleRate { .. }
             | Instruction::EnsureFiniteWide { .. }
+            | Instruction::Ensure { .. }
             | Instruction::UnaryWideMath { .. }
             | Instruction::BinaryWideMath { .. }
             | Instruction::SelectWide { .. }

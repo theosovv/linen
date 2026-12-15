@@ -244,3 +244,15 @@ Legacy bytecode instructions поддерживаются общим `FrameKerne
 Kernel сохраняет arithmetic/conversions/math, compare/select/lazy select, `phase`/`phase_step`/`sample_rate`, bounded delay, scalar/record feedback, stereo/output и execution/resource mechanics. Core/CLI reference default и adapter target-based `Auto` сохранены.
 
 Функциональная приёмка: root debug/release по **555 tests**, adapter debug/release по **24 tests**, 0 failed/ignored. Clean commit-bound acceptance выполнен на `e0db04e39a14e97180014dd1177306ac9fd69f8a` с CPU affinity: supported Engine `None` p50/p95/p99 242.211/295.640/311.075 µs, offline 17.882 ms; `Baseline` 238.649/293.265/347.881 µs, offline 18.059 ms. Все required Engine A/A и absolute budgets пройдены. Относительно accepted `a81a1f5` median block/offline улучшились на 48.486/48.705% (`None`) и 49.371/47.676% (`Baseline`); same-source regression gate пройден, результат становится новым accepted source baseline. Полный report: `stages/stage-07g6-native-deletion-explicit-import.md`.
+
+
+
+## 10. Stage 8A — source gate/ADSR и checked predicate
+
+`SPEC.md` 0.25.0 и ADR 0041 принимают `stdlib/envelopes.ln::adsr(gate: Bool, attack: Sig, decay: Sig, sustain: Sig, release: Sig): Sig` как source candidate с линейными full-time position-based transitions. Algorithm, state transitions и curves остаются в source library; native ADSR builtin не создаётся. Logical state использует fresh atomic record feedback, `U64` tags и `Sig64` position/level fields, а independent oracle находится в `test-support/reference/envelope.rs`.
+
+Общий `ensure(condition: Bool): Bool` является checked Kernel operation для source-domain validation. Он требует descriptor, typed IR/bytecode/verifier/VM, `FrameKernelIr`, safe interpreter и Cranelift support с одинаковыми `E4001`, origins, frame, poison/reset, resources и zero steady-state allocations. Он не является algorithm-specific ADSR operation и не заменяет finite checks.
+
+Acceptance включает explicit one-note/fractional/zero/equal vectors, Attack/Decay/Release interruption, full-time retrigger, per-frame validation и segment snapshots, exact SourceId/spans/frame, partitions/reset/fresh/shared/two Engines, None/Baseline/debug parity, VM/safe/Cranelift, offline/fake-device/CLI WAV, checked resources и separate allocation measurements. Performance claims требуют общей методики ADR 0037 и не подменяются synthetic ADSR workload.
+
+Preparatory slice содержит документы, oracle/tests и mechanical stdlib scaffold. Последующие slices реализовали `Ensure` во всех execution paths и source `adsr` на scalar record-feedback transitions. Обе заглушки устранены. ADR 0042 разрешает named static `U64` initial values, включая `IDLE`; runtime initial по-прежнему отклоняется. Финальный graph сократился на 58.2%/55.0% и working bytes на 47.0%/39.6% в `None`/`Baseline`. Root debug/release — по **589 tests**, adapter — по **27 tests**, 0 failed/ignored. Scoped A/B по ADR 0044 прошёл required Engine A/A и absolute budgets; same-source stress p50 улучшился на 2.512%/3.980%, offline — на 2.336%/7.064%. Полный functional/backend/resource/performance DoD 8A завершён; следующий этап — 8B.

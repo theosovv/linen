@@ -30,6 +30,10 @@ fn source_set(entry: &str, modules: &[(&str, &str)]) -> ModuleSourceSet {
             .expect("the test module path is valid and unique");
     }
     for (path, source) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        ),
         ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
         (
             "stdlib/oscillators.ln",
@@ -489,7 +493,8 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
             "main.ln",
             "lib/math.ln",
             "lib/osc.ln",
-            "stdlib/oscillators.ln"
+            "stdlib/oscillators.ln",
+            "stdlib/constants.ln"
         ]
     );
     assert_eq!(
@@ -498,7 +503,7 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
             .iter()
             .map(|module| module.source.index())
             .collect::<Vec<_>>(),
-        [0, 1, 2, 3]
+        [0, 1, 2, 3, 4]
     );
     assert_eq!(
         graph
@@ -506,7 +511,7 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
             .iter()
             .map(|module| module.depth)
             .collect::<Vec<_>>(),
-        [0, 1, 1, 2]
+        [0, 1, 1, 2, 3]
     );
     assert_eq!(graph.modules[0].imports[0].target.index(), 1);
     assert_eq!(graph.modules[0].imports[0].alias.name, "math");
@@ -520,6 +525,10 @@ fn spec_5_16_loader_assigns_deterministic_preorder_ids_and_depths() {
     expected.add_source(
         "stdlib/oscillators.ln",
         include_str!("../stdlib/oscillators.ln"),
+    );
+    expected.add_source(
+        "stdlib/constants.ln",
+        include_str!("../stdlib/constants.ln"),
     );
     assert_eq!(sources, expected);
 }
@@ -663,6 +672,12 @@ fn spec_4_14_stdlib_imports_are_root_relative_from_entry_and_nested_modules() {
         .expect("the nested consumer path is valid and unique");
     sources
         .add_module(
+            "project/stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .expect("the root constants path is valid and unique");
+    sources
+        .add_module(
             "project/stdlib/mixing.ln",
             include_str!("../stdlib/mixing.ln"),
         )
@@ -687,7 +702,8 @@ fn spec_4_14_stdlib_imports_are_root_relative_from_entry_and_nested_modules() {
         [
             "project/main.ln",
             "project/lib/apply.ln",
-            "project/stdlib/mixing.ln"
+            "project/stdlib/mixing.ln",
+            "project/stdlib/constants.ln"
         ]
     );
     let source_ids: Vec<_> = graph
@@ -695,7 +711,7 @@ fn spec_4_14_stdlib_imports_are_root_relative_from_entry_and_nested_modules() {
         .iter()
         .map(|module| module.source.index())
         .collect();
-    assert_eq!(source_ids, [0, 1, 2]);
+    assert_eq!(source_ids, [0, 1, 2, 3]);
     assert_eq!(common::vm_values(&compile_ok(&sources, 128)), vec![2.0; 48]);
 }
 
@@ -1306,7 +1322,7 @@ fn spec_5_8_check_modules_owns_sources_and_symbols() {
         .as_ref()
         .expect("typed module graph should check");
     assert_eq!(typed.entry.index(), 0);
-    assert_eq!(typed.modules.len(), 4);
+    assert_eq!(typed.modules.len(), 5);
     assert!(!outcome.symbols.is_empty());
     assert_eq!(typed.entry_program().render.render_samples, 48);
     assert!(outcome.sources.get(typed.modules[1].source).is_some());

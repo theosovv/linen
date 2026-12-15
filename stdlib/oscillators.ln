@@ -1,26 +1,28 @@
+use "stdlib/constants.ln" as constants;
+
 export let phasor = (freq: Sig): Sig => narrow(phase(freq));
 
 export let sine = (freq: Sig): Sig =>
-  narrow(sin64(phase(freq) * 6.283185307179586));
+  narrow(sin64(phase(freq) * constants.TAU));
 
 export let saw = (freq: Sig): Sig => narrow(phase(freq) * 2 - 1);
 
 export let square = (freq: Sig): Sig => {
   let t = phase(freq);
-  narrow(lazy_select64(t < 0.5, 1, -1))
+  narrow(lazy_select64(t < constants.HALF_PHASE, 1, -1))
 };
 
 export let triangle = (freq: Sig): Sig => {
   let t = phase(freq);
-  narrow(lazy_select64(t < 0.5, 4 * t - 1, 3 - 4 * t))
+  narrow(lazy_select64(t < constants.HALF_PHASE, 4 * t - 1, 3 - 4 * t))
 };
 
-let polyblep = (t: Sig64, dt: Sig64): Sig64 =>
+let polyblep = (t: Sig64, dt: Sig64): Sig64 => {
   lazy_select64(
     dt == 0,
     0,
     lazy_select64(
-      dt > 0.5,
+      dt > constants.HALF_PHASE,
       0,
       lazy_select64(
         t < dt,
@@ -38,7 +40,8 @@ let polyblep = (t: Sig64, dt: Sig64): Sig64 =>
         )
       )
     )
-  );
+  )
+};
 
 export let saw_polyblep = (freq: Sig): Sig => {
   let t = phase(freq);
@@ -49,7 +52,7 @@ export let saw_polyblep = (freq: Sig): Sig => {
 export let square_polyblep = (freq: Sig): Sig => {
   let t = phase(freq);
   let dt = abs64(phase_step(freq));
-  let naive = lazy_select64(t < 0.5, 1, -1);
-  let shifted = lazy_select64(t < 0.5, t + 0.5, t - 0.5);
+  let naive = lazy_select64(t < constants.HALF_PHASE, 1, -1);
+  let shifted = lazy_select64(t < constants.HALF_PHASE, t + constants.HALF_PHASE, t - constants.HALF_PHASE);
   narrow(naive + polyblep(t, dt) - polyblep(shifted, dt))
 };

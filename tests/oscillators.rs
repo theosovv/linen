@@ -51,7 +51,7 @@ fn source_for(kind: OscillatorKind, frequency: &str) -> String {
 
 #[test]
 fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
-    assert_eq!(BUILTINS.len(), 27);
+    assert_eq!(BUILTINS.len(), 28);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);
@@ -84,6 +84,13 @@ fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
     assert_eq!(phase.resources.wide_registers, 1);
     assert_eq!(phase.resources.state_slots, 1);
     assert_eq!(phase.resources.state_bytes, size_of::<f64>());
+
+    let ensure = builtin_descriptor(BuiltinId::ENSURE).unwrap();
+    assert_eq!(ensure.signature.parameters, &[Type::Bool]);
+    assert_eq!(ensure.signature.result, Type::Bool);
+    assert_eq!(ensure.statefulness, Statefulness::Stateless);
+    assert_eq!(ensure.resources.predicate_registers, 1);
+    assert_eq!(ensure.resources.state_slots, 0);
 }
 
 #[test]

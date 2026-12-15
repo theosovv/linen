@@ -66,6 +66,40 @@ fn variable_partition_values(program: &linen::CompiledProgram, partitions: &[usi
 }
 
 #[test]
+fn spec_5_14_constants_module_exports_exact_static_values() {
+    for (name, expected) in [
+        ("PI", std::f64::consts::PI),
+        ("TAU", std::f64::consts::TAU),
+        ("HALF_PHASE", 0.5),
+        ("MIN_Q", 1.1992529e-7),
+        ("MAX_EXACT_POSITION", 9_007_199_254_740_992.0),
+        ("OUTPUT_SCALE", 8_388_608.0),
+    ] {
+        let source = format!(
+            "use \"stdlib/constants.ln\" as constants; let out = constants.{name}; render 1ms;"
+        );
+        let program = compile_mixing(&source, 128);
+        assert_eq!(common::vm_values(&program), vec![expected as f32; 48]);
+    }
+
+    for (name, expected) in [
+        ("GOLDEN_GAMMA", 0x9E3779B97F4A7C15_u64),
+        ("MIX_SHIFT_1", 0x1E),
+        ("MIX_MULTIPLIER_1", 0xBF58476D1CE4E5B9),
+        ("MIX_SHIFT_2", 0x1B),
+        ("MIX_MULTIPLIER_2", 0x94D049BB133111EB),
+        ("FINAL_XOR_SHIFT", 0x1F),
+        ("OUTPUT_SHIFT", 0x28),
+    ] {
+        let source = format!(
+            "use \"stdlib/constants.ln\" as constants; let out = narrow_u64(constants.{name}); render 1ms;"
+        );
+        let program = compile_mixing(&source, 128);
+        assert_eq!(common::vm_values(&program), vec![expected as f32; 48]);
+    }
+}
+
+#[test]
 fn spec_5_13_mixing_gain_and_mix_match_independent_analytic_audio() {
     let program = compile_mixing(ENTRY, 128);
     let actual = common::vm_values(&program);

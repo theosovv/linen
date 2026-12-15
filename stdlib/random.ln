@@ -1,9 +1,11 @@
+use "stdlib/constants.ln" as constants;
+
 export let noise = (seed: Float): Sig => {
   let state = feedback(previous: U64, u64(seed)) {
-    previous + 0x9E3779B97F4A7C15
+    previous + constants.GOLDEN_GAMMA
   };
-  let first = (state ^ (state >> 0x1E)) * 0xBF58476D1CE4E5B9;
-  let second = (first ^ (first >> 0x1B)) * 0x94D049BB133111EB;
-  let mixed = second ^ (second >> 0x1F);
-  narrow_u64(mixed >> 0x28) / 8388608 - 1
+  let first = (state ^ (state >> constants.MIX_SHIFT_1)) * constants.MIX_MULTIPLIER_1;
+  let second = (first ^ (first >> constants.MIX_SHIFT_2)) * constants.MIX_MULTIPLIER_2;
+  let mixed = second ^ (second >> constants.FINAL_XOR_SHIFT);
+  narrow_u64(mixed >> constants.OUTPUT_SHIFT) / constants.OUTPUT_SCALE - 1
 };

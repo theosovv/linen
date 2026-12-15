@@ -27,6 +27,7 @@ const ERROR_ENGINE_STATE: usize = 7;
 const ERROR_ENGINE_OUTPUT: usize = 8;
 const ERROR_ENGINE_INDEX_OVERFLOW: usize = 9;
 const ERROR_ENGINE_VALUE: usize = 10;
+const ERROR_ENGINE_CHECK: usize = 11;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallbackError {
@@ -147,6 +148,14 @@ impl SharedCallbackState {
                     ERROR_ENGINE_OUTPUT
                 }
                 VmRuntimeError::SampleIndexOverflow => ERROR_ENGINE_INDEX_OVERFLOW,
+                VmRuntimeError::CheckFailed {
+                    instruction,
+                    sample_index,
+                } => {
+                    self.error_first.store(instruction, Ordering::Relaxed);
+                    self.error_sample.store(sample_index, Ordering::Relaxed);
+                    ERROR_ENGINE_CHECK
+                }
             },
         };
         self.error_kind.store(kind, Ordering::Release);
@@ -196,6 +205,10 @@ impl SharedCallbackState {
             ERROR_ENGINE_INDEX_OVERFLOW => {
                 CallbackError::Engine(VmRuntimeError::SampleIndexOverflow)
             }
+            ERROR_ENGINE_CHECK => CallbackError::Engine(VmRuntimeError::CheckFailed {
+                instruction: first,
+                sample_index,
+            }),
             _ => return None,
         };
         Some(error)

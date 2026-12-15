@@ -598,6 +598,7 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         | Instruction::WordBinary { dst, .. }
         | Instruction::SelectWord { dst, .. } => Some(GroupOperand::Word(*dst)),
         Instruction::ConstPredicate { dst, .. }
+        | Instruction::Ensure { dst, .. }
         | Instruction::CompareWide { dst, .. }
         | Instruction::CompareAudio { dst, .. }
         | Instruction::CompareWord { dst, .. } => Some(GroupOperand::Predicate(*dst)),
@@ -912,6 +913,16 @@ fn verify_with_initializers(
             Instruction::SampleRate { dst } => {
                 check_wide_dst(bytecode, instruction_index, *dst)?;
                 wide_initialized.insert(dst.index());
+            }
+            Instruction::Ensure { dst, condition } => {
+                check_predicate_dst(bytecode, instruction_index, *dst)?;
+                check_predicate(
+                    bytecode,
+                    &predicate_initialized,
+                    instruction_index,
+                    *condition,
+                )?;
+                predicate_initialized.insert(dst.index());
             }
             Instruction::EnsureFiniteWide { dst, src } => {
                 check_wide_dst(bytecode, instruction_index, *dst)?;

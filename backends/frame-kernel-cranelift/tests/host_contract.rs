@@ -27,6 +27,12 @@ fn spec_8_1_pcm_and_pre_dispatch_block_contract_match_across_backends() {
     .unwrap();
     sources
         .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
             "stdlib/mixing.ln",
             include_str!("../../../stdlib/mixing.ln"),
         )

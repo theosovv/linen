@@ -1,5 +1,11 @@
 mod common;
 
+#[allow(dead_code)]
+#[path = "../test-support/reference/envelope.rs"]
+mod envelope_reference;
+#[path = "../test-support/reference/native.rs"]
+mod native_reference;
+
 use std::sync::Arc;
 
 use linen::vm::{VmConfigError, VmCreateError, VmRuntimeError};
@@ -345,4 +351,96 @@ fn spec_6_2_realtime_error_preserves_engine_creation_diagnostic_codes() {
         RealtimeError::from(error).code(),
         ErrorCode::DelayMemoryLimit
     );
+}
+
+#[test]
+fn spec_4_8_7_check_failed_realtime_round_trip_preserves_error_and_origin() {
+    let source = "let validation = ensure(false); let out = 0; render 1ms;";
+    let program = compile_shared(source);
+    let (mut callback, monitor) = RealtimeCallback::new(&program, config(&program, 3)).unwrap();
+    let mut failed = [7.0; 7];
+    callback.render_output(&mut failed);
+    assert_eq!(failed, [0.0; 7]);
+
+    let expected_error = monitor
+        .callback_error()
+        .expect("Ensure must fail the callback");
+    let CallbackError::Engine(VmRuntimeError::CheckFailed {
+        sample_index: 0, ..
+    }) = expected_error
+    else {
+        panic!("the callback must preserve CheckFailed");
+    };
+    assert!(monitor.is_stop_requested());
+    assert_eq!(monitor.stats().frames, 0);
+
+    let mut subsequent = [7.0; 4];
+    callback.render_output(&mut subsequent);
+    assert_eq!(subsequent, [0.0; 4]);
+    assert_eq!(monitor.callback_error(), Some(expected_error));
+
+    let CallbackError::Engine(error) = expected_error else {
+        unreachable!();
+    };
+    let diagnostic = linen::render::runtime_error_diagnostic(program.as_compiled(), error)
+        .expect("CheckFailed must retain its source diagnostic");
+    assert_eq!(diagnostic.code(), ErrorCode::NonFiniteOutput);
+    assert_eq!(diagnostic.sample_index(), Some(0));
+    let primary = diagnostic.primary().span();
+    let needle = "ensure(false)";
+    let start = source.find(needle).unwrap();
+    assert_eq!(
+        (primary.source().index(), primary.start(), primary.end()),
+        (0, start, start + needle.len())
+    );
+
+    callback.reset();
+    assert_eq!(monitor.callback_error(), None);
+    let mut after_reset = [7.0; 1];
+    callback.render_output(&mut after_reset);
+    assert_eq!(after_reset, [0.0]);
+    assert_eq!(monitor.callback_error(), Some(expected_error));
+}
+
+#[test]
+fn spec_9_stage8a_fake_realtime_adsr_matches_offline_and_independent_samples() {
+    let program = Arc::new(
+        common::compile_executable_with_stdlib(
+            include_str!("../fixtures/valid/stage-08a/one-note.ln"),
+            RenderConfig {
+                sample_rate: 8192,
+                block_size: 256,
+                ..RenderConfig::default()
+            },
+        )
+        .result
+        .expect("the realtime ADSR source must compile"),
+    );
+    let mut adsr = envelope_reference::Adsr::new();
+    let mut carrier = native_reference::SawPolyblep::new();
+    let expected: Vec<f32> = (0..8192)
+        .map(|frame| {
+            let envelope = adsr
+                .next_sample(
+                    frame % 4096 < 1024,
+                    envelope_reference::Parameters {
+                        attack: 0.03125,
+                        decay: 0.0625,
+                        sustain: 0.5,
+                        release: 0.03125,
+                    },
+                    8192,
+                )
+                .unwrap();
+            carrier.next_sample(440.0, 8192).unwrap() * envelope * 0.2
+        })
+        .collect();
+
+    let offline = offline_engine_samples(&program, 8192, 256);
+    common::assert_bitwise(&offline, &expected);
+    let partitions = vec![256; 32];
+    let (actual, stats) = fake_device_samples(&program, &partitions, 256);
+    common::assert_bitwise(&actual, &expected);
+    assert_eq!(stats.frames, 8192);
+    assert_eq!(stats.callbacks, 32);
 }

@@ -16,6 +16,7 @@ use crate::{
 
 use super::{Graph, IrVerifyError, LazyRegion, graph::const_float_value};
 
+#[derive(Clone)]
 struct ModuleLowering<'a> {
     program: &'a TypedModuleGraph,
     binding_definitions: BTreeMap<BindingId, ModuleId>,
@@ -479,7 +480,7 @@ fn lower_lazy_region(
     program: &TypedProgram,
     lowering: &Lowering,
     start: usize,
-) -> LazyRegion {
+) -> (LazyRegion, Vec<NodeId>) {
     let mut nested = Lowering {
         nodes: Vec::new(),
         next_id: start,
@@ -487,15 +488,18 @@ fn lower_lazy_region(
         bindings: lowering.bindings.clone(),
         functions: lowering.functions.clone(),
         call_stack: lowering.call_stack.clone(),
-        modules: None,
+        modules: lowering.modules.clone(),
         sample_rate: lowering.sample_rate,
         next_feedback_group: lowering.next_feedback_group,
     };
     let output = lower_expr(expression, program, &mut nested).into_node();
-    LazyRegion {
-        nodes: nested.nodes,
-        output,
-    }
+    (
+        LazyRegion {
+            nodes: nested.nodes,
+            output,
+        },
+        nested.roots,
+    )
 }
 
 fn lazy_region_len(region: &LazyRegion) -> usize {
@@ -528,8 +532,8 @@ fn lower_lazy_select(
     };
     let condition = lower_primitive_expr(&arguments[0], program, lowering);
     let start = lowering.next_id;
-    let when_true = lower_lazy_region(&arguments[1], program, lowering, start);
-    let when_false = lower_lazy_region(
+    let (when_true, true_roots) = lower_lazy_region(&arguments[1], program, lowering, start);
+    let (when_false, false_roots) = lower_lazy_region(
         &arguments[2],
         program,
         lowering,
@@ -541,6 +545,8 @@ fn lower_lazy_select(
         .chain(&when_false.nodes)
         .all(|node| node.op.optimization_class() == super::OptimizationClass::Pure);
     if pure {
+        lowering.roots.extend(true_roots);
+        lowering.roots.extend(false_roots);
         lowering.next_id = start + lazy_region_len(&when_true) + lazy_region_len(&when_false);
         return push_node(
             lowering,
@@ -654,6 +660,7 @@ fn lower_stage7g_builtin(
                 value.span,
             )
         }
+        BuiltinId::ENSURE => unary(NodeOp::Ensure, lowering),
         _ => panic!("unknown kernel builtin passed to lowering"),
     }
 }

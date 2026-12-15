@@ -61,6 +61,7 @@ cargo build --locked
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --all-targets --locked
+cargo test --manifest-path backends/frame-kernel-cranelift/Cargo.toml --all-targets --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
 ```

@@ -15,6 +15,7 @@ pub enum EvalScalar {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EvalValue {
     Scalar(EvalScalar),
+    U64(u64),
     Record {
         record: TypeId,
         fields: Vec<(FieldId, Option<EvalValue>)>,
@@ -36,6 +37,10 @@ impl EvalValue {
 
     pub fn runtime() -> Self {
         Self::Scalar(EvalScalar::Runtime)
+    }
+
+    pub const fn u64(value: u64) -> Self {
+        Self::U64(value)
     }
 
     pub fn as_float(&self) -> Option<f64> {
@@ -154,6 +159,7 @@ impl BuiltinId {
     pub const LAZY_SELECT32: Self = Self(24);
     pub const LAZY_SELECT64: Self = Self(25);
     pub const LAZY_SELECT_U64: Self = Self(26);
+    pub const ENSURE: Self = Self(27);
 
     pub const fn index(self) -> usize {
         self.0

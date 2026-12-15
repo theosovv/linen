@@ -15,6 +15,7 @@ enum Family {
     Mixing,
     Oscillators,
     Filters,
+    Envelopes,
     Random,
 }
 
@@ -36,6 +37,11 @@ impl Family {
                 "filters",
                 include_str!("../../../stdlib/filters.ln"),
             ),
+            Self::Envelopes => (
+                "stdlib/envelopes.ln",
+                "envelopes",
+                include_str!("../../../stdlib/envelopes.ln"),
+            ),
             Self::Random => (
                 "stdlib/random.ln",
                 "random",
@@ -51,7 +57,7 @@ struct Workload {
     call: &'static str,
 }
 
-const WORKLOADS: [Workload; 13] = [
+const WORKLOADS: [Workload; 14] = [
     Workload {
         name: "gain",
         family: Family::Mixing,
@@ -117,6 +123,11 @@ const WORKLOADS: [Workload; 13] = [
         family: Family::Random,
         call: "random.noise(42)",
     },
+    Workload {
+        name: "adsr",
+        family: Family::Envelopes,
+        call: "envelopes.adsr(true, 0.25, 0.5, 0.5, 0.25)",
+    },
 ];
 
 fn compile_source(workload: &Workload, optimization: OptimizationLevel) -> linen::CompiledProgram {
@@ -126,6 +137,12 @@ fn compile_source(workload: &Workload, optimization: OptimizationLevel) -> linen
         workload.call
     );
     let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
     sources.add_module(path, module).unwrap();
     compile_modules(
         &sources,
@@ -234,6 +251,65 @@ fn spec_5_20_compiled_errors_map_to_exact_vm_diagnostics_and_poison() {
 }
 
 #[test]
+fn spec_4_8_7_ensure_matches_vm_safe_and_compiled() {
+    for (source, expected_frame) in [
+        (
+            "let validation = ensure(true); let out = select32(validation, 0.25, 0.5); render 4ms;",
+            None,
+        ),
+        (
+            "let validation = ensure(false); let out = 0; render 4ms;",
+            Some(0),
+        ),
+        (
+            "let validation = ensure(phase(480) < 0.5); let out = 0; render 4ms;",
+            Some(50),
+        ),
+    ] {
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let program = compile_with_config(
+                "ensure.ln",
+                source,
+                CompileConfig {
+                    optimization,
+                    ..CompileConfig::default()
+                },
+                render_config(64, 48_000),
+            )
+            .unwrap()
+            .result
+            .unwrap();
+            let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
+            match (expected_frame, expected_error) {
+                (None, None) => {}
+                (
+                    Some(expected),
+                    Some(linen::vm::VmRuntimeError::CheckFailed { sample_index, .. }),
+                ) => assert_eq!(sample_index, expected),
+                (expected, actual) => {
+                    panic!("unexpected VM result: expected {expected:?}, got {actual:?}")
+                }
+            }
+
+            for backend in [Backend::Safe, Backend::Compiled] {
+                let (actual, error) = render(&program, backend, &[1, 3, 64, 7, 2]);
+                assert_bitwise(&actual, &expected);
+                assert_eq!(
+                    error, expected_error,
+                    "{optimization:?}/{backend:?}: {source}"
+                );
+                if let Some(error) = error {
+                    let expected_diagnostic =
+                        runtime_error_diagnostic(&program, expected_error.unwrap()).unwrap();
+                    let actual_diagnostic = runtime_error_diagnostic(&program, error).unwrap();
+                    assert_eq!(actual_diagnostic, expected_diagnostic);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn spec_5_20_compiled_debug_stripping_preserves_samples() {
     let mut program = compile_source(&WORKLOADS[11], OptimizationLevel::Baseline);
     let (expected, None) = render(&program, Backend::Vm, &[64]) else {
@@ -305,6 +381,10 @@ fn spec_5_20_compiled_nan_signed_zero_and_word_rounding_match_independent_vector
 fn compile_canonical(source: &str, optimization: OptimizationLevel) -> linen::CompiledProgram {
     let mut sources = ModuleSourceSet::new("main.ln", source).unwrap();
     for (path, module) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
         (
             "stdlib/mixing.ln",
             include_str!("../../../stdlib/mixing.ln"),

@@ -6,7 +6,11 @@ pub mod native;
 use linen::module::ModuleSourceSet;
 use native::{BiquadLowpass, Noise, OnePoleLowpass, Oscillator, OscillatorKind};
 
-pub const MODULES: [(&str, &str); 3] = [
+pub const MODULES: [(&str, &str); 4] = [
+    (
+        "stdlib/constants.ln",
+        include_str!("../../stdlib/constants.ln"),
+    ),
     (
         "stdlib/oscillators.ln",
         include_str!("../../stdlib/oscillators.ln"),

@@ -15,6 +15,10 @@ fn executable(source: &str) -> Arc<ExecutableProgram> {
     let mut sources = ModuleSourceSet::new("main.ln", source).unwrap();
     for (path, module) in [
         (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
+        (
             "stdlib/mixing.ln",
             include_str!("../../../stdlib/mixing.ln"),
         ),

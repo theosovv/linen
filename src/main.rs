@@ -478,12 +478,20 @@ fn read_input(path: &Path, max_source_bytes: usize) -> Result<(String, String), 
 
 const STDLIB_NAMESPACE: &str = "stdlib/";
 const STDLIB_MODULES: &[(&str, &str)] = &[
+    (
+        "stdlib/constants.ln",
+        include_str!("../stdlib/constants.ln"),
+    ),
     ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
     (
         "stdlib/oscillators.ln",
         include_str!("../stdlib/oscillators.ln"),
     ),
     ("stdlib/filters.ln", include_str!("../stdlib/filters.ln")),
+    (
+        "stdlib/envelopes.ln",
+        include_str!("../stdlib/envelopes.ln"),
+    ),
     ("stdlib/random.ln", include_str!("../stdlib/random.ln")),
 ];
 

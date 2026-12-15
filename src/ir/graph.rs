@@ -176,6 +176,7 @@ pub enum NodeOp {
         fields: Vec<NodeId>,
         outputs: Vec<NodeId>,
     },
+    Ensure(NodeId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -214,7 +215,9 @@ impl NodeOp {
             | Self::Mul(..)
             | Self::Div(..)
             | Self::Stereo(..) => OptimizationClass::Pure,
-            Self::EnsureFinite(_) | Self::PhaseStep(_) => OptimizationClass::Checked,
+            Self::EnsureFinite(_) | Self::PhaseStep(_) | Self::Ensure(_) => {
+                OptimizationClass::Checked
+            }
             Self::Phase(_) => OptimizationClass::Stateful,
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
@@ -304,7 +307,8 @@ impl NodeOp {
             | Self::Min(..)
             | Self::Max(..)
             | Self::Select { .. }
-            | Self::LazySelect { .. } => for_result(0, 0),
+            | Self::LazySelect { .. }
+            | Self::Ensure { .. } => for_result(0, 0),
             Self::Compare { .. } => predicate,
             Self::Phase(_) => ResourceModel {
                 state_slots: 1,

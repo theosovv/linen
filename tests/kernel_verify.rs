@@ -466,3 +466,114 @@ fn spec_7g6_source_biquad_has_four_checked_feedback_slots_and_exact_budget() {
         "actual verifier error: {error:?}"
     );
 }
+
+fn ensure_ir() -> FrameKernelIr {
+    let condition = ValueId::new(0, ScalarType::Bool);
+    let ensured = ValueId::new(1, ScalarType::Bool);
+    let audio = ValueId::new(0, ScalarType::F32);
+    FrameKernelIr {
+        value_counts: ValueCounts {
+            f32_values: 1,
+            bool_values: 2,
+            ..ValueCounts::default()
+        },
+        entry: BlockId::new(0),
+        blocks: vec![KernelBlock {
+            operations: vec![
+                operation(
+                    0,
+                    KernelOp::Const {
+                        dst: condition,
+                        value: ScalarValue::Bool(true),
+                    },
+                ),
+                operation(
+                    1,
+                    KernelOp::Ensure {
+                        dst: ensured,
+                        condition,
+                    },
+                ),
+                operation(
+                    2,
+                    KernelOp::Const {
+                        dst: audio,
+                        value: ScalarValue::F32(0.25),
+                    },
+                ),
+                operation(3, KernelOp::SetOutput { src: audio }),
+            ],
+            output: None,
+        }],
+        states: Vec::new(),
+        output: KernelOutput::Mono,
+        source_instruction_count: 4,
+        source_instructions: (0..4).collect(),
+        origins: None,
+    }
+}
+
+#[test]
+fn spec_4_8_7_ensure_kernel_verifier_checks_bool_types_and_initialization() {
+    let ir = ensure_ir();
+    verify(&ir).unwrap();
+    assert_eq!(resources(&ir).unwrap().values.bool_values, 2);
+
+    let mut wrong_condition = ensure_ir();
+    wrong_condition.blocks[0].operations[0].kind = KernelOp::Const {
+        dst: ValueId::new(0, ScalarType::F32),
+        value: ScalarValue::F32(1.0),
+    };
+    wrong_condition.blocks[0].operations[1].kind = KernelOp::Ensure {
+        dst: ValueId::new(1, ScalarType::Bool),
+        condition: ValueId::new(0, ScalarType::F32),
+    };
+    assert_eq!(
+        verify(&wrong_condition),
+        Err(KernelVerifyError::TypeMismatch {
+            operation: OperationId::new(1),
+            expected: ScalarType::Bool,
+            actual: ScalarType::F32,
+        })
+    );
+
+    let mut wrong_dst = ensure_ir();
+    wrong_dst.blocks[0].operations[1].kind = KernelOp::Ensure {
+        dst: ValueId::new(0, ScalarType::F32),
+        condition: ValueId::new(0, ScalarType::Bool),
+    };
+    assert_eq!(
+        verify(&wrong_dst),
+        Err(KernelVerifyError::TypeMismatch {
+            operation: OperationId::new(1),
+            expected: ScalarType::Bool,
+            actual: ScalarType::F32,
+        })
+    );
+
+    let mut uninitialized = ensure_ir();
+    uninitialized.blocks[0].operations[1].kind = KernelOp::Ensure {
+        dst: ValueId::new(0, ScalarType::Bool),
+        condition: ValueId::new(1, ScalarType::Bool),
+    };
+    assert_eq!(
+        verify(&uninitialized),
+        Err(KernelVerifyError::UninitializedValue {
+            operation: OperationId::new(1),
+            value: ValueId::new(1, ScalarType::Bool),
+        })
+    );
+}
+
+#[test]
+fn spec_4_8_7_ensure_is_rejected_inside_lazy_pure_region() {
+    let mut ir = lazy_ir();
+    ir.blocks[1].operations[0].kind = KernelOp::Ensure {
+        dst: ValueId::new(0, ScalarType::Bool),
+        condition: ValueId::new(0, ScalarType::Bool),
+    };
+    assert!(matches!(
+        verify(&ir),
+        Err(KernelVerifyError::InvalidLazyBlock { .. })
+    ));
+}

@@ -276,6 +276,10 @@ pub enum KernelOp {
         left: ValueId,
         right: ValueId,
     },
+    Ensure {
+        dst: ValueId,
+        condition: ValueId,
+    },
 }
 
 impl KernelOp {
@@ -316,6 +320,7 @@ impl KernelOp {
             | Self::FeedbackRead { dst, .. }
             | Self::FeedbackWrite { dst, .. }
             | Self::FeedbackGroupRead { dst, .. }
+            | Self::Ensure { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
             | Self::SetOutput { .. }

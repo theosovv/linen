@@ -208,6 +208,7 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::Phase(input)
         | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
+        | NodeOp::Ensure(input)
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
@@ -421,6 +422,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
                 }
                 expect_result(node, input)?;
+            }
+            NodeOp::Ensure(input) => {
+                expect_input(graph, node, *input, ValueType::Bool)?;
+                expect_result(node, ValueType::Bool)?;
             }
             NodeOp::Sin(input) | NodeOp::Cos(input) => {
                 let input = input_type(graph, node, *input)?;

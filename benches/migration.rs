@@ -158,6 +158,12 @@ fn entry(workload: &Workload) -> String {
 
 fn sources(workload: &Workload, _implementation: Implementation) -> ModuleSourceSet {
     let mut sources = ModuleSourceSet::new("main.ln", entry(workload)).unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../stdlib/constants.ln"),
+        )
+        .unwrap();
     let (path, _, source) = workload.family.module();
     sources.add_module(path, source).unwrap();
     sources

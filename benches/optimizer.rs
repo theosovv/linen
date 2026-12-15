@@ -74,6 +74,12 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
     let mut sources = ModuleSourceSet::new("main.ln", workload.entry).unwrap();
     if workload.stdlib {
         sources
+            .add_module(
+                "stdlib/constants.ln",
+                include_str!("../stdlib/constants.ln"),
+            )
+            .unwrap();
+        sources
             .add_module("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln"))
             .unwrap();
     }
