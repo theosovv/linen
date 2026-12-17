@@ -789,3 +789,32 @@ fn spec_10_1_ensure_success_error_and_reset_have_zero_steady_state_allocations()
         "failing Ensure allocated in steady state"
     );
 }
+
+#[test]
+fn spec_10_1_stage8b_pm_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile(
+        include_str!("../fixtures/valid/stage-08b/stationary-pair.ln"),
+        RenderConfig {
+            sample_rate: 8192,
+            block_size: 128,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .expect("the PM allocation fixture must compile");
+    let mut vm = create_vm(&program).expect("PM bytecode must create a VM");
+    let mut block = vec![0.0; 128];
+    let exercise = |vm: &mut Vm<'_>, block: &mut [f32]| -> Result<(), VmRuntimeError> {
+        for _ in 0..64 {
+            vm.render_into(block)?;
+        }
+        vm.reset();
+        Ok(())
+    };
+
+    exercise(&mut vm, &mut block).expect("the complete PM warm-up must succeed");
+    let measurement = measure(|| exercise(&mut vm, &mut block));
+    assert_zero_allocations("stage-8B PM", measurement);
+}

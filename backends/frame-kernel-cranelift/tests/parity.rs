@@ -550,3 +550,38 @@ fn spec_7g6_source_filter_error_after_successful_frames_matches_vm() {
         assert_eq!(error, Some(expected_error), "{backend:?}");
     }
 }
+
+#[test]
+fn spec_9_stage8b_pm_pair_and_errors_match_vm_in_both_modes() {
+    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+        let program = compile_canonical(
+            include_str!("../../../fixtures/valid/stage-08b/stationary-pair.ln"),
+            optimization,
+        );
+        let (expected, expected_error) = render(&program, Backend::Vm, &[1, 3, 64, 7, 2]);
+        assert_eq!(expected_error, None);
+        for backend in [Backend::Safe, Backend::Compiled] {
+            let (actual, error) = render(&program, backend, &[1, 3, 64, 7, 2]);
+            assert_eq!(error, None, "{optimization:?} {backend:?}");
+            assert_bitwise(&actual, &expected);
+        }
+
+        for arguments in ["invalid, 1, 0.25", "512, invalid, 0.25", "512, 1, invalid"] {
+            let source = format!(
+                "use \"stdlib/oscillators.ln\" as oscillators; let invalid = narrow(0) / narrow(0); let out = oscillators.pm_sine({arguments}); render 4ms;"
+            );
+            let program = compile_canonical(&source, optimization);
+            let (expected, expected_error) = render(&program, Backend::Vm, &[64]);
+            let expected_error = expected_error.expect("PM VM must reject nonfinite input");
+            for backend in [Backend::Safe, Backend::Compiled] {
+                let (actual, error) = render(&program, backend, &[64]);
+                assert_bitwise(&actual, &expected);
+                assert_eq!(error, Some(expected_error), "{backend:?}: {arguments}");
+                let expected_diagnostic =
+                    runtime_error_diagnostic(&program, expected_error).unwrap();
+                let actual_diagnostic = runtime_error_diagnostic(&program, error.unwrap()).unwrap();
+                assert_eq!(actual_diagnostic, expected_diagnostic);
+            }
+        }
+    }
+}

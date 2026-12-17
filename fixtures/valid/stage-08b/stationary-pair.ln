@@ -1,0 +1,8 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+let carrier_frequency = 512;
+let ratio = 2;
+let index = 1.5;
+let modulator = oscillators.sine(carrier_frequency * ratio);
+let out = oscillators.pm_sine(carrier_frequency, index, modulator);
+render 0.125s;

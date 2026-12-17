@@ -1,0 +1,8 @@
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/oscillators.ln" as oscillators;
+
+let gate = phase(2) < 0.25;
+let index = envelopes.adsr(gate, 0.03125, 0.0625, 0.5, 0.03125) * 2;
+let modulator = oscillators.sine(1024);
+let out = oscillators.pm_sine(512, index, modulator);
+render 1s;

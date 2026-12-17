@@ -1,0 +1,47 @@
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/filters.ln" as filters;
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/random.ln" as random;
+
+let pm_pluck = (frequency: Sig, ratio: Sig, index: Sig, gate: Bool, attack: Sig, release: Sig): Sig => {
+  let amplitude = envelopes.adsr(gate, attack, 0.08, 0.35, release);
+  let modulation_index = envelopes.adsr(gate, 0.004, 0.12, 0.08, release) * index;
+  let modulator = oscillators.sine(frequency * ratio);
+  oscillators.pm_sine(frequency, modulation_index, modulator) * amplitude
+};
+
+let bass = pm_pluck(110, 1, 2.5, phase(1) < 0.75, 0.015, 0.18) * 0.22;
+
+let bell_clock = phase(2);
+let bell_a = pm_pluck(660, 2, 5, bell_clock < 0.25, 0.003, 0.08) * 0.12;
+let bell_b = pm_pluck(990, 3, 4, bell_clock >= 0.75, 0.003, 0.08) * 0.09;
+let middle = pm_pluck(330, 1.5, 3, phase(1) >= 0.5, 0.02, 0.25) * 0.12;
+
+let pad_gate = phase(0.25) < 0.875;
+let pad_amplitude = envelopes.adsr(pad_gate, 0.4, 0.8, 0.65, 0.5);
+let pad_index = (oscillators.sine(0.125) + 1) * 1.25;
+let pad_a = oscillators.pm_sine(220, pad_index, oscillators.sine(440));
+let pad_b = oscillators.pm_sine(277.183, pad_index, oscillators.sine(415.7745));
+let pad_c = oscillators.pm_sine(329.628, pad_index, oscillators.sine(988.884));
+let pad_raw = (pad_a + pad_b + pad_c) * pad_amplitude;
+let pad_cutoff = oscillators.sine(0.125) * 700 + 2100;
+let pad = filters.one_pole_lowpass(pad_raw, pad_cutoff) * 0.055;
+
+let air_cutoff = oscillators.sine(0.125) * 1800 + 2200;
+let air = filters.one_pole_lowpass(random.noise(2028), air_cutoff) * 0.015;
+
+let music = bass + middle + pad;
+let left_dry = music + bell_a * 0.9 + bell_b * 0.35 + air;
+let right_dry = music + bell_a * 0.35 + bell_b * 0.9 + air;
+let echo_source = bass * 0.4 + middle + bell_a + bell_b + pad * 0.5;
+
+let left_echo = filters.one_pole_lowpass(delay(echo_source, 0.375), 1800) * 0.3;
+let right_echo = filters.one_pole_lowpass(delay(echo_source, 0.5), 1800) * 0.3;
+let left_late = delay(echo_source, 0.75) * 0.12;
+let right_late = delay(echo_source, 0.875) * 0.12;
+
+let out = stereo(
+  (left_dry + left_echo + left_late) * 0.7,
+  (right_dry + right_echo + right_late) * 0.7
+);
+render 16s;

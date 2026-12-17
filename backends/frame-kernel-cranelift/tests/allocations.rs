@@ -285,3 +285,51 @@ fn spec_10_1_compiled_ensure_success_error_and_reset_have_zero_allocations() {
         0
     );
 }
+
+#[test]
+fn spec_10_1_stage8b_compiled_pm_render_and_reset_have_zero_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08b/stationary-pair.ln"),
+    )
+    .unwrap();
+    sources
+        .add_module(
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        )
+        .unwrap();
+    sources
+        .add_module(
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        )
+        .unwrap();
+    let config = RenderConfig {
+        sample_rate: 8192,
+        block_size: 128,
+        ..RenderConfig::default()
+    };
+    let program = compile_modules(&sources, Default::default(), config)
+        .unwrap()
+        .result
+        .expect("the compiled PM allocation fixture must compile");
+    let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+    let vm_config = VmConfig {
+        sample_rate: 8192,
+        block_size: 128,
+        ..VmConfig::default()
+    };
+    let mut kernel = CompiledKernel::new(&ir, vm_config).unwrap();
+    let mut output = [0.0; 128];
+    let exercise = |kernel: &mut CompiledKernel, output: &mut [f32]| {
+        for _ in 0..64 {
+            kernel.render_into(output).unwrap();
+        }
+        kernel.reset();
+    };
+
+    exercise(&mut kernel, &mut output);
+    assert_eq!(measure(|| exercise(&mut kernel, &mut output)), 0);
+}

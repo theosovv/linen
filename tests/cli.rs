@@ -1442,3 +1442,47 @@ fn spec_9_stage8a_cli_embedded_envelope_matches_independent_pcm_and_repeats() {
     }
     assert_no_temporary_files(&project);
 }
+
+#[test]
+fn spec_9_stage8b_cli_embedded_stationary_pm_matches_independent_pcm_and_repeats() {
+    let project = TempSource::new(
+        "stage8b-stationary-pm",
+        include_str!("../fixtures/valid/stage-08b/stationary-pair.ln"),
+    );
+    let (first_output, first_path) = run_output(
+        &project,
+        "first.wav",
+        &["--sample-rate", "8192", "--block-size", "128"],
+    );
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        stderr(&first_output)
+    );
+    let (second_output, second_path) = run_output(
+        &project,
+        "second.wav",
+        &["--sample-rate", "8192", "--block-size", "3"],
+    );
+    assert!(
+        second_output.status.success(),
+        "stderr: {}",
+        stderr(&second_output)
+    );
+
+    let first = fs::read(&first_path).expect("the first PM WAV must exist");
+    let second = fs::read(&second_path).expect("the second PM WAV must exist");
+    assert_eq!(first, second);
+    assert_eq!(first.len(), 44 + 1024 * 2);
+    assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 8192);
+
+    let mut pair = reference::pm::PmPair::new();
+    for frame in 0..1024 {
+        let expected = pair.next_sample(512.0, 1024.0, 1.5, 8192);
+        let expected = linen::render::quantize_pcm16(expected).unwrap();
+        let offset = 44 + frame * 2;
+        let actual = i16::from_le_bytes([first[offset], first[offset + 1]]);
+        assert_eq!(actual, expected, "frame {frame}");
+    }
+    assert_no_temporary_files(&project);
+}

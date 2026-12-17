@@ -65,6 +65,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0042 — static named U64 constants in record feedback initial](0042-static-u64-named-constants-record-feedback-initial.md); принят и реализован для 8A, additive contract подтверждён root/adapter debug/release.
 - [0043 — batched performance sampling на coarse clocksource](0043-hpet-batched-performance-sampling.md); global scope заменён решением 0044.
 - [0044 — scoped batch performance sampling](0044-scoped-batch-performance-sampling.md); реализован и принят: batch 16 только для `gain`/`mix`, batch 1 для остальных; complete A/B подтвердил performance gate 8A.
+- [0045 — source `pm_sine` с `f64` phase и явной PM-семантикой](0045-source-phase-modulation-pm-sine.md); реализован и принят в 8B с полным functional/backend/resource/performance acceptance.
 
 ### Решения о направлении Core 0.1 и продукта
 

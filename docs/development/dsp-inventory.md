@@ -256,3 +256,25 @@ Kernel сохраняет arithmetic/conversions/math, compare/select/lazy selec
 Acceptance включает explicit one-note/fractional/zero/equal vectors, Attack/Decay/Release interruption, full-time retrigger, per-frame validation и segment snapshots, exact SourceId/spans/frame, partitions/reset/fresh/shared/two Engines, None/Baseline/debug parity, VM/safe/Cranelift, offline/fake-device/CLI WAV, checked resources и separate allocation measurements. Performance claims требуют общей методики ADR 0037 и не подменяются synthetic ADSR workload.
 
 Preparatory slice содержит документы, oracle/tests и mechanical stdlib scaffold. Последующие slices реализовали `Ensure` во всех execution paths и source `adsr` на scalar record-feedback transitions. Обе заглушки устранены. ADR 0042 разрешает named static `U64` initial values, включая `IDLE`; runtime initial по-прежнему отклоняется. Финальный graph сократился на 58.2%/55.0% и working bytes на 47.0%/39.6% в `None`/`Baseline`. Root debug/release — по **589 tests**, adapter — по **27 tests**, 0 failed/ignored. Scoped A/B по ADR 0044 прошёл required Engine A/A и absolute budgets; same-source stress p50 улучшился на 2.512%/3.980%, offline — на 2.336%/7.064%. Полный functional/backend/resource/performance DoD 8A завершён; следующий этап — 8B.
+
+
+
+## 11. Stage 8B — source phase modulation
+
+`SPEC.md` 0.30.0 и ADR 0045 принимают будущую `stdlib/oscillators.ln::pm_sine(frequency: Sig, index: Sig, modulation: Sig): Sig` как canonical source algorithm. Новый algorithm-specific builtin или dedicated IR/bytecode/VM/backend operation не создаётся. Implementation использует существующие `ensure_finite32`, `phase`, `wide`, typed arithmetic, `sin64` и один final `narrow`.
+
+`frequency` измеряется в Hz, `index` — radians of peak phase deviation, `modulation` — dimensionless sample. Все finite `Sig` values допустимы без clamp. Checks выполняются в порядке signature до `Phase`, поэтому NaN/Inf получает `E4001` без carrier phase update и с primary на соответствующем stdlib check. Создание/reset начинает phase с нуля; Bool gate не является retrigger. Базовый note-on будущей event/voice модели сбрасывает обе operator phases.
+
+Source inventory получает три acceptance graphs: stationary pair с постоянными frequency/ratio/index, pair с index от `stdlib/envelopes.ln::adsr` и operator self-feedback через существующий one-sample `feedback`. Независимые `test-support/reference/pm.rs::PmSine/PmPair` и direct formula не вызывают production algorithm. Direct sampled PM не заявляет anti-aliasing, true FM или DX7 compatibility.
+
+Preparatory slice добавляет документы, oracle/tests/fixtures, root/adapter host/backend/resource/allocation coverage и real `pm_two_operator` benchmark. Production `pm_sine` ещё отсутствует; qualified calls получают `E2102`. После ручной реализации обязаны полный root/adapter debug/release/static corpus, zero steady-state allocations и PM performance gate: supported Engine A/A не более 5%, median block `<= 666.667 µs`, p99 `<= 1333.333 µs`, offline 200 ms `<= 100 ms`, batch 1 и действующие same-source gates. До этих результатов 8B и 8C статусы не меняются.
+
+
+
+## 12. Stage 8B — final source PM acceptance
+
+Source `pm_sine` реализован по ADR 0045 и устраняет единственную preparatory заглушку. Все analytic stationary/envelope/feedback vectors, finite domain, exact nonfinite diagnostics, checks-before-`Phase`, reset/partition/state isolation, VM/safe/Cranelift, offline/fake realtime, embedded CLI, checked resources и zero-allocation scenarios проходят. Root debug/release — по **607/607**, adapter — по **29/29**, 0 failed/ignored.
+
+Order-isolated benchmark выполняет PM после обоих modes общего pre-8B corpus, сохраняя accepted workload sequence. Он имеет **32/32 parity**, **8/8 required supported Engine A/A** и **30/30 common machine-code sizes** против `bb30add`. `pm_two_operator` использует 2 states и 1064 working bytes; supported Engine p50/p99 — **4.749/7.124 µs** (`None`) и **4.749/5.937 µs** (`Baseline`), offline 200 ms — **325.320/325.319 µs**. Same-source Baseline block/p50/offline — **+2.714%/+0.975%/+2.251%**, все absolute/regression gates пройдены.
+
+Первый current run с PM внутри общего corpus получил +5.715% offline и был отклонён; order-isolation corrective и все timing-noise limitations сохранены в stage report. **8B завершён; production algorithm inventory включает canonical source PM, следующий этап — 8C.**

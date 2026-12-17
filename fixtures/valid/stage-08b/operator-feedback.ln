@@ -1,0 +1,7 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+let out = feedback(previous: Sig, 0) {
+  let modulation = oscillators.sine(1024) + previous * 0.25;
+  oscillators.pm_sine(512, 1.5, modulation)
+};
+render 0.125s;
