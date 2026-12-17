@@ -1,6 +1,9 @@
 #[allow(dead_code)]
 #[path = "../../../test-support/reference/envelope.rs"]
 mod envelope;
+#[allow(dead_code)]
+#[path = "../../../test-support/reference/pm.rs"]
+mod pm;
 #[path = "../../../test-support/reference/stress.rs"]
 mod stress;
 
@@ -77,7 +80,7 @@ struct Workload {
     source_call: &'static str,
 }
 
-const WORKLOADS: [Workload; 15] = [
+const WORKLOADS: [Workload; 16] = [
     Workload {
         name: "gain",
         family: Some(Family::Mixing),
@@ -147,6 +150,11 @@ const WORKLOADS: [Workload; 15] = [
         name: "adsr",
         family: Some(Family::Envelopes),
         source_call: "envelopes.adsr(phase(46.875) < 0.25, 0.001, 0.002, 0.5, 0.001)",
+    },
+    Workload {
+        name: "pm_two_operator",
+        family: Some(Family::Oscillators),
+        source_call: "oscillators.pm_sine(480, 1.5, oscillators.sine(960))",
     },
     Workload {
         name: "source_dsp_stress_16",
@@ -601,6 +609,12 @@ fn native_values(workload: &Workload) -> Vec<f32> {
     if workload.family.is_none() {
         return stress::native_samples(9_600);
     }
+    if workload.name == "pm_two_operator" {
+        let mut pair = pm::PmPair::new();
+        return (0..9_600)
+            .map(|_| pair.next_sample(480.0, 960.0, 1.5, SAMPLE_RATE))
+            .collect();
+    }
     if workload.name == "adsr" {
         let mut adsr = envelope::Adsr::new();
         return (0..9_600)
@@ -660,139 +674,153 @@ fn main() {
     }
     environment();
     let mut aggregate: BTreeMap<(&'static str, Backend), (f64, f64)> = BTreeMap::new();
-    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-        for workload in &WORKLOADS {
-            let pair = compile_pair(workload, optimization);
-            let ir = FrameKernelIr::lower(&pair.source.bytecode).unwrap();
-            let source_hash = fnv1a64(graph_text(workload).as_bytes());
-            let resources: KernelResources = resources(&ir).unwrap();
-            let memory = KernelMemoryRequirements::for_ir(&ir, config()).unwrap();
+    let common = [OptimizationLevel::None, OptimizationLevel::Baseline]
+        .into_iter()
+        .flat_map(|optimization| {
+            WORKLOADS
+                .iter()
+                .filter(|workload| workload.name != "pm_two_operator")
+                .map(move |workload| (optimization, workload))
+        });
+    let pm = [OptimizationLevel::None, OptimizationLevel::Baseline]
+        .into_iter()
+        .flat_map(|optimization| {
+            WORKLOADS
+                .iter()
+                .filter(|workload| workload.name == "pm_two_operator")
+                .map(move |workload| (optimization, workload))
+        });
+    for (optimization, workload) in common.chain(pm) {
+        let pair = compile_pair(workload, optimization);
+        let ir = FrameKernelIr::lower(&pair.source.bytecode).unwrap();
+        let source_hash = fnv1a64(graph_text(workload).as_bytes());
+        let resources: KernelResources = resources(&ir).unwrap();
+        let memory = KernelMemoryRequirements::for_ir(&ir, config()).unwrap();
+        println!(
+            "GRAPH,{},{},hash={:016x},nodes={},instructions={},values={},states={},operations={},blocks={},working_bytes={},delay_bytes={}",
+            workload.name,
+            optimization_name(optimization),
+            source_hash,
+            pair.source.ir.nodes.len(),
+            pair.source.bytecode.instructions.len(),
+            resources.values.total(),
+            resources.state_slots,
+            resources.operations,
+            resources.blocks,
+            memory.working_bytes,
+            memory.delay_bytes
+        );
+
+        let source_values = render_values(&pair.source, &ir, Backend::Vm);
+        assert_eq!(
+            render_values(&pair.source, &ir, Backend::Safe),
+            source_values,
+            "safe parity {}/{}",
+            workload.name,
+            optimization_name(optimization)
+        );
+        assert_eq!(
+            render_values(&pair.source, &ir, Backend::Compiled),
+            source_values,
+            "compiled parity {}/{}",
+            workload.name,
+            optimization_name(optimization)
+        );
+        assert_eq!(
+            render_values(&pair.source, &ir, Backend::Adapter),
+            source_values,
+            "adapter Engine parity {}/{}",
+            workload.name,
+            optimization_name(optimization)
+        );
+        let native_values = native_values(workload);
+        assert_eq!(
+            native_values,
+            source_values,
+            "native parity {}/{}",
+            workload.name,
+            optimization_name(optimization)
+        );
+        println!(
+            "PARITY,{},{},frames={},bitwise=true",
+            workload.name,
+            optimization_name(optimization),
+            source_values.len()
+        );
+
+        let source_compile = compile_timing(workload, optimization);
+        let lower = lower_timing(&pair.source);
+        let jit = jit_timing(&ir);
+        println!(
+            "COMPILE,{},{},source={:.3}/{:.3},lower={:.3}/{:.3},jit={:.3}/{:.3},code_size={}",
+            workload.name,
+            optimization_name(optimization),
+            source_compile.median,
+            source_compile.mad,
+            lower.median,
+            lower.mad,
+            jit.median,
+            jit.mad,
+            JitProgram::compile(&ir).unwrap().code_size()
+        );
+
+        for backend in Backend::ALL {
+            let batch = timing_batch(workload);
+            let create = create_timing(&pair.source, &ir, backend);
+            let measured = execution(&pair.source, &ir, backend, batch);
+            aggregate
+                .entry((optimization_name(optimization), backend))
+                .and_modify(|total| {
+                    total.0 += measured.block.median;
+                    total.1 += measured.offline.median;
+                })
+                .or_insert((measured.block.median, measured.offline.median));
             println!(
-                "GRAPH,{},{},hash={:016x},nodes={},instructions={},values={},states={},operations={},blocks={},working_bytes={},delay_bytes={}",
+                "TIMING,{},{},{},batch={batch},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},block_interval_pct={:.6},audio_pct={:.6}",
                 workload.name,
                 optimization_name(optimization),
-                source_hash,
-                pair.source.ir.nodes.len(),
-                pair.source.bytecode.instructions.len(),
-                resources.values.total(),
-                resources.state_slots,
-                resources.operations,
-                resources.blocks,
-                memory.working_bytes,
-                memory.delay_bytes
+                backend.name(),
+                create.median,
+                create.mad,
+                measured.block.median,
+                measured.block.mad,
+                measured.offline.median,
+                measured.offline.mad,
+                measured.block.median / BLOCK_INTERVAL_US * 100.0,
+                measured.offline.median / AUDIO_US * 100.0
             );
-
-            let source_values = render_values(&pair.source, &ir, Backend::Vm);
-            assert_eq!(
-                render_values(&pair.source, &ir, Backend::Safe),
-                source_values,
-                "safe parity {}/{}",
+            if matches!(
                 workload.name,
-                optimization_name(optimization)
-            );
-            assert_eq!(
-                render_values(&pair.source, &ir, Backend::Compiled),
-                source_values,
-                "compiled parity {}/{}",
-                workload.name,
-                optimization_name(optimization)
-            );
-            assert_eq!(
-                render_values(&pair.source, &ir, Backend::Adapter),
-                source_values,
-                "adapter Engine parity {}/{}",
-                workload.name,
-                optimization_name(optimization)
-            );
-            let native_values = native_values(workload);
-            assert_eq!(
-                native_values,
-                source_values,
-                "native parity {}/{}",
-                workload.name,
-                optimization_name(optimization)
-            );
-            println!(
-                "PARITY,{},{},frames={},bitwise=true",
-                workload.name,
-                optimization_name(optimization),
-                source_values.len()
-            );
-
-            let source_compile = compile_timing(workload, optimization);
-            let lower = lower_timing(&pair.source);
-            let jit = jit_timing(&ir);
-            println!(
-                "COMPILE,{},{},source={:.3}/{:.3},lower={:.3}/{:.3},jit={:.3}/{:.3},code_size={}",
-                workload.name,
-                optimization_name(optimization),
-                source_compile.median,
-                source_compile.mad,
-                lower.median,
-                lower.mad,
-                jit.median,
-                jit.mad,
-                JitProgram::compile(&ir).unwrap().code_size()
-            );
-
-            for backend in Backend::ALL {
-                let batch = timing_batch(workload);
-                let create = create_timing(&pair.source, &ir, backend);
-                let measured = execution(&pair.source, &ir, backend, batch);
-                aggregate
-                    .entry((optimization_name(optimization), backend))
-                    .and_modify(|total| {
-                        total.0 += measured.block.median;
-                        total.1 += measured.offline.median;
-                    })
-                    .or_insert((measured.block.median, measured.offline.median));
+                "gain" | "mix" | "one_pole_lowpass" | "pm_two_operator" | "source_dsp_stress_16"
+            ) {
+                let repeated = execution(&pair.source, &ir, backend, batch);
+                let block_aa = aa_percent(measured.block.median, repeated.block.median);
+                let offline_aa = aa_percent(measured.offline.median, repeated.offline.median);
                 println!(
-                    "TIMING,{},{},{},batch={batch},create={:.3}/{:.3},block={:.3}/{:.3},offline={:.3}/{:.3},block_interval_pct={:.6},audio_pct={:.6}",
+                    "AA,{},{},{},block_pct={block_aa:.3},offline_pct={offline_aa:.3},valid={}",
                     workload.name,
                     optimization_name(optimization),
                     backend.name(),
-                    create.median,
-                    create.mad,
-                    measured.block.median,
-                    measured.block.mad,
-                    measured.offline.median,
-                    measured.offline.mad,
-                    measured.block.median / BLOCK_INTERVAL_US * 100.0,
-                    measured.offline.median / AUDIO_US * 100.0
+                    block_aa <= 5.0 && offline_aa <= 5.0
                 );
-                if matches!(
+            }
+            if workload.family.is_none() || workload.name == "pm_two_operator" {
+                let distribution = block_distribution(&pair.source, &ir, backend);
+                let budget = distribution.p50 <= 666.667
+                    && distribution.p99 <= 1333.333
+                    && measured.offline.median <= 100_000.0;
+                println!(
+                    "STRESS,{},{},{},p50={:.3},p95={:.3},p99={:.3},mad={:.3},offline={:.3},absolute_budget={}",
                     workload.name,
-                    "gain" | "mix" | "one_pole_lowpass" | "source_dsp_stress_16"
-                ) {
-                    let repeated = execution(&pair.source, &ir, backend, batch);
-                    let block_aa = aa_percent(measured.block.median, repeated.block.median);
-                    let offline_aa = aa_percent(measured.offline.median, repeated.offline.median);
-                    println!(
-                        "AA,{},{},{},block_pct={block_aa:.3},offline_pct={offline_aa:.3},valid={}",
-                        workload.name,
-                        optimization_name(optimization),
-                        backend.name(),
-                        block_aa <= 5.0 && offline_aa <= 5.0
-                    );
-                }
-                if workload.family.is_none() {
-                    let distribution = block_distribution(&pair.source, &ir, backend);
-                    let budget = distribution.p50 <= 666.667
-                        && distribution.p99 <= 1333.333
-                        && measured.offline.median <= 100_000.0;
-                    println!(
-                        "STRESS,{},{},{},p50={:.3},p95={:.3},p99={:.3},mad={:.3},offline={:.3},absolute_budget={}",
-                        workload.name,
-                        optimization_name(optimization),
-                        backend.name(),
-                        distribution.p50,
-                        distribution.p95,
-                        distribution.p99,
-                        distribution.mad,
-                        measured.offline.median,
-                        budget
-                    );
-                }
+                    optimization_name(optimization),
+                    backend.name(),
+                    distribution.p50,
+                    distribution.p95,
+                    distribution.p99,
+                    distribution.mad,
+                    measured.offline.median,
+                    budget
+                );
             }
         }
     }

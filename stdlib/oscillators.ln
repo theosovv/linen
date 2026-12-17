@@ -56,3 +56,13 @@ export let square_polyblep = (freq: Sig): Sig => {
   let shifted = lazy_select64(t < constants.HALF_PHASE, t + constants.HALF_PHASE, t - constants.HALF_PHASE);
   narrow(naive + polyblep(t, dt) - polyblep(shifted, dt))
 };
+
+export let pm_sine = (frequency: Sig, index: Sig, modulation: Sig): Sig => {
+  let checked_frequency = ensure_finite32(frequency);
+  let checked_index = ensure_finite32(index);
+  let checked_modulation = ensure_finite32(modulation);
+  let current_phase = phase(checked_frequency);
+  let phase_deviation = wide(checked_index) * wide(checked_modulation);
+  let angle = constants.TAU * current_phase + phase_deviation;
+  narrow(sin64(angle))
+};

@@ -2,6 +2,7 @@
 
 pub mod envelope;
 pub mod native;
+pub mod pm;
 
 use linen::sema::{
     BindingId, BuiltinId, Type, TypedBinding, TypedExpr, TypedExprKind, TypedProgram,
