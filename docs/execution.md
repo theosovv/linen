@@ -1,6 +1,6 @@
 # Execution backends
 
-## Current execution after 8A
+## Current execution after 8B
 
 Corrective 7G.5 defines two supported ways to execute the same verified bytecode through the same Core `Engine`/`OwnedEngine` contracts:
 
@@ -82,6 +82,12 @@ use "stdlib/random.ln" as random;
 Public examples [canonical Beep](../fixtures/valid/stage-07g5/beep.ln) and [FM building blocks](../fixtures/valid/stage-07g5/fm-building-blocks.ln) use these imports. Corrective 7G.6 removed the `stdlib/native/*.ln` mirrors and old unqualified builtins. Every algorithm call requires an explicit canonical source import.
 
 Stage 8A adds the general checked predicate `ensure(Bool): Bool` and explicit `stdlib/envelopes.ln` source linear ADSR. Both reference and Cranelift execution preserve checked failures, source origins, absolute frame indices, poison/reset, and zero steady-state allocations. ADSR uses scalar record feedback and has no algorithm-specific native builtin.
+
+Stage 8B adds source `pm_sine`, stationary two-operator PM, modulator envelopes, and explicit delayed feedback without new Kernel operations. Root debug/release each pass 607 tests, and the adapter passes 29 tests; the real PM workload passes required A/A, absolute, and same-source gates.
+
+### Planned expanded 8C execution
+
+[ADR 0046](adr/0046-expanded-offline-events-scheduler-sequencer.md) specifies typed events, bounded `Seq`/`Store`/`Timed`, compile-time generics, bounded CFG folds/effect iteration, current/future schedulers, policies, event/control rollback, bounded traces, and source sequencer algorithms. Implementation has not started; the next stage is 8C.1. Every event-capable stage must preserve reference VM/safe/Cranelift traces, audio, diagnostics, resources, and zero steady-state allocations. Event/control rollback does not introduce a full DSP-frame journal, and trace overflow does not change execution semantics.
 
 ### Limits
 

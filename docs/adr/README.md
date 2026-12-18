@@ -66,6 +66,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0043 — batched performance sampling на coarse clocksource](0043-hpet-batched-performance-sampling.md); global scope заменён решением 0044.
 - [0044 — scoped batch performance sampling](0044-scoped-batch-performance-sampling.md); реализован и принят: batch 16 только для `gain`/`mix`, batch 1 для остальных; complete A/B подтвердил performance gate 8A.
 - [0045 — source `pm_sine` с `f64` phase и явной PM-семантикой](0045-source-phase-modulation-pm-sine.md); реализован и принят в 8B с полным functional/backend/resource/performance acceptance.
+- [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура принята, implementation не начат, ближайший подэтап — 8C.1.
 
 ### Решения о направлении Core 0.1 и продукта
 
