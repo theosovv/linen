@@ -37,6 +37,17 @@ impl PmSine {
         modulation: f32,
         sample_rate: u32,
     ) -> Result<f32, PmError> {
+        self.next_sample_with_trigger(false, frequency, index, modulation, sample_rate)
+    }
+
+    pub fn next_sample_with_trigger(
+        &mut self,
+        trigger: bool,
+        frequency: f32,
+        index: f32,
+        modulation: f32,
+        sample_rate: u32,
+    ) -> Result<f32, PmError> {
         assert!(sample_rate > 0, "the execution sample rate is validated");
         for (value, parameter) in [
             (frequency, PmParameter::Frequency),
@@ -48,9 +59,11 @@ impl PmSine {
             }
         }
 
+        let current_phase = if trigger { 0.0 } else { self.phase };
         let phase_deviation = f64::from(index) * f64::from(modulation);
-        let output = ((2.0 * PI) * self.phase + phase_deviation).sin() as f32;
-        self.phase = (self.phase + f64::from(frequency) / f64::from(sample_rate)).rem_euclid(1.0);
+        let output = ((2.0 * PI) * current_phase + phase_deviation).sin() as f32;
+        self.phase =
+            (current_phase + f64::from(frequency) / f64::from(sample_rate)).rem_euclid(1.0);
         debug_assert!(output.is_finite());
         Ok(output)
     }
@@ -90,17 +103,35 @@ impl PmPair {
         index: f32,
         sample_rate: u32,
     ) -> f32 {
+        self.next_sample_with_trigger(
+            false,
+            carrier_frequency,
+            modulator_frequency,
+            index,
+            sample_rate,
+        )
+    }
+
+    pub fn next_sample_with_trigger(
+        &mut self,
+        trigger: bool,
+        carrier_frequency: f32,
+        modulator_frequency: f32,
+        index: f32,
+        sample_rate: u32,
+    ) -> f32 {
         assert!(sample_rate > 0, "the execution sample rate is validated");
         assert!(
             carrier_frequency.is_finite() && modulator_frequency.is_finite() && index.is_finite(),
             "the independent pair vector must use finite inputs"
         );
-        let modulation = ((2.0 * PI) * self.modulator_phase).sin() as f32;
+        let modulator_phase = if trigger { 0.0 } else { self.modulator_phase };
+        let modulation = ((2.0 * PI) * modulator_phase).sin() as f32;
         let output = self
             .carrier
-            .next_sample(carrier_frequency, index, modulation, sample_rate)
+            .next_sample_with_trigger(trigger, carrier_frequency, index, modulation, sample_rate)
             .expect("validated pair inputs must produce a carrier sample");
-        self.modulator_phase = (self.modulator_phase
+        self.modulator_phase = (modulator_phase
             + f64::from(modulator_frequency) / f64::from(sample_rate))
         .rem_euclid(1.0);
         output

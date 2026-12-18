@@ -2,12 +2,13 @@
 
 > Детальный architectural contract расширенного 8C. Единый нормативный источник правды для языка, diagnostics, execution и roadmap — корневой `SPEC.md`. Этот документ фиксирует согласованную с пользователем целевую архитектуру и декомпозицию; перенос деталей в `SPEC.md` и detailed ADR выполняется при старте соответствующего 8C.x. До отдельной задачи и точного allowlist документ не разрешает production-изменения.
 
-- Версия документа: 0.2.
+- Версия документа: 0.3.
 - Дата: 2026-12-18.
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
+- Текущая нормативная редакция: `SPEC.md` 0.32.0 и ADR 0046–0051.
 - Baseline implementation: 8A и 8B завершены; события отсутствуют.
-- Статус: архитектура согласована, implementation не начат. Ближайший подэтап — 8C.1 по отдельной задаче.
+- Статус: 8C.1 semantics и independent oracle завершены; production implementation не начата. Следующий production подэтап — 8C.2.
 
 ## 1. Зафиксированные решения
 
@@ -102,7 +103,7 @@ let score = [
 
 let pending = scheduler<notes.NoteEvent, 16>();
 let registration = sequencers.schedule_score(pending, score);
-let state = notes.latch_mono(events(pending), notes.mono_idle());
+let state = notes.latch_mono(events(pending), notes.mono_idle(notes.A4));
 
 let envelope = envelopes.adsr_with_trigger(
   state.gate,
@@ -242,6 +243,14 @@ ExecutableProgram → FrameKernelIr → Cranelift ──┘
 
 8C добавляет ограниченные explicit type parameters и const parameters для inline functions/event forms:
 
+```linen
+let second = <T, const N: U64>(input: Seq<T, N>, index: U64): T =>
+  seq_get(input, index);
+let answer = second<Sig, 3>([0.1, 0.2, 0.3], u64(1));
+```
+
+`const` — contextual keyword только в generic parameter list. Вызов содержит полный список type/const arguments либо опускает его целиком при однозначном выводе; partial list запрещён. Constructors без value arguments требуют явного списка. Подробности приняты ADR 0047.
+
 - каждый вызов полностью мономорфизируется при graph construction;
 - const parameter `N` является checked nonnegative static integer и не становится runtime value;
 - type inference выводит аргументы вызова из явных parameters/literals, но не добавляет общий HM inference;
@@ -294,7 +303,8 @@ Numeric payload проверяется consumer-ом на finite/domain до и�
 - после construction values read-only до следующего evaluation of the same sequence expression;
 - append, resize, heap growth и mutation через audio callback отсутствуют;
 - map/transposition создаёт новый bounded result со statically accounted storage либо применяется во время fold;
-- empty sequence допускается при явном payload type; fold возвращает initial, each не вызывает body.
+- `N = 0` допускается для `Seq`, `Store`, `Events` и `Scheduler`; empty sequence требует явного payload type, empty Store не имеет valid index, empty event storage принимает только overflow disposition;
+- empty fold возвращает initial, each не вызывает body.
 
 Модельный синтаксис:
 
@@ -400,38 +410,31 @@ Scheduler владеет:
 
 ### 6.8. Resource accounting
 
-Для каждого concrete monomorphized type вычисляются checked:
+ADR 0047 фиксирует target-independent logical ABI: `Bool` — 1/1, `Sig` — 4/4, `U64`/`Sig64`/`EventId` — 8/8 size/alignment, variant tag — u32. Records выравнивают fields в declaration order; variants используют tag и максимальный aligned payload union. `Event<T>` содержит три U64 metadata words и aligned payload, `Timed<T>` — `at` и payload. Exhaustion cursor занимает 16 bytes.
 
 ```text
-payload_size/alignment(T)
-variant_tag_and_max_payload(T)
-event_entry_size(T) = payload + EventId + at + sequence + status/metadata
-timed_bytes(T, N)     = N × (at + payload_size(T)) + metadata
-seq_bytes(T, N)       = N × payload_size(T) + metadata
-store_bytes(T, N)     = N × payload_size(T) + initial/reset metadata
-batch_bytes(T, N)     = N × event_entry_size(T) + queue metadata
-scheduler_bytes(T,N)  = pending + due batch + order metadata + journal
-store_journal_bytes   = bounded undo/scratch для mutable entries
-policy/report bytes   = fixed per queue/reason data
+seq_live_bytes(T, N)       = N × size(T)
+store_live_bytes(T, N)     = 2 × N × size(T)
+batch_live_bytes(T, N)     = 24 + N × size(Event<T>)
+scheduler_live_bytes(T,N)  = 32 + 2 × N × size(Event<T>)
+report_bytes               = 16 + 24 × queue_reason_entries
+event_loop_bytes(T, N, R)  = 16 + N × size(Event<T>) + accumulator(R) + reducer locals
+journal_bytes              = один worst-case pre-frame snapshot event/control collections
+                             + fixed cursor/report/trace metadata
 ```
 
 Resource verifier учитывает:
 
 - padding/alignment и максимальный variant payload;
 - independent Engines и fresh per-call instances;
-- scheduler current-due batch;
-- failed-frame journal для streams/schedulers/Stores/IDs/counters;
+- scheduler current-due batch и event-loop snapshots;
+- first-touch failed-frame checkpoints для streams/schedulers/Stores/IDs/counters;
 - bounded CFG loop frames и inline reducer locals;
 - host-independent Engine allocations;
 - combined event + existing state/delay/register memory;
 - bounded host trace отдельно от Engine working memory.
 
-`EngineConfig` получает event limits только вместе с реальной реализацией, без placeholder fields заранее. Точные Rust field names фиксируются ADR resource model при 8C.2/8C.4 и покрывают как минимум:
-
-- `max_event_memory_bytes`;
-- `max_event_mutations_per_frame`;
-- combined existing/event memory budget;
-- exact/over-limit creation diagnostics.
+Все formulas используют checked arithmetic; invalid static capacity/overflow получает `E2308`. `max_event_memory_bytes` при превышении возвращает `E4013`, combined existing non-delay VM + event memory сохраняет `E4005`, delay — `E4004`. `max_event_mutations_per_frame` допускает 0. `EngineConfig` получает event limits только вместе с реальной реализацией, без placeholder fields заранее.
 
 ## 7. Время, порядок и frame lifecycle
 
@@ -497,10 +500,12 @@ Pre-dispatch host input validation error происходит до frame и не
 
 ### 8.1. Identity и cursors
 
-- `EventId` — per-Engine монотонный `U64`, общий для всех streams/schedulers этого Engine.
+- `EventId` и per-store sequence начинаются с `0`; EventId общий для всех streams/schedulers этого Engine.
+- Cursor содержит `next` и `exhausted`; MAX допустим, следующая попытка получает `E4012`, reset возвращает cursor к 0.
 - Каждая новая попытка `emit`/`schedule` получает следующий ID до disposition. Dropped attempt имеет observable ID, но не pending/current event.
 - `sequence` назначается при фактической вставке в конкретный stream/scheduler и монотонен только внутри него.
-- `reschedule` сохраняет ID и назначает новый sequence в том же scheduler.
+- Due dispatch сохраняет EventId и последний pending/reschedule sequence, не выделяя новых значений.
+- `reschedule` сохраняет ID и назначает новый sequence в том же scheduler, включая `new_at == old_at`.
 - `cancel`/`clear` не создают новый EventId/sequence.
 - Drop не создаёт insertion sequence; reject откатывает оба cursor-а вместе с frame.
 - Нет wraparound: исчерпание `U64` — `E4012`, а не reuse.
@@ -533,25 +538,31 @@ each_events(events, inline_body): effectful bounded iteration
 - фактическое число iterations ограничено runtime length и static `N`;
 - `fold_events`/`each_events` фиксируют batch length и ordered entries при входе в loop; emit/reschedule/clear во время `each_events` не добавляет, не удаляет и не переупорядочивает iterations этого snapshot, но меняет последующие consumers/operations по dependency order;
 - body/reducer инлайнится для каждой dynamic iteration через общий bounded CFG;
+- каждый syntactic stateful DSP call site получает один fresh state на enclosing monomorphized call/Engine и обновляется один раз на фактическую iteration, а не создаёт `N` states;
+- active event-loop frame учитывает 16-byte header, `N × size(Event<T>)` snapshot, accumulator и reducer locals;
 - accumulator threading и effects идут в ascending order;
 - первая ошибка останавливает loop и получает исходный source origin;
 - allocations от числа iterations отсутствуют.
 
 ### 8.3. Result/disposition
 
-`ScheduleResult` и `MutationResult` содержат input/allocated `id: EventId` и disposition:
+`Event<T>` имеет fields `{ id, at, sequence, payload }`, `Timed<T>` — `{ at, payload }`. `ScheduleResult` и `MutationResult` содержат input/allocated `id: EventId` и typed disposition:
 
 ```text
-Pending   — событие находится в future store
-Current   — событие принято в current batch
-Clamped   — принято после late/order clamp; disposition сохраняет original at
-Dropped   — event или новая mutation отброшены по configured policy с reason
-Missing   — reschedule/find не нашли pending EventId
+Pending
+Current
+Clamped { reason, original_at }
+Dropped { reason }
+Missing
 ```
+
+Pending означает future store, Current — accepted current batch, Clamped сохраняет requested original_at, Dropped содержит reason, Missing используется только reschedule/find usage; `find` сам возвращает `Option<Event<T>>` с `Some`/`None`.
 
 `emit`/`schedule` не возвращают Missing; `cancel` использует Bool, `find` — Option, `clear` — count. `reject` результата не возвращает: он прерывает frame через diagnostics.
 
-`cancel` возвращает `true` только если pending event найден и удалён. `reschedule` возвращает `Missing`, если ID не найден. `find` читает только pending store; dispatched/emitted/cancelled occurrence не считается pending. `clear` возвращает число удалённых pending events и оставляет current/dispatched history неизменной. Для mutation limit `clear` считается одной scheduler-level operation, а не `N` отдельными cancel; implementation MAY использовать bounded generation/scratch invalidation, а journal обязан поддержать bulk rollback всего pending store.
+`cancel` возвращает `true` только если pending event найден и удалён. `reschedule` возвращает `Missing`, если ID не найден. `find` читает только pending store; dispatched/emitted/cancelled occurrence не считается pending. `clear` возвращает число удалённых pending events и оставляет current/dispatched history неизменной. Для mutation limit `clear` считается одной scheduler-level operation, включая empty clear; implementation MAY использовать bounded generation/scratch invalidation, а journal обязан поддержать bulk rollback всего pending store.
+
+Каждый вызов emit/schedule/cancel/reschedule/clear/store_set, включая missing/no-op/drop, каждое dispatched host occurrence и каждый due occurrence расходуют одну mutation. `find`, `events`, seq/store get, folds и trace overflow не расходуют budget. Порядок source operation: index/domain validation → mutation budget → EventId для emit/schedule → late → capacity → sequence allocation/insertion. Любая ошибка откатывает frame.
 
 Dropped new schedule возвращает выделенный EventId и `Dropped(reason)`, но `find` по нему возвращает `Missing`. Dropped late reschedule возвращает `Dropped(reason)`, а `find` продолжает возвращать исходный pending event. Это не silent success.
 
@@ -559,11 +570,11 @@ Dropped new schedule возвращает выделенный EventId и `Dropp
 
 Для найденного pending event:
 
-1. `new_at > current_sample`: обновить `at`, назначить новый per-store sequence и сохранить ID/payload.
-2. `new_at == current_sample`: переместить событие в current batch, назначить новый sequence.
+1. `new_at > current_sample`: обновить `at`, назначить новый per-store sequence и сохранить ID/payload/slot без новой pending capacity.
+2. `new_at == current_sample`: переместить событие в current batch, назначить новый sequence и создать один current dispatch trace record без второго reschedule record.
 3. `new_at < current_sample`: применить late policy.
 4. `clamp`: перенести на current sample, сохранить ID и назначить новый sequence.
-5. `drop`: отбросить новую reschedule-операцию, вернуть `Dropped` и обновить report; исходный pending event сохраняет прежние `at`/sequence/payload.
+5. `drop` по любой причине: отбросить только новую reschedule-операцию, вернуть `Dropped` и обновить report; исходный pending event сохраняет прежние `at`/sequence/payload.
 6. `reject`: откатить frame.
 
 Изменение порядка внутри pending store не считается host `OutOfOrder`.
@@ -583,6 +594,8 @@ Dropped new schedule возвращает выделенный EventId и `Dropp
 `clamp` на overflow является invalid config. `drop` на mutation journal запрещено, поскольку журнал необходим для атомарности.
 
 Default для всех применимых runtime/input reasons — `reject`. Любое другое поведение выбирается явно. Для одного input event reason validation идёт в порядке Late → OutOfOrder → capacity; mutation-limit failure имеет собственный source operation/frame и не переупорядочивается.
+
+Host watermark содержит максимум original `at` среди accepted/clamped inputs и не изменяется drop/reject. Late clamp переносит на current; out-of-order clamp сохраняет original `at` и вставляет по `(at, input ordinal)`. Accepted watermark обновляется через `max(previous, original_at)`. Host pre-dispatch reject не меняет Engine и не делает poison; accepted/clamp/drop входят в frame transaction и откатываются при поздней ошибке. Dropped host input не получает EventId; future accepted occurrence остаётся host-owned до due и получает identity при current insertion. Подробности — ADR 0050.
 
 ### 9.2. Конфигурация
 
@@ -618,7 +631,7 @@ Counters могут быть saturating `U64`; sticky flag делает saturati
 
 ### 9.5. Bounded EventTrace
 
-Trace включается явно и выделяется host-ом с declared capacity до render:
+Trace включается явно и выделяется host-ом с declared capacity до render. Disabled trace не записывает occurrences и не сообщает overflow; enabled zero-capacity trace опускает каждое occurrence. Commit order: external current inputs в manifest order, due occurrences по ascending fresh `SchedulerId`, затем current source effects в verified order. Это observability order, не скрытый cross-stream merge.
 
 - записываются только successfully committed occurrences;
 - `emit`, current input и `schedule(at == current)` записываются на текущем frame; future schedule записывается только при фактическом due dispatch на своём `at`, а не при вставке в pending;
@@ -662,11 +675,11 @@ NoteEvent =
 - `frequency_hz` обязана быть finite и `> 0`; `velocity` — finite в `[0, 1]`. Stdlib проверяет values до reducer state commit через checked source operations и `E4001` с exact origin.
 - Kernel не проверяет musical domain и не знает NoteEvent.
 - `stdlib/notes.ln` MAY экспортировать именованные `Float` constants вроде `A4 = 440`. Каждая constant задаёт numeric frequency напрямую; MIDI note numbers, default 12-TET mapping и обязательная полная tuning table не добавляются.
-- NoteOn повторно использующий NoteId начинает новый lifecycle и обычный retrigger; deterministic sequencer сам выдаёт монотонные IDs без reuse до reset.
+- NoteOn повторно использующий NoteId начинает новый lifecycle и обычный retrigger; deterministic sequencer сам выдаёт монотонные IDs начиная с 1 без reuse до reset. MAX допустим, следующая попытка получает source `E4001`; reset восстанавливает next NoteId к 1.
 
 ### 10.3. Монофонический reducer и retrigger
 
-`notes.latch_mono(events, initial)` владеет persistent bounded Store с одним `MonoState` и возвращает текущее final state. `notes.fold_mono(previous, occurrence)` является read-only transition внутри latch; `notes.mono_idle()` создаёт initial state. Поэтому active note сохраняется между frames, а fold не пересоздаёт её с initial value каждый frame.
+`notes.latch_mono(events, initial)` владеет persistent bounded Store с active NoteId и последними frequency/velocity и возвращает текущее final state. `notes.fold_mono(previous, occurrence)` является read-only transition внутри latch; `notes.mono_idle(frequency_hz)` создаёт initial state без active note, с velocity `+0` и явной saved frequency. Persistent initial frequency статична и проверяется finite `> 0` на каждом frame; source/Engine reset восстанавливает её. Поэтому active note сохраняется между frames, а fold не пересоздаёт её с initial value каждый frame. Transient started очищается на входе каждого batch и не переносит trigger в следующий frame.
 
 До 8D reducer хранит не более одного active NoteId:
 
@@ -870,11 +883,12 @@ Reference VM, safe scalar interpreter и Cranelift не могут выбира�
 
 ### 13.2. Atomic event/control journal
 
-Реализация обязана обеспечить rollback failed frame через preallocated journal, scratch overlay или эквивалент:
+Реализация обязана обеспечить rollback failed frame через preallocated first-touch checkpoints или эквивалентный scratch overlay:
 
+- при первом mutation каждого stream/scheduler/Store сохраняется его полное pre-frame состояние; повторные mutations и clear используют тот же checkpoint;
 - `find` и последующие operations видят успешные mutations ранее в том же frame;
-- journal покрывает streams/schedulers/Stores/IDs/counters/report/trace cursor;
-- rollback не копирует неограниченную history;
+- cursors/report/trace checkpoint создаётся один раз и покрывает streams/schedulers/Stores/IDs/counters;
+- rollback не копирует неограниченную history; worst-case — один полный event/control snapshot;
 - journal capacity проверяется заранее;
 - compiled helpers не содержат скрытого allocation;
 - prior successful frames не откатываются при поздней ошибке;
@@ -1108,6 +1122,8 @@ DoD:
 - Expected failures не выдаются за production acceptance.
 - Все следующие подэтапы имеют однозначные входные contracts.
 
+**Приёмка 8C.1:** ADR 0047–0051 и `SPEC.md` 0.32.0 согласованы. Добавлены 26 event fixed, 19 control fixed и 6 generated/property tests (51 total); focused debug/release по 51/51, root full debug/release по 658/658, adapter по 29/29, 0 failed/ignored. Root/adapter static/doctest/rustdoc и serial allocation suite 15/15 зелёные. Production events/generics/scheduler отсутствуют; следующий production подэтап — 8C.2. Отчёты: `docs/development/tasks/stage-08c1-semantics-oracle.md` и `docs/development/stages/stage-08c1-semantics-oracle.md`.
+
 ### 8C.2 — Generics, structured payload, `Seq`/`Store` и `Timed`
 
 **Результат:** compiler мономорфизирует ограниченные generic forms, вычисляет checked layouts и исполняет fixed containers, но event scheduler ещё не реализован.
@@ -1268,13 +1284,15 @@ ADR создаются тогда, когда соответствующий п�
 
 1. **ADR 0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer.** Фиксирует выбранную границу и решения этого документа.
 
-Последующие detailed ADR по мере старта подэтапов:
+Detailed ADR, принятые при старте 8C.1:
 
-2. Static bounded `Seq`/`Store`, compile-time generics и inline-only functions.
-3. Bounded CFG folds/effect iteration и runtime variants/match.
-4. Bounded future scheduler, EventId/per-store sequence и rollback.
-5. Reject/clamp/drop policies и bounded observability.
-6. Source notes/automation/sequencer, trigger APIs и reset.
+2. **ADR 0047** — static bounded `Seq`/`Store`, compile-time generics, inline-only functions и fixed logical ABI.
+3. **ADR 0048** — bounded CFG folds/effect iteration и runtime variants/match.
+4. **ADR 0049** — bounded future scheduler, zero-based EventId/per-store sequence и first-touch rollback.
+5. **ADR 0050** — reject/clamp/drop policies, original-at host watermark и bounded observability.
+6. **ADR 0051** — source notes/automation/sequencer, trigger APIs и reset.
+
+Последующие implementation ADR создаются только при необходимости новых решений в соответствующих 8C.x.
 
 ADR обязаны объяснять отклонённые альтернативы: MIDI-shaped Kernel, EventId как array index, block-capacity queues, silent drop, global IDs, unbounded history, native sequencer, runtime closures, full DSP-frame journal и скрытый reference fallback.
 
@@ -1361,6 +1379,16 @@ git diff --check
 Только этот полный результат разблокирует 8D. Более ранний working step sequencer сам по себе не означает завершение расширенного 8C.
 
 ## Changelog документа
+
+### 0.3 — 2026-12-18
+
+- Приняты ADR 0047–0051 и нормативная редакция `SPEC.md` 0.32.0 для 8C.1.
+- Зафиксированы generic function syntax с contextual `const`, zero capacities и fixed logical ABI/resource formulas.
+- EventId/sequence начинаются с 0; due сохраняет sequence, uniform mutation accounting включает missing/no-op/drop и due/host occurrences.
+- Host input использует original-at watermark и dispatch-staged transaction; Event/Timed/result shapes и global trace commit order определены.
+- Rollback использует first-touch full event/control collection checkpoints.
+- `mono_idle(frequency_hz)` получает явную saved frequency; NoteId начинается с 1 и использует source `E4001` при exhaustion.
+- Уточнены event-loop snapshot/stateful call sites, typed dispositions, future/current dispatch trace и trigger/automation boundaries.
 
 ### 0.2 — 2026-12-18
 

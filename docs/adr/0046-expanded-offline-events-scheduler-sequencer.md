@@ -1,6 +1,6 @@
 # 0046. Расширенный 8C: typed events, bounded data, scheduler и source sequencer
 
-- Статус: принят как архитектура 8C; implementation не начат. Детальные implementation ADR создаются при старте соответствующих 8C.x.
+- Статус: принят как архитектура 8C; preparatory 8C.1 завершён по ADR 0047–0051, production implementation не начата. Следующий production подэтап — 8C.2.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.31.0 §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §9 (8C), §10; ADR 0018–0020, 0024, 0025, 0030, 0037–0041, 0045; `docs/Linen 8C — события, scheduler и секвенсор — спека.md` 0.2.
 
@@ -153,7 +153,7 @@ Source reset не откатывает committed history и не заменяе�
 - Event/control journal увеличивает checked memory, но не требует транзакционного журнала всего DSP state.
 - Один active NoteId определяет монофонический acceptance до 8D и не создаёт скрытую полифонию.
 - ADR 0040 сохраняется: production VM retirement выполняется только после 9C.
-- Ближайший implementation slice — 8C.1. Наличие этого ADR не означает работающие events, scheduler или sequencer.
+- Preparatory 8C.1 завершён; следующий production slice — 8C.2. Наличие этого ADR и independent oracle не означает работающие events, scheduler или sequencer.
 
 ## Проверка
 

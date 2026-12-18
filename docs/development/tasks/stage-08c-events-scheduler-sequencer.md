@@ -1,6 +1,6 @@
 # Этап 8C — Typed offline events, scheduler и source sequencer
 
-- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; implementation не начат. Ближайший implementation/preparatory подэтап — **8C.1** по отдельной задаче и allowlist.
+- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; preparatory **8C.1 завершён** по `SPEC.md` 0.32.0 и ADR 0047–0051. Production implementation не начата, следующий production подэтап — **8C.2** по отдельной задаче и allowlist.
 - Источники: `SPEC.md` §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §8, §9 (8C), §10; ADR 0018–0020, 0030, 0037–0041, 0045, 0046.
 - Детальная архитектура: `docs/Linen 8C — события, scheduler и секвенсор — спека.md` 0.2.
 - Основной stage document: `docs/development/stages/stage-08c-events-scheduler-sequencer.md`.
@@ -79,8 +79,8 @@ Release и performance acceptance относятся к production 8C.x и не 
 
 ## Последующие отдельные задачи
 
-1. **8C.1:** normative semantics, detailed ADR и independent reference/generated corpus.
-2. **8C.2:** compile-time generics, structured payload, `Seq`/`Store`/`Timed`, event declarations.
+1. **8C.1 (завершён):** normative semantics, detailed ADR и independent reference/generated corpus; [acceptance report](stage-08c1-semantics-oracle.md).
+2. **8C.2 (следующий production подэтап):** compile-time generics, structured payload, `Seq`/`Store`/`Timed`, event declarations.
 3. **8C.3:** bounded CFG folds/each и runtime match.
 4. **8C.4:** current events, emit, policies, offline trace и rollback.
 5. **8C.5:** full bounded scheduler и `clear`.

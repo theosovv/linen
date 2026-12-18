@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod envelope;
+pub mod event;
 pub mod native;
 pub mod pm;
 

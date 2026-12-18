@@ -66,7 +66,12 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0043 — batched performance sampling на coarse clocksource](0043-hpet-batched-performance-sampling.md); global scope заменён решением 0044.
 - [0044 — scoped batch performance sampling](0044-scoped-batch-performance-sampling.md); реализован и принят: batch 16 только для `gain`/`mix`, batch 1 для остальных; complete A/B подтвердил performance gate 8A.
 - [0045 — source `pm_sine` с `f64` phase и явной PM-семантикой](0045-source-phase-modulation-pm-sine.md); реализован и принят в 8B с полным functional/backend/resource/performance acceptance.
-- [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура принята, implementation не начат, ближайший подэтап — 8C.1.
+- [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура принята, production implementation не начата.
+- [0047 — compile-time generics, bounded values и fixed logical layout](0047-compile-time-generics-and-bounded-values.md); 8C.1 semantics/oracle завершены, production implementation не начата.
+- [0048 — bounded CFG folds/each и selected-arm runtime match](0048-bounded-cfg-and-runtime-match.md); 8C.1 semantics/oracle завершены, production implementation не начата.
+- [0049 — bounded scheduler, zero-based identity и first-touch rollback](0049-scheduler-identity-and-rollback.md); 8C.1 semantics/oracle завершены, production implementation не начата.
+- [0050 — host input policies, bounded report и deterministic EventTrace](0050-event-policies-and-observability.md); 8C.1 semantics/oracle завершены, production implementation не начата.
+- [0051 — source notes, position automation, trigger APIs и reset](0051-source-notes-automation-and-reset.md); 8C.1 semantics/oracle завершены, production implementation не начата.
 
 ### Решения о направлении Core 0.1 и продукта
 
