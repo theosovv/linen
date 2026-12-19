@@ -65,6 +65,9 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
         }
         | TypedExprKind::FunctionCall {
             callee, arguments, ..
+        }
+        | TypedExprKind::GenericFunctionCall {
+            callee, arguments, ..
         } => {
             assert_valid_span(callee.span, sources);
             for argument in arguments {
@@ -126,10 +129,24 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
         }
         TypedExprKind::FieldAccess {
             target, identifier, ..
+        }
+        | TypedExprKind::TimedFieldAccess {
+            target, identifier, ..
         } => {
             assert_expression_spans(target, sources);
             assert_valid_span(identifier.span, sources);
         }
+        TypedExprKind::Sequence(elements) => {
+            for element in elements {
+                assert_expression_spans(element, sources);
+            }
+        }
+        TypedExprKind::At { at, payload } => {
+            assert_expression_spans(at, sources);
+            assert_expression_spans(payload, sources);
+        }
+        TypedExprKind::OptionSome(payload) => assert_expression_spans(payload, sources),
+        TypedExprKind::OptionNone => {}
         TypedExprKind::Match { scrutinee, arms } => {
             assert_expression_spans(scrutinee, sources);
             for arm in arms {
@@ -172,10 +189,11 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 28);
+    assert_eq!(BUILTINS.len(), 33);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);
+    assert!(!descriptor.generic);
     assert_eq!(descriptor.name, "phase");
     assert_eq!(descriptor.signature.parameters, [Type::Sig]);
     assert_eq!(descriptor.signature.result, Type::Sig64);

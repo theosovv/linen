@@ -270,9 +270,6 @@ impl Analyzer<'_> {
 
     fn default_pattern(&self, ty: Type) -> String {
         match ty {
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
-                "_".to_string()
-            }
             Type::Record(record) => {
                 let info = self.constructor_info(Constructor::Record(record));
                 let fields = vec!["_".to_string(); info.fields.len()];
@@ -293,6 +290,7 @@ impl Analyzer<'_> {
                 let fields = vec!["_".to_string(); info.fields.len()];
                 self.combine(constructor, &info, fields).join(" | ")
             }
+            _ => "_".to_string(),
         }
     }
 
@@ -309,7 +307,7 @@ impl Analyzer<'_> {
                 };
                 variants.len()
             }
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => 0,
+            _ => 0,
         }
     }
 
@@ -329,9 +327,7 @@ impl Analyzer<'_> {
                 };
                 Constructor::Variant(variants[index].id)
             }
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
-                panic!("primitive types have no pattern constructors")
-            }
+            _ => panic!("primitive types have no pattern constructors"),
         }
     }
 

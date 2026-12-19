@@ -59,6 +59,10 @@ pub enum IrVerifyError {
         node: NodeId,
         group: StateGroupId,
     },
+    InvalidStore {
+        node: NodeId,
+        store: usize,
+    },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
     },
@@ -209,6 +213,8 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
         | NodeOp::Ensure(input)
+        | NodeOp::BoundsCheck { index: input, .. }
+        | NodeOp::StoreGet { index: input, .. }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
@@ -229,6 +235,12 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         NodeOp::FeedbackGroupWrite { state, value, .. } => {
             visit(*state);
             visit(*value);
+        }
+        NodeOp::StoreSet { index, values, .. } => {
+            visit(*index);
+            for value in values {
+                visit(*value);
+            }
         }
         NodeOp::FeedbackGroupCommit {
             fields, outputs, ..
@@ -342,11 +354,37 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
         .get(&graph.output)
         .copied()
         .ok_or(IrVerifyError::UnknownOutput(graph.output))?;
+    let stores = graph
+        .stores
+        .iter()
+        .map(|store| {
+            Ok(super::StoreDescriptor {
+                capacity: store.capacity,
+                leaves_per_element: store.leaves_per_element,
+                leaf_types: store.leaf_types.clone(),
+                initial: store
+                    .initial
+                    .iter()
+                    .map(|initial| {
+                        replacements
+                            .get(initial)
+                            .copied()
+                            .ok_or(IrVerifyError::UnknownInput {
+                                node: output,
+                                input: *initial,
+                            })
+                    })
+                    .collect::<Result<_, IrVerifyError>>()?,
+            })
+        })
+        .collect::<Result<_, IrVerifyError>>()?;
     Ok(Graph {
         nodes: remapped,
         roots,
         output,
         render_samples: graph.render_samples,
+        stores,
+        event_memory_bytes: graph.event_memory_bytes,
     })
 }
 
@@ -368,6 +406,43 @@ pub(crate) fn graph_has_lazy_select(graph: &Graph) -> bool {
 pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
     let expanded = expand_lazy_graph(graph)?;
     let graph = &expanded;
+    for (store_index, store) in graph.stores.iter().enumerate() {
+        let expected = usize::try_from(store.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(store.leaves_per_element));
+        if store.leaves_per_element != store.leaf_types.len()
+            || expected != Some(store.initial.len())
+        {
+            return Err(IrVerifyError::InvalidStore {
+                node: graph.output,
+                store: store_index,
+            });
+        }
+        for (index, initial) in store.initial.iter().enumerate() {
+            let leaf = index % store.leaves_per_element.max(1);
+            let expected_type = store.leaf_types[leaf];
+            if expected_type == ValueType::Bool {
+                if !matches!(graph.nodes[initial.index()].op, NodeOp::ConstBool(_)) {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: *initial,
+                        store: store_index,
+                    });
+                }
+                continue;
+            }
+            let verification_node = Node {
+                id: NodeId::new(graph.nodes.len()),
+                result_type: expected_type,
+                ..graph.nodes[graph.output.index()].clone()
+            };
+            if expect_feedback_initial(graph, &verification_node, *initial).is_err() {
+                return Err(IrVerifyError::InvalidStore {
+                    node: *initial,
+                    store: store_index,
+                });
+            }
+        }
+    }
     let mut feedback_writes = Vec::new();
     let mut groups: BTreeMap<StateGroupId, GroupProtocol> = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
@@ -457,7 +532,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
             } => {
                 expect_input(graph, node, *condition, ValueType::Bool)?;
                 let result = input_type(graph, node, *when_true)?;
-                if !matches!(result, ValueType::Sig | ValueType::Sig64 | ValueType::U64) {
+                if !matches!(
+                    result,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) {
                     return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
                 }
                 expect_input(graph, node, *when_false, result)?;
@@ -569,6 +647,51 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                         node: node.id,
                         span: *seconds_span,
                     });
+                }
+            }
+            NodeOp::BoundsCheck { index, .. } => {
+                expect_input(graph, node, *index, ValueType::U64)?;
+                expect_result(node, ValueType::U64)?;
+            }
+            NodeOp::StoreGet { store, index, leaf } => {
+                let Some(descriptor) = graph.stores.get(*store) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_result(node, *expected)?;
+            }
+            NodeOp::StoreSet {
+                store,
+                index,
+                values,
+            } => {
+                let Some(descriptor) = graph.stores.get(*store) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                expect_result(node, ValueType::Unit)?;
+                if values.len() != descriptor.leaf_types.len()
+                    || descriptor.leaves_per_element != descriptor.leaf_types.len()
+                {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    expect_input(graph, node, *value, *expected)?;
                 }
             }
             NodeOp::FeedbackRead { initial } => {

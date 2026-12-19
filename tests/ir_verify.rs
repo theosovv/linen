@@ -37,6 +37,8 @@ fn valid_graph(span: SourceSpan) -> Graph {
         roots: vec![NodeId::new(2)],
         output: NodeId::new(2),
         render_samples: 48,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     }
 }
 
@@ -137,7 +139,7 @@ fn sources_get(sources: &SourceMap, span: SourceSpan) -> &linen::SourceFile {
 #[test]
 fn adr_0004_direct_lower_entry_point_uses_the_same_graph_contract() {
     let program = compile_program("let out = sin32(480); render 1ms;");
-    let graph = lower(&program.typed, 48_000);
+    let graph = lower(&program.typed, &linen::sema::SymbolStorage::new(), 48_000);
     assert_eq!(graph, program.ir);
 }
 
@@ -180,6 +182,8 @@ fn spec_5_6_verifier_rejects_unknown_and_non_topological_inputs() {
         roots: vec![NodeId::new(0)],
         output: NodeId::new(0),
         render_samples: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     };
     assert_eq!(
         verify(&cyclic, &sources),
@@ -416,6 +420,8 @@ fn spec_4_8_7_ensure_ir_checks_bool_types_origins_and_resources() {
         roots: vec![NodeId::new(1), NodeId::new(3)],
         output: NodeId::new(3),
         render_samples: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     };
     verify(&graph, &sources).unwrap();
 

@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::{
     bytecode::{
-        AudioRegister, BinaryOp, BytecodeVerifyError, FeedbackGroupField, FeedbackInitial,
-        FeedbackOperand, GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout,
-        PredicateRegister, ScalarRegister, StateId, UnaryMathOp, WideRegister, WordRegister,
+        AudioRegister, BinaryOp, BytecodeStore, BytecodeVerifyError, FeedbackGroupField,
+        FeedbackInitial, FeedbackOperand, GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand,
+        OutputLayout, PredicateRegister, ScalarRegister, StateId, StoreValueType, UnaryMathOp,
+        WideRegister, WordRegister,
     },
     ir::{
         Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value,
@@ -581,6 +582,8 @@ fn generate(
             word_register_count: codegen.word_register_count,
             predicate_register_count: codegen.predicate_register_count,
             state_count: codegen.state_count,
+            stores: bytecode_stores(graph),
+            event_memory_bytes: graph.event_memory_bytes,
             output: OutputLayout::Mono(AudioRegister::new(0)),
             debug_origins: Some(codegen.debug_origins),
         };
@@ -622,6 +625,8 @@ fn generate(
             word_register_count: codegen.word_register_count,
             predicate_register_count: codegen.predicate_register_count,
             state_count: codegen.state_count,
+            stores: bytecode_stores(graph),
+            event_memory_bytes: graph.event_memory_bytes,
             output,
             debug_origins: Some(codegen.debug_origins),
         },
@@ -670,6 +675,65 @@ fn const_u64_value(nodes: &[Node], id: NodeId) -> Option<u64> {
     }
 }
 
+fn store_value_type(ty: ValueType) -> StoreValueType {
+    match ty {
+        ValueType::Sig => StoreValueType::Audio,
+        ValueType::Sig64 => StoreValueType::Wide,
+        ValueType::U64 => StoreValueType::Word,
+        ValueType::Bool => StoreValueType::Predicate,
+        _ => panic!("Store leaves must have runtime scalar types"),
+    }
+}
+
+fn bytecode_stores(graph: &Graph) -> Vec<BytecodeStore> {
+    graph
+        .stores
+        .iter()
+        .map(|store| {
+            let leaf_types = store
+                .leaf_types
+                .iter()
+                .map(|ty| store_value_type(*ty))
+                .collect::<Vec<_>>();
+            let initial = store
+                .initial
+                .iter()
+                .enumerate()
+                .map(|(index, initial)| {
+                    match store.leaf_types[index % store.leaves_per_element.max(1)] {
+                        ValueType::Sig => FeedbackInitial::Audio(
+                            const_float_value(&graph.nodes, *initial)
+                                .expect("verified Store initial")
+                                as f32,
+                        ),
+                        ValueType::Sig64 => FeedbackInitial::Wide(
+                            const_float_value(&graph.nodes, *initial)
+                                .expect("verified Store initial"),
+                        ),
+                        ValueType::U64 => FeedbackInitial::Word(
+                            const_u64_value(&graph.nodes, *initial)
+                                .expect("verified Store initial"),
+                        ),
+                        ValueType::Bool => {
+                            let NodeOp::ConstBool(value) = graph.nodes[initial.index()].op else {
+                                panic!("verified Bool Store initial")
+                            };
+                            FeedbackInitial::Predicate(value)
+                        }
+                        _ => panic!("Store leaves must have runtime scalar types"),
+                    }
+                })
+                .collect();
+            BytecodeStore {
+                capacity: store.capacity,
+                leaves_per_element: store.leaves_per_element,
+                leaf_types,
+                initial,
+            }
+        })
+        .collect()
+}
+
 fn register_counts(codegen: &Codegen) -> RegisterCounts {
     RegisterCounts {
         scalar: codegen.scalar_register_count,
@@ -694,6 +758,8 @@ fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen
         roots: vec![region.output],
         output: region.output,
         render_samples: graph.render_samples,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     };
     let origin = region.nodes.last().map_or_else(
         || {
@@ -961,8 +1027,92 @@ fn generate_stage7g_node(
                         },
                     )
                 }
-                _ => panic!("verified select must have numeric result"),
+                ValueType::Bool => {
+                    let when_true = predicate_input(codegen.registers[when_true]);
+                    let when_false = predicate_input(codegen.registers[when_false]);
+                    let dst = alloc_predicate(codegen);
+                    (
+                        ValueRegisters::Predicate(dst),
+                        Instruction::SelectPredicate {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        },
+                    )
+                }
+                _ => panic!("verified select must have runtime scalar result"),
             }
+        }
+        NodeOp::BoundsCheck {
+            index,
+            store,
+            capacity,
+        } => {
+            let index = word_input(codegen.registers[index]);
+            let dst = alloc_word(codegen);
+            (
+                ValueRegisters::Word(dst),
+                Instruction::BoundsCheck {
+                    dst,
+                    index,
+                    store: *store,
+                    capacity: *capacity,
+                },
+            )
+        }
+        NodeOp::StoreGet { store, index, leaf } => {
+            let index = word_input(codegen.registers[index]);
+            let (result, dst) = match node.result_type {
+                ValueType::Sig => {
+                    let dst = alloc_audio(codegen);
+                    (ValueRegisters::Audio(dst), GroupOperand::Audio(dst))
+                }
+                ValueType::Sig64 => {
+                    let dst = alloc_wide(codegen);
+                    (ValueRegisters::Wide(dst), GroupOperand::Wide(dst))
+                }
+                ValueType::U64 => {
+                    let dst = alloc_word(codegen);
+                    (ValueRegisters::Word(dst), GroupOperand::Word(dst))
+                }
+                ValueType::Bool => {
+                    let dst = alloc_predicate(codegen);
+                    (ValueRegisters::Predicate(dst), GroupOperand::Predicate(dst))
+                }
+                _ => panic!("StoreGet must return a runtime scalar"),
+            };
+            (
+                result,
+                Instruction::StoreGet {
+                    dst,
+                    store: *store,
+                    index,
+                    leaf: *leaf,
+                },
+            )
+        }
+        NodeOp::StoreSet {
+            store,
+            index,
+            values,
+        } => {
+            let index = word_input(codegen.registers[index]);
+            let values = values
+                .iter()
+                .map(|value| {
+                    let ty = graph.nodes[value.index()].result_type;
+                    feedback_operand(ty, codegen.registers[value])
+                })
+                .collect();
+            (
+                ValueRegisters::Unit,
+                Instruction::StoreSet {
+                    store: *store,
+                    index,
+                    values,
+                },
+            )
         }
         NodeOp::LazySelect {
             condition,

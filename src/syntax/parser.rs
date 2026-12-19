@@ -2,10 +2,11 @@ use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode,
     source::{SourceId, SourceSpan},
     syntax::{
-        BinaryOp, DurationLiteral, Expr, ExprKind, FieldDecl, FieldPattern, FieldValue,
-        FunctionDecl, Identifier, ImportDecl, LetDecl, MatchArm, Module, ModuleKind,
-        ModulePathLiteral, ModuleTopDecl, Parameter, Pattern, PatternKind, RenderDecl, TokenKind,
-        TopDecl, TypeAnnotation, TypeDecl, TypeDeclKind, TypeName, UnaryOp, VariantDecl,
+        BinaryOp, DurationLiteral, EventDecl, EventDirection, Expr, ExprKind, FieldDecl,
+        FieldPattern, FieldValue, FunctionDecl, GenericParameter, GenericParameterKind, Identifier,
+        ImportDecl, LetDecl, MatchArm, Module, ModuleKind, ModulePathLiteral, ModuleTopDecl,
+        Parameter, Pattern, PatternKind, RenderDecl, TokenKind, TopDecl, TypeAnnotation,
+        TypeArgument, TypeArgumentKind, TypeDecl, TypeDeclKind, TypeName, UnaryOp, VariantDecl,
     },
 };
 
@@ -103,6 +104,9 @@ pub struct Parser<'tokens> {
     nodes: usize,
     allow_qualified_names: bool,
     allow_constructor: bool,
+    allow_duration: bool,
+    pending_angle_closers: usize,
+    pending_angle_span: Option<SourceSpan>,
     config: ParserConfig,
 }
 
@@ -116,6 +120,9 @@ impl<'tokens> Parser<'tokens> {
             nodes: 0,
             allow_qualified_names: false,
             allow_constructor: true,
+            allow_duration: false,
+            pending_angle_closers: 0,
+            pending_angle_span: None,
             config,
         }
     }
@@ -137,7 +144,7 @@ impl<'tokens> Parser<'tokens> {
         let mut declarations = Vec::new();
         while matches!(
             self.peek().map(|token| &token.kind),
-            Some(TokenKind::Let | TokenKind::Export | TokenKind::Type)
+            Some(TokenKind::Let | TokenKind::Export | TokenKind::Type | TokenKind::Event)
         ) {
             declarations.push(self.parse_module_top_decl()?);
         }
@@ -334,7 +341,7 @@ impl<'tokens> Parser<'tokens> {
 
         while matches!(
             self.peek().map(|token| &token.kind),
-            Some(TokenKind::Let | TokenKind::Type)
+            Some(TokenKind::Let | TokenKind::Type | TokenKind::Event)
         ) {
             declarations.push(self.parse_top_decl()?);
         }
@@ -599,6 +606,11 @@ impl<'tokens> Parser<'tokens> {
             }
 
             let callee = self.expect_name()?;
+            let generic_arguments = if self.generic_call_ahead() {
+                self.parse_generic_arguments()?
+            } else {
+                Vec::new()
+            };
             let left_span = left.span;
             let mut arguments = vec![left];
             let end_span = if matches!(
@@ -606,35 +618,23 @@ impl<'tokens> Parser<'tokens> {
                 Some(TokenKind::LeftParen)
             ) {
                 let opening = self.expect(TokenKind::LeftParen)?;
-
-                if !matches!(
-                    self.peek().map(|token| &token.kind),
-                    Some(TokenKind::RightParen)
-                ) {
-                    loop {
-                        arguments.push(self.parse_nested_expression(opening.span)?);
-
-                        if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
-                            self.advance();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-
+                arguments.extend(self.parse_call_arguments(&callee, opening.span)?);
                 self.expect(TokenKind::RightParen)?.span
             } else {
                 callee.span
             };
 
             let span = self.span_between(left_span, end_span)?;
-
-            left = self.make_expr_with_depth_span(
-                ExprKind::Call { callee, arguments },
-                span,
-                start_span,
-                operator_span,
-            )?;
+            let kind = if generic_arguments.is_empty() {
+                ExprKind::Call { callee, arguments }
+            } else {
+                ExprKind::GenericCall {
+                    callee,
+                    generic_arguments,
+                    arguments,
+                }
+            };
+            left = self.make_expr_with_depth_span(kind, span, start_span, operator_span)?;
 
             if matches!(
                 self.peek().map(|token| &token.kind),
@@ -919,11 +919,43 @@ impl<'tokens> Parser<'tokens> {
         if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Type)) {
             return self.parse_type_declaration().map(TopDecl::Type);
         }
+        if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Event)) {
+            return self.parse_event_declaration().map(TopDecl::Event);
+        }
         if self.function_decl_ahead() {
             return self.parse_function_decl().map(TopDecl::Function);
         }
 
         self.parse_let_decl().map(TopDecl::Let)
+    }
+
+    fn parse_event_declaration(&mut self) -> Result<EventDecl, Diagnostic> {
+        self.count_declaration()?;
+        let keyword = self.expect(TokenKind::Event)?;
+        let direction_token = self.expect_identifier()?;
+        let direction = match direction_token.name.as_str() {
+            "input" => EventDirection::Input,
+            "output" => EventDirection::Output,
+            "stream" => EventDirection::Stream,
+            _ => {
+                return Err(self.unexpected_token(
+                    self.tokens.get(self.current - 1),
+                    Some("`input`, `output`, or `stream` after `event`"),
+                ));
+            }
+        };
+        let name = self.expect_identifier()?;
+        let annotation = self.parse_annotation()?.ok_or_else(|| {
+            self.unexpected_token(self.peek(), Some("an event stream type annotation"))
+        })?;
+        let semicolon = self.expect_semicolon()?;
+        let span = self.span_between(keyword.span, semicolon.span)?;
+        Ok(EventDecl {
+            direction,
+            name,
+            annotation,
+            span,
+        })
     }
 
     fn parse_type_declaration(&mut self) -> Result<TypeDecl, Diagnostic> {
@@ -974,14 +1006,48 @@ impl<'tokens> Parser<'tokens> {
         ) || !matches!(
             self.tokens.get(self.current + 2).map(|token| &token.kind),
             Some(TokenKind::Equal)
-        ) || !matches!(
-            self.tokens.get(self.current + 3).map(|token| &token.kind),
-            Some(TokenKind::LeftParen)
         ) {
             return false;
         }
 
-        let mut cursor = self.current + 4;
+        let mut cursor = self.current + 3;
+        if matches!(
+            self.tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::Less)
+        ) {
+            let mut depth = 0_usize;
+            loop {
+                match self.tokens.get(cursor).map(|token| &token.kind) {
+                    Some(TokenKind::Less) => {
+                        depth += 1;
+                        cursor += 1;
+                    }
+                    Some(TokenKind::Greater) if depth > 0 => {
+                        depth -= 1;
+                        cursor += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Some(TokenKind::ShiftRight) if depth >= 2 => {
+                        depth -= 2;
+                        cursor += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Some(TokenKind::Semicolon | TokenKind::Eof) | None => return false,
+                    Some(_) => cursor += 1,
+                }
+            }
+        }
+        if !matches!(
+            self.tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::LeftParen)
+        ) {
+            return false;
+        }
+        cursor += 1;
         loop {
             match self.tokens.get(cursor).map(|token| &token.kind) {
                 Some(TokenKind::RightParen) => break,
@@ -989,39 +1055,20 @@ impl<'tokens> Parser<'tokens> {
                 Some(_) => cursor += 1,
             }
         }
-
-        let result_type = self.tokens.get(cursor + 2).map(|token| &token.kind);
-        let (valid_result_type, arrow_offset) = match result_type {
-            Some(TokenKind::Float | TokenKind::Sig) => (true, 3),
-            Some(TokenKind::Identifier(_)) => {
-                if matches!(
-                    self.tokens.get(cursor + 3).map(|token| &token.kind),
-                    Some(TokenKind::Dot)
-                ) {
-                    (
-                        matches!(
-                            self.tokens.get(cursor + 4).map(|token| &token.kind),
-                            Some(TokenKind::Identifier(_))
-                        ),
-                        5,
-                    )
-                } else {
-                    (true, 3)
-                }
-            }
-            _ => (false, 3),
-        };
-
-        matches!(
+        if !matches!(
             self.tokens.get(cursor + 1).map(|token| &token.kind),
-            Some(TokenKind::Colon | TokenKind::Float | TokenKind::Sig | TokenKind::FatArrow)
-        ) && valid_result_type
-            && matches!(
-                self.tokens
-                    .get(cursor + arrow_offset)
-                    .map(|token| &token.kind),
-                Some(TokenKind::FatArrow)
-            )
+            Some(TokenKind::Colon)
+        ) {
+            return false;
+        }
+        cursor += 2;
+        loop {
+            match self.tokens.get(cursor).map(|token| &token.kind) {
+                Some(TokenKind::FatArrow) => return true,
+                Some(TokenKind::Semicolon | TokenKind::Eof) | None => return false,
+                Some(_) => cursor += 1,
+            }
+        }
     }
 
     fn parse_function_decl(&mut self) -> Result<FunctionDecl, Diagnostic> {
@@ -1031,6 +1078,12 @@ impl<'tokens> Parser<'tokens> {
         let name = self.expect_identifier()?;
 
         self.expect(TokenKind::Equal)?;
+        let generic_parameters =
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Less)) {
+                self.parse_generic_parameters()?
+            } else {
+                Vec::new()
+            };
         self.expect(TokenKind::LeftParen)?;
 
         let parameters = self.parse_parameters()?;
@@ -1049,11 +1102,48 @@ impl<'tokens> Parser<'tokens> {
 
         Ok(FunctionDecl {
             name,
+            generic_parameters,
             parameters,
             result,
             body,
             span,
         })
+    }
+
+    fn parse_generic_parameters(&mut self) -> Result<Vec<GenericParameter>, Diagnostic> {
+        self.expect(TokenKind::Less)?;
+        let mut parameters = Vec::new();
+        loop {
+            let start = self.span_here();
+            let is_const = matches!(self.peek().map(|token| &token.kind),
+                Some(TokenKind::Identifier(name)) if name == "const");
+            if is_const {
+                self.advance();
+            }
+            let name = self.expect_identifier()?;
+            let kind = if is_const {
+                self.expect(TokenKind::Colon)?;
+                let annotation = self.parse_type_annotation()?;
+                if !matches!(annotation.kind, TypeName::U64) {
+                    return Err(self.unexpected_token(
+                        self.tokens.get(self.current - 1),
+                        Some("`U64` for a const generic parameter"),
+                    ));
+                }
+                GenericParameterKind::Const(annotation)
+            } else {
+                GenericParameterKind::Type
+            };
+            let span = self.span_between(start, name.span)?;
+            parameters.push(GenericParameter { name, kind, span });
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        self.expect_angle_close()?;
+        Ok(parameters)
     }
 
     fn parse_parameters(&mut self) -> Result<Vec<Parameter>, Diagnostic> {
@@ -1125,47 +1215,112 @@ impl<'tokens> Parser<'tokens> {
         if !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Colon)) {
             return Ok(None);
         }
-
         self.advance();
+        self.parse_type_annotation().map(Some)
+    }
 
+    fn expect_angle_close(&mut self) -> Result<SourceSpan, Diagnostic> {
+        if self.pending_angle_closers > 0 {
+            self.pending_angle_closers -= 1;
+            return Ok(self
+                .pending_angle_span
+                .expect("a pending angle span exists"));
+        }
+        match self.peek().map(|token| &token.kind) {
+            Some(TokenKind::Greater) => Ok(self.advance().expect("greater was checked").span),
+            Some(TokenKind::ShiftRight) => {
+                let span = self.advance().expect("shift-right was checked").span;
+                self.pending_angle_closers = 1;
+                self.pending_angle_span = Some(span);
+                Ok(span)
+            }
+            _ => Err(self.unexpected_token(self.peek(), Some("`>`"))),
+        }
+    }
+
+    fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, Diagnostic> {
         let token = self.peek().ok_or_else(|| {
             self.unexpected_token(None, Some("Float, Sig, Stereo or a named type"))
         })?;
-
-        if matches!(&token.kind, TokenKind::Identifier(_)) {
+        let (mut kind, mut span) = if matches!(&token.kind, TokenKind::Identifier(_)) {
             let name = self.expect_name()?;
             let span = name.span;
-            if name.namespace.is_none() {
-                let kind = match name.name.as_str() {
-                    "Stereo" => Some(TypeName::Stereo),
-                    "Sig64" => Some(TypeName::Sig64),
-                    "U64" => Some(TypeName::U64),
-                    "Bool" => Some(TypeName::Bool),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    return Ok(Some(TypeAnnotation { kind, span }));
+            let kind = if name.namespace.is_none() {
+                match name.name.as_str() {
+                    "Stereo" => TypeName::Stereo,
+                    "Sig64" => TypeName::Sig64,
+                    "U64" => TypeName::U64,
+                    "Bool" => TypeName::Bool,
+                    "EventId" => TypeName::EventId,
+                    _ => TypeName::Named(name),
                 }
-            }
-            return Ok(Some(TypeAnnotation {
-                kind: TypeName::Named(name),
-                span,
-            }));
-        }
-
-        let (kind, span) = match &token.kind {
-            TokenKind::Float => (TypeName::Float, token.span),
-            TokenKind::Sig => (TypeName::Sig, token.span),
-            _ => {
-                return Err(
-                    self.unexpected_token(Some(token), Some("Float, Sig, Stereo or a named type"))
-                );
-            }
+            } else {
+                TypeName::Named(name)
+            };
+            (kind, span)
+        } else {
+            let (kind, span) = match &token.kind {
+                TokenKind::Float => (TypeName::Float, token.span),
+                TokenKind::Sig => (TypeName::Sig, token.span),
+                _ => {
+                    return Err(self.unexpected_token(
+                        Some(token),
+                        Some("Float, Sig, Stereo or a named type"),
+                    ));
+                }
+            };
+            self.advance();
+            (kind, span)
         };
 
-        self.advance();
+        if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Less)) {
+            let name = match kind {
+                TypeName::Named(name) => name,
+                _ => {
+                    return Err(
+                        self.unexpected_token(self.peek(), Some("a generic named type before `<`"))
+                    );
+                }
+            };
+            self.advance();
+            let mut arguments = Vec::new();
+            loop {
+                arguments.push(self.parse_type_argument()?);
+                if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    self.advance();
+                    continue;
+                }
+                break;
+            }
+            let closing = self.expect_angle_close()?;
+            span = self.span_between(span, closing)?;
+            kind = TypeName::Applied { name, arguments };
+        }
+        Ok(TypeAnnotation { kind, span })
+    }
 
-        Ok(Some(TypeAnnotation { kind, span }))
+    fn parse_type_argument(&mut self) -> Result<TypeArgument, Diagnostic> {
+        let start = self.span_here();
+        let value_position = matches!(
+            self.peek().map(|token| &token.kind),
+            Some(
+                TokenKind::Number(_)
+                    | TokenKind::U64Literal(_)
+                    | TokenKind::Minus
+                    | TokenKind::LeftParen
+                    | TokenKind::Duration { .. }
+            )
+        ) || matches!(
+            self.tokens.get(self.current + 1).map(|token| &token.kind),
+            Some(TokenKind::LeftParen)
+        );
+        let kind = if value_position {
+            TypeArgumentKind::Value(self.parse_unary()?)
+        } else {
+            TypeArgumentKind::Type(self.parse_type_annotation()?)
+        };
+        let span = self.span_between(start, self.tokens[self.current - 1].span)?;
+        Ok(TypeArgument { kind, span })
     }
 
     fn expect_semicolon(&mut self) -> Result<&'tokens Token, Diagnostic> {
@@ -1239,6 +1394,16 @@ impl<'tokens> Parser<'tokens> {
                 self.advance();
                 self.make_expr(ExprKind::U64(value), span, span)
             }
+            TokenKind::Duration { value, unit } if self.allow_duration => {
+                let literal = DurationLiteral {
+                    value: *value,
+                    unit: *unit,
+                    span: token.span,
+                };
+                let span = token.span;
+                self.advance();
+                self.make_expr(ExprKind::Duration(literal), span, span)
+            }
             TokenKind::True | TokenKind::False => self.parse_bool_literal(),
             TokenKind::Identifier(_) => {
                 let identifier = self.expect_name()?;
@@ -1255,10 +1420,38 @@ impl<'tokens> Parser<'tokens> {
             }
             TokenKind::LeftParen => self.parse_group(),
             TokenKind::LeftBrace => self.parse_block_expr(),
+            TokenKind::LeftBracket => self.parse_sequence(),
             TokenKind::Feedback => self.parse_feedback(),
             TokenKind::Match => self.parse_match_expression(),
             _ => Err(self.unexpected_token(Some(token), Some("an expression"))),
         }
+    }
+
+    fn parse_sequence(&mut self) -> Result<Expr, Diagnostic> {
+        let opening = self.expect(TokenKind::LeftBracket)?;
+        let mut elements = Vec::new();
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightBracket)
+        ) {
+            loop {
+                elements.push(self.parse_nested_expression(opening.span)?);
+                if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    self.advance();
+                    if matches!(
+                        self.peek().map(|token| &token.kind),
+                        Some(TokenKind::RightBracket)
+                    ) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        let closing = self.expect(TokenKind::RightBracket)?;
+        let span = self.span_between(opening.span, closing.span)?;
+        self.make_expr(ExprKind::Sequence(elements), span, opening.span)
     }
 
     fn parse_bool_literal(&mut self) -> Result<Expr, Diagnostic> {
@@ -1574,11 +1767,22 @@ impl<'tokens> Parser<'tokens> {
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
         let mut expr = self.parse_primary()?;
+        let generic_arguments =
+            if matches!(expr.kind, ExprKind::Identifier(_)) && self.generic_call_ahead() {
+                self.parse_generic_arguments()?
+            } else {
+                Vec::new()
+            };
 
         if !matches!(
             self.peek().map(|token| &token.kind),
             Some(TokenKind::LeftParen)
         ) {
+            if !generic_arguments.is_empty() {
+                return Err(
+                    self.unexpected_token(self.peek(), Some("a call after generic arguments"))
+                );
+            }
             return Ok(expr);
         }
 
@@ -1597,28 +1801,20 @@ impl<'tokens> Parser<'tokens> {
             .nodes
             .checked_sub(1)
             .expect("a parsed call callee has one preliminary expression node");
-        let mut arguments = Vec::new();
-
-        if !matches!(
-            self.peek().map(|token| &token.kind),
-            Some(TokenKind::RightParen)
-        ) {
-            loop {
-                arguments.push(self.parse_nested_expression(opening.span)?);
-
-                if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-        }
-
+        let arguments = self.parse_call_arguments(&callee, opening.span)?;
         let closing = self.expect(TokenKind::RightParen)?;
         let span = self.span_between(callee.span, closing.span)?;
 
         let start_span = callee.span;
-        let kind = ExprKind::Call { callee, arguments };
+        let kind = if generic_arguments.is_empty() {
+            ExprKind::Call { callee, arguments }
+        } else {
+            ExprKind::GenericCall {
+                callee,
+                generic_arguments,
+                arguments,
+            }
+        };
         expr = self.make_expr_with_depth_span(kind, span, start_span, opening.span)?;
 
         if matches!(
@@ -1629,6 +1825,87 @@ impl<'tokens> Parser<'tokens> {
         }
 
         Ok(expr)
+    }
+
+    fn generic_call_ahead(&self) -> bool {
+        if !matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Less)) {
+            return false;
+        }
+        let mut cursor = self.current;
+        let mut depth = 0_usize;
+        loop {
+            match self.tokens.get(cursor).map(|token| &token.kind) {
+                Some(TokenKind::Less) => {
+                    depth += 1;
+                    cursor += 1;
+                }
+                Some(TokenKind::Greater) if depth > 0 => {
+                    depth -= 1;
+                    cursor += 1;
+                    if depth == 0 {
+                        return matches!(
+                            self.tokens.get(cursor).map(|token| &token.kind),
+                            Some(TokenKind::LeftParen)
+                        );
+                    }
+                }
+                Some(TokenKind::ShiftRight) if depth >= 2 => {
+                    depth -= 2;
+                    cursor += 1;
+                    if depth == 0 {
+                        return matches!(
+                            self.tokens.get(cursor).map(|token| &token.kind),
+                            Some(TokenKind::LeftParen)
+                        );
+                    }
+                }
+                Some(TokenKind::Semicolon | TokenKind::Eof) | None => return false,
+                Some(_) => cursor += 1,
+            }
+        }
+    }
+
+    fn parse_generic_arguments(&mut self) -> Result<Vec<TypeArgument>, Diagnostic> {
+        self.expect(TokenKind::Less)?;
+        let mut arguments = Vec::new();
+        loop {
+            arguments.push(self.parse_type_argument()?);
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                self.advance();
+                continue;
+            }
+            break;
+        }
+        self.expect_angle_close()?;
+        Ok(arguments)
+    }
+
+    fn parse_call_arguments(
+        &mut self,
+        callee: &Identifier,
+        opening: SourceSpan,
+    ) -> Result<Vec<Expr>, Diagnostic> {
+        let mut arguments = Vec::new();
+        if matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightParen)
+        ) {
+            return Ok(arguments);
+        }
+        loop {
+            let previous = self.allow_duration;
+            self.allow_duration =
+                arguments.is_empty() && callee.namespace.is_none() && callee.name == "at";
+            let argument = self.parse_nested_expression(opening);
+            self.allow_duration = previous;
+            arguments.push(argument?);
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(arguments)
     }
 
     fn structural_depth_error(&self, span: SourceSpan) -> Diagnostic {

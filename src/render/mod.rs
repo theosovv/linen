@@ -279,6 +279,40 @@ fn map_vm_runtime_error(
         VmRuntimeError::NonFiniteOutput { sample_index } => {
             return RenderError::Diagnostic(nonfinite_output(output_span, sample_index));
         }
+        VmRuntimeError::BoundsCheckFailed {
+            instruction,
+            store,
+            capacity,
+            index,
+            sample_index,
+        } => {
+            let Some(origin) = program
+                .bytecode
+                .debug_origins
+                .as_ref()
+                .and_then(|origins| origins.get(instruction))
+            else {
+                return RenderError::MissingDebugOrigin { instruction };
+            };
+            let identity =
+                store.map_or_else(|| "sequence".to_string(), |store| format!("Store {store}"));
+            let mut diagnostic = Diagnostic::error(
+                ErrorCode::BoundsCheckFailed,
+                "bounded sequence/store index is out of bounds",
+                DiagnosticLabel::new(
+                    origin.primary,
+                    format!("{identity} index {index} is outside capacity {capacity}"),
+                ),
+            )
+            .with_sample_index(sample_index);
+            for call in &origin.inlined_from {
+                diagnostic = diagnostic.with_secondary(DiagnosticLabel::new(
+                    call.call_span,
+                    "inlined from this function call",
+                ));
+            }
+            return RenderError::Diagnostic(diagnostic);
+        }
         other => return RenderError::VmRuntime(other),
     };
 

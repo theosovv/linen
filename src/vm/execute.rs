@@ -40,6 +40,9 @@ pub struct Vm<'program> {
     wide_registers: Vec<Vec<f64>>,
     word_registers: Vec<Vec<u64>>,
     predicate_registers: Vec<Vec<bool>>,
+    stores: Vec<Vec<StoreValue>>,
+    store_checkpoints: Vec<Vec<StoreValue>>,
+    store_checkpoint_touched: Vec<bool>,
     states: Vec<Option<NodeState>>,
     sample_index: u64,
     poisoned: bool,
@@ -52,6 +55,7 @@ pub enum VmCreateError {
     SizeOverflow,
     DelayMemoryLimit { requested: usize, limit: usize },
     VmMemoryLimit { requested: usize, limit: usize },
+    EventMemoryLimit { requested: usize, limit: usize },
 }
 
 impl fmt::Display for VmCreateError {
@@ -68,6 +72,10 @@ impl fmt::Display for VmCreateError {
                 formatter,
                 "VM working memory requires {requested} bytes, exceeding the configured limit {limit}"
             ),
+            Self::EventMemoryLimit { requested, limit } => write!(
+                formatter,
+                "event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            ),
         }
     }
 }
@@ -77,7 +85,10 @@ impl Error for VmCreateError {
         match self {
             Self::InvalidConfiguration(error) => Some(error),
             Self::InvalidBytecode(error) => Some(error),
-            Self::SizeOverflow | Self::DelayMemoryLimit { .. } | Self::VmMemoryLimit { .. } => None,
+            Self::SizeOverflow
+            | Self::DelayMemoryLimit { .. }
+            | Self::VmMemoryLimit { .. }
+            | Self::EventMemoryLimit { .. } => None,
         }
     }
 }
@@ -130,6 +141,13 @@ pub enum VmRuntimeError {
         instruction: usize,
         sample_index: u64,
     },
+    BoundsCheckFailed {
+        instruction: usize,
+        store: Option<usize>,
+        capacity: u64,
+        index: u64,
+        sample_index: u64,
+    },
 }
 
 impl fmt::Display for VmRuntimeError {
@@ -149,6 +167,35 @@ fn operand_at(
     match operand {
         Operand::Scalar(register) => scalar_registers[register.index()] as f32,
         Operand::Audio(register) => audio_registers[register.index()][sample_offset],
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StoreValue {
+    Audio(f32),
+    Wide(f64),
+    Word(u64),
+    Predicate(bool),
+}
+
+impl StoreValue {
+    fn from_initial(initial: FeedbackInitial) -> Self {
+        match initial {
+            FeedbackInitial::Audio(value) => Self::Audio(value),
+            FeedbackInitial::Wide(value) => Self::Wide(value),
+            FeedbackInitial::Word(value) => Self::Word(value),
+            FeedbackInitial::Predicate(value) => Self::Predicate(value),
+        }
+    }
+
+    fn from_feedback(value: GroupValue) -> Self {
+        match value {
+            GroupValue::Audio(value) => Self::Audio(value),
+            GroupValue::Wide(value) => Self::Wide(value),
+            GroupValue::Word(value) => Self::Word(value),
+            GroupValue::Predicate(value) => Self::Predicate(value),
+            GroupValue::Scalar(_) => panic!("Store values never use compile-time scalar registers"),
+        }
     }
 }
 
@@ -352,6 +399,18 @@ impl<'program> Vm<'program> {
             checked_allocation_bytes(program.predicate_register_count, size_of::<Vec<bool>>())?;
         let state_bytes =
             checked_allocation_bytes(program.state_count, size_of::<Option<NodeState>>())?;
+        let store_header_bytes =
+            checked_allocation_bytes(program.stores.len(), size_of::<Vec<StoreValue>>())?;
+        let store_checkpoint_header_bytes =
+            checked_allocation_bytes(program.stores.len(), size_of::<Vec<StoreValue>>())?;
+        let store_checkpoint_touched_bytes =
+            checked_allocation_bytes(program.stores.len(), size_of::<bool>())?;
+        if program.event_memory_bytes > config.max_event_memory_bytes {
+            return Err(VmCreateError::EventMemoryLimit {
+                requested: program.event_memory_bytes,
+                limit: config.max_event_memory_bytes,
+            });
+        }
         let vm_memory_bytes = [
             scalar_bytes,
             audio_payload_bytes,
@@ -363,6 +422,10 @@ impl<'program> Vm<'program> {
             predicate_payload_bytes,
             predicate_header_bytes,
             state_bytes,
+            store_header_bytes,
+            store_checkpoint_header_bytes,
+            store_checkpoint_touched_bytes,
+            program.event_memory_bytes,
         ]
         .into_iter()
         .try_fold(0_usize, |total, bytes| total.checked_add(bytes))
@@ -458,6 +521,18 @@ impl<'program> Vm<'program> {
             }
         }
 
+        let stores: Vec<Vec<StoreValue>> = program
+            .stores
+            .iter()
+            .map(|store| {
+                store
+                    .initial
+                    .iter()
+                    .map(|initial| StoreValue::from_initial(*initial))
+                    .collect()
+            })
+            .collect();
+
         Ok(Self {
             program: source,
             config,
@@ -466,6 +541,9 @@ impl<'program> Vm<'program> {
             wide_registers,
             word_registers,
             predicate_registers,
+            store_checkpoints: stores.clone(),
+            store_checkpoint_touched: vec![false; stores.len()],
+            stores,
             states,
             sample_index: 0,
             poisoned: false,
@@ -501,6 +579,22 @@ impl<'program> Vm<'program> {
         for state in self.states.iter_mut().flatten() {
             state.reset();
         }
+        for ((current, checkpoint), descriptor) in self
+            .stores
+            .iter_mut()
+            .zip(&mut self.store_checkpoints)
+            .zip(&self.program.get().stores)
+        {
+            for ((value, checkpoint), initial) in current
+                .iter_mut()
+                .zip(checkpoint.iter_mut())
+                .zip(&descriptor.initial)
+            {
+                *value = StoreValue::from_initial(*initial);
+                *checkpoint = *value;
+            }
+        }
+        self.store_checkpoint_touched.fill(false);
         self.sample_index = 0;
         self.poisoned = false;
     }
@@ -809,6 +903,7 @@ impl<'program> Vm<'program> {
         let dispatch = (|| -> Result<(), VmRuntimeError> {
             for sample_offset in 0..frames {
                 let sample_index = block_start + sample_offset as u64;
+                self.store_checkpoint_touched.fill(false);
 
                 for (instruction_index, instruction) in program.instructions.iter().enumerate() {
                     match instruction {
@@ -1123,6 +1218,109 @@ impl<'program> Vm<'program> {
                             self.word_registers[dst.index()][sample_offset] =
                                 self.word_registers[source.index()][sample_offset];
                         }
+                        Instruction::SelectPredicate {
+                            condition,
+                            dst,
+                            when_true,
+                            when_false,
+                        } => {
+                            let source =
+                                if self.predicate_registers[condition.index()][sample_offset] {
+                                    when_true
+                                } else {
+                                    when_false
+                                };
+                            self.predicate_registers[dst.index()][sample_offset] =
+                                self.predicate_registers[source.index()][sample_offset];
+                        }
+                        Instruction::BoundsCheck {
+                            dst,
+                            index,
+                            store,
+                            capacity,
+                        } => {
+                            let index = self.word_registers[index.index()][sample_offset];
+                            if index >= *capacity {
+                                return Err(VmRuntimeError::BoundsCheckFailed {
+                                    instruction: instruction_index,
+                                    store: *store,
+                                    capacity: *capacity,
+                                    index,
+                                    sample_index,
+                                });
+                            }
+                            self.word_registers[dst.index()][sample_offset] = index;
+                        }
+                        Instruction::StoreGet {
+                            dst,
+                            store,
+                            index,
+                            leaf,
+                        } => {
+                            let index = self.word_registers[index.index()][sample_offset];
+                            let descriptor = &self.program.get().stores[*store];
+                            if index >= descriptor.capacity {
+                                return Err(VmRuntimeError::BoundsCheckFailed {
+                                    instruction: instruction_index,
+                                    store: Some(*store),
+                                    capacity: descriptor.capacity,
+                                    index,
+                                    sample_index,
+                                });
+                            }
+                            let position = index as usize * descriptor.leaves_per_element + leaf;
+                            let value = self.stores[*store][position];
+                            match (dst, value) {
+                                (GroupOperand::Audio(dst), StoreValue::Audio(value)) => {
+                                    self.audio_registers[dst.index()][sample_offset] = value;
+                                }
+                                (GroupOperand::Wide(dst), StoreValue::Wide(value)) => {
+                                    self.wide_registers[dst.index()][sample_offset] = value;
+                                }
+                                (GroupOperand::Word(dst), StoreValue::Word(value)) => {
+                                    self.word_registers[dst.index()][sample_offset] = value;
+                                }
+                                (GroupOperand::Predicate(dst), StoreValue::Predicate(value)) => {
+                                    self.predicate_registers[dst.index()][sample_offset] = value;
+                                }
+                                _ => panic!("verified StoreGet type must match its descriptor"),
+                            }
+                        }
+                        Instruction::StoreSet {
+                            store,
+                            index,
+                            values,
+                        } => {
+                            if !self.store_checkpoint_touched[*store] {
+                                self.store_checkpoints[*store]
+                                    .clone_from_slice(&self.stores[*store]);
+                                self.store_checkpoint_touched[*store] = true;
+                            }
+                            let index = self.word_registers[index.index()][sample_offset];
+                            let descriptor = &self.program.get().stores[*store];
+                            if index >= descriptor.capacity {
+                                return Err(VmRuntimeError::BoundsCheckFailed {
+                                    instruction: instruction_index,
+                                    store: Some(*store),
+                                    capacity: descriptor.capacity,
+                                    index,
+                                    sample_index,
+                                });
+                            }
+                            let base = index as usize * descriptor.leaves_per_element;
+                            for (leaf, value) in values.iter().enumerate() {
+                                let runtime = LazyRuntime {
+                                    scalar_registers: &mut self.scalar_registers,
+                                    audio_registers: &mut self.audio_registers,
+                                    wide_registers: &mut self.wide_registers,
+                                    word_registers: &mut self.word_registers,
+                                    predicate_registers: &mut self.predicate_registers,
+                                    sample_rate: self.config.sample_rate,
+                                };
+                                let value = feedback_read(&runtime, *value, sample_offset);
+                                self.stores[*store][base + leaf] = StoreValue::from_feedback(value);
+                            }
+                        }
                         Instruction::NegWide { dst, src } => {
                             self.wide_registers[dst.index()][sample_offset] =
                                 -self.wide_registers[src.index()][sample_offset];
@@ -1400,6 +1598,12 @@ impl<'program> Vm<'program> {
             Ok(())
         })();
         if let Err(error) = dispatch {
+            for (store, touched) in self.store_checkpoint_touched.iter().copied().enumerate() {
+                if touched {
+                    self.stores[store].clone_from_slice(&self.store_checkpoints[store]);
+                }
+            }
+            self.store_checkpoint_touched.fill(false);
             self.poisoned = true;
             return Err(error);
         }
@@ -1476,5 +1680,33 @@ render 1ms;
             };
             assert_eq!(feedback.current(), if field == 0 { 1.0 } else { 2.0 });
         }
+    }
+
+    #[test]
+    fn spec_4_11_failed_frame_rolls_back_store_and_preserves_prior_commit() {
+        let source = r#"
+let bank: Store<Sig, 1> = store_from_seq([0.1]);
+let counter = feedback(previous: U64, u64(0)) { previous + 0x1 };
+let changed = store_set(bank, u64(0), narrow_u64(counter));
+let checked = ensure(counter == 0x1);
+let out = store_get(bank, u64(0));
+render 0.125ms;
+"#;
+        let program = compile(source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("Store rollback source must compile");
+        let mut vm = Vm::new(&program.bytecode, VmConfig::default()).unwrap();
+        let error = vm
+            .render_into(&mut [0.0, 0.0])
+            .expect_err("the second frame must fail");
+        assert!(matches!(
+            error,
+            VmRuntimeError::CheckFailed {
+                sample_index: 1,
+                ..
+            }
+        ));
+        assert!(matches!(vm.stores[0][0], StoreValue::Audio(value) if value == 1.0));
     }
 }

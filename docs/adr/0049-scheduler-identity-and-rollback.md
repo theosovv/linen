@@ -1,6 +1,6 @@
 # 0049. Bounded scheduler, zero-based identity и first-touch rollback
 
-- Статус: принят; 8C.1 semantics и independent oracle завершены, production implementation не начата.
+- Статус: принят; production 8C.2 с Store rollback завершён, реализация scheduler не начата и назначена 8C.5.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.11, §6.2, §7.12, §9 (8C), §10; ADR 0021, 0029, 0038, 0046–0048, 0050.
 

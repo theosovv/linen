@@ -1,6 +1,6 @@
 # 0047. Compile-time generics, bounded values и fixed logical layout
 
-- Статус: принят; 8C.1 semantics и independent oracle завершены, production implementation не начата.
+- Статус: принят и реализован для production 8C.2; следующий production подэтап — 8C.3.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.9, §4.11, §5.10, §6.2, §9 (8C), §10; ADR 0019, 0023, 0030, 0038, 0046–0051.
 
@@ -103,4 +103,4 @@ Static descriptors, IDs и type metadata входят в executable metadata, а
 - Hand-written layouts для nested records/variants, padding, empty values, `Event`/`Timed` и cursor.
 - Zero/exact/over capacities и checked multiplication/addition около limits без giant allocations.
 - Static/runtime Seq elements, static Store initial, get/set/reset, bounds и duration/frame boundaries.
-- Generated monomorphization/layout cases в 8C.2; VM/safe/Cranelift resource parity в production подэтапах.
+- Generated monomorphization/layout cases и VM/safe/Cranelift resource parity реализованы и приняты в 8C.2: root debug/release по 683 tests, adapter по 32 tests, 0 failed/ignored.

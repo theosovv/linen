@@ -1,6 +1,6 @@
 # 0051. Source notes, position automation, trigger APIs и reset
 
-- Статус: принят; 8C.1 semantics и independent oracle завершены, production stdlib implementation не начата.
+- Статус: принят; production 8C.2 завершён, реализация notes/automation/reset не начата и назначена 8C.6–8C.7.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.10, §4.11, §7.12, §9 (8C); ADR 0018, 0041, 0045–0050.
 

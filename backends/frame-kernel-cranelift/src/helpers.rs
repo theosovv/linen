@@ -2,13 +2,16 @@ use std::ffi::c_void;
 
 use linen::bytecode::StateId;
 use linen::ir::StateGroupId;
-use linen::kernel::{KernelRuntimeError, KernelState, OperationId, ScalarValue};
+use linen::kernel::{KernelRuntimeError, KernelState, OperationId, ScalarValue, StoreOperation};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Failure {
     pub code: u32,
     pub operation: u64,
     pub state: u64,
+    pub store: u64,
+    pub capacity: u64,
+    pub index: u64,
 }
 
 pub(crate) struct FrameContext {
@@ -52,6 +55,13 @@ impl FrameContext {
                 operation,
                 sample_index,
             },
+            7 => KernelRuntimeError::BoundsCheckFailed {
+                operation,
+                store: (failure.store != u64::MAX).then_some(failure.store as usize),
+                capacity: failure.capacity,
+                index: failure.index,
+                sample_index,
+            },
             _ => panic!("generated failure code must be known"),
         }
     }
@@ -73,6 +83,9 @@ unsafe extern "C" fn record_failure(pointer: *mut c_void, code: u32, operation: 
             code,
             operation,
             state,
+            store: u64::MAX,
+            capacity: 0,
+            index: 0,
         });
     }
 }
@@ -331,6 +344,9 @@ unsafe extern "C" fn group_commit(
                 code: 3,
                 operation: operation.index() as u64,
                 state: state.index() as u64,
+                store: u64::MAX,
+                capacity: 0,
+                index: 0,
             });
             3
         }
@@ -350,6 +366,181 @@ unsafe extern "C" fn write_output(
     match unsafe { state(pointer) }.write_output(frame as usize, left, right, sample_index) {
         Ok(()) => 0,
         Err(_) => 4,
+    }
+}
+
+unsafe fn record_bounds_failure(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    capacity: u64,
+    index: u64,
+) {
+    let context = unsafe { self::context(pointer) };
+    if context.failure.is_none() {
+        context.failure = Some(Failure {
+            code: 7,
+            operation,
+            state: store,
+            store,
+            capacity,
+            index,
+        });
+    }
+}
+
+unsafe extern "C" fn bounds_check(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    index: u64,
+    capacity: u64,
+) -> u32 {
+    if index >= capacity {
+        unsafe { record_bounds_failure(pointer, operation, store, capacity, index) };
+        7
+    } else {
+        0
+    }
+}
+
+macro_rules! store_helpers {
+    ($get:ident, $set:ident, $ty:ty, $variant:ident) => {
+        unsafe extern "C" fn $get(
+            pointer: *mut c_void,
+            operation: u64,
+            store: u64,
+            index: u64,
+            leaf: u64,
+            capacity: u64,
+            leaves_per_element: u64,
+            sample_index: u64,
+            output: *mut $ty,
+        ) -> u32 {
+            let result = unsafe { state(pointer) }.store_get(
+                StoreOperation {
+                    operation: OperationId::new(operation as usize),
+                    store: store as usize,
+                    index,
+                    capacity,
+                    leaves_per_element: leaves_per_element as usize,
+                    sample_index,
+                },
+                leaf as usize,
+            );
+            match result {
+                Ok(ScalarValue::$variant(value)) => {
+                    unsafe { *output = value };
+                    0
+                }
+                Ok(_) => panic!("verified StoreGet type must match"),
+                Err(_) => {
+                    unsafe { record_bounds_failure(pointer, operation, store, capacity, index) };
+                    7
+                }
+            }
+        }
+
+        unsafe extern "C" fn $set(
+            pointer: *mut c_void,
+            operation: u64,
+            store: u64,
+            index: u64,
+            leaf: u64,
+            capacity: u64,
+            leaves_per_element: u64,
+            value: $ty,
+            sample_index: u64,
+        ) -> u32 {
+            let result = unsafe { state(pointer) }.store_set(
+                StoreOperation {
+                    operation: OperationId::new(operation as usize),
+                    store: store as usize,
+                    index,
+                    capacity,
+                    leaves_per_element: leaves_per_element as usize,
+                    sample_index,
+                },
+                leaf as usize,
+                ScalarValue::$variant(value),
+            );
+            if result.is_err() {
+                unsafe { record_bounds_failure(pointer, operation, store, capacity, index) };
+                7
+            } else {
+                0
+            }
+        }
+    };
+}
+
+store_helpers!(store_get32, store_set32, f32, F32);
+store_helpers!(store_get64, store_set64, f64, F64);
+store_helpers!(store_get_u64, store_set_u64, u64, U64);
+
+unsafe extern "C" fn store_get_bool(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    index: u64,
+    leaf: u64,
+    capacity: u64,
+    leaves_per_element: u64,
+    sample_index: u64,
+    output: *mut u8,
+) -> u32 {
+    let result = unsafe { state(pointer) }.store_get(
+        StoreOperation {
+            operation: OperationId::new(operation as usize),
+            store: store as usize,
+            index,
+            capacity,
+            leaves_per_element: leaves_per_element as usize,
+            sample_index,
+        },
+        leaf as usize,
+    );
+    match result {
+        Ok(ScalarValue::Bool(value)) => {
+            unsafe { *output = u8::from(value) };
+            0
+        }
+        Ok(_) => panic!("verified StoreGet type must match"),
+        Err(_) => {
+            unsafe { record_bounds_failure(pointer, operation, store, capacity, index) };
+            7
+        }
+    }
+}
+
+unsafe extern "C" fn store_set_bool(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    index: u64,
+    leaf: u64,
+    capacity: u64,
+    leaves_per_element: u64,
+    value: u8,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.store_set(
+        StoreOperation {
+            operation: OperationId::new(operation as usize),
+            store: store as usize,
+            index,
+            capacity,
+            leaves_per_element: leaves_per_element as usize,
+            sample_index,
+        },
+        leaf as usize,
+        ScalarValue::Bool(value != 0),
+    );
+    if result.is_err() {
+        unsafe { record_bounds_failure(pointer, operation, store, capacity, index) };
+        7
+    } else {
+        0
     }
 }
 
@@ -379,5 +570,14 @@ pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
         .symbol("linen_group_stage_bool", group_stage_bool as *const u8)
         .symbol("linen_group_commit", group_commit as *const u8)
         .symbol("linen_write_output", write_output as *const u8)
+        .symbol("linen_bounds_check", bounds_check as *const u8)
+        .symbol("linen_store_get32", store_get32 as *const u8)
+        .symbol("linen_store_get64", store_get64 as *const u8)
+        .symbol("linen_store_get_u64", store_get_u64 as *const u8)
+        .symbol("linen_store_get_bool", store_get_bool as *const u8)
+        .symbol("linen_store_set32", store_set32 as *const u8)
+        .symbol("linen_store_set64", store_set64 as *const u8)
+        .symbol("linen_store_set_u64", store_set_u64 as *const u8)
+        .symbol("linen_store_set_bool", store_set_bool as *const u8)
         .symbol("linen_record_failure", record_failure as *const u8);
 }

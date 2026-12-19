@@ -3,8 +3,10 @@ use std::collections::BTreeMap;
 use crate::source::SourceSpan;
 
 use super::{
-    BindingId, ExportedSymbol, FieldId, FunctionId, Type, TypeId, TypedFieldDecl, TypedTypeDecl,
-    TypedVariantDecl, VariantId,
+    BindingId, ConstParameterId, ContainerType, ContainerTypeId, ExportedSymbol, FieldId,
+    FunctionId, OptionType, OptionTypeId, StreamId, TimedType, TimedTypeId, Type, TypeId,
+    TypeParameterId, TypedFieldDecl, TypedGenericParameter, TypedTypeDecl, TypedVariantDecl,
+    VariantId,
 };
 
 #[derive(Clone, Debug)]
@@ -19,6 +21,8 @@ pub struct Scopes {
     functions: BTreeMap<String, FunctionId>,
     types: BTreeMap<String, TypeId>,
     variants: BTreeMap<String, VariantId>,
+    type_parameters: Vec<BTreeMap<String, TypeParameterId>>,
+    const_parameters: Vec<BTreeMap<String, ConstParameterId>>,
     namespaces: BTreeMap<String, Namespace>,
 }
 
@@ -29,6 +33,8 @@ impl Scopes {
             functions: BTreeMap::new(),
             types: BTreeMap::new(),
             variants: BTreeMap::new(),
+            type_parameters: vec![BTreeMap::new()],
+            const_parameters: vec![BTreeMap::new()],
             namespaces: BTreeMap::new(),
         }
     }
@@ -79,6 +85,44 @@ impl Scopes {
         debug_assert!(previous.is_none(), "duplicate variants are diagnosed first");
     }
 
+    pub fn lookup_type_parameter(&self, name: &str) -> Option<TypeParameterId> {
+        self.type_parameters
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+    }
+
+    pub fn define_type_parameter(&mut self, name: impl Into<String>, id: TypeParameterId) {
+        let previous = self
+            .type_parameters
+            .last_mut()
+            .expect("Scopes always contain a root type-parameter scope")
+            .insert(name.into(), id);
+        debug_assert!(
+            previous.is_none(),
+            "duplicate generic parameters are diagnosed first"
+        );
+    }
+
+    pub fn lookup_const_parameter(&self, name: &str) -> Option<ConstParameterId> {
+        self.const_parameters
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+    }
+
+    pub fn define_const_parameter(&mut self, name: impl Into<String>, id: ConstParameterId) {
+        let previous = self
+            .const_parameters
+            .last_mut()
+            .expect("Scopes always contain a root const-parameter scope")
+            .insert(name.into(), id);
+        debug_assert!(
+            previous.is_none(),
+            "duplicate generic parameters are diagnosed first"
+        );
+    }
+
     pub(crate) fn define_namespace(&mut self, name: String, namespace: Namespace) {
         let previous = self.namespaces.insert(name, namespace);
         debug_assert!(previous.is_none(), "duplicate aliases are diagnosed first");
@@ -99,11 +143,15 @@ impl Scopes {
 
     pub fn push_scope(&mut self) {
         self.values.push(BTreeMap::new());
+        self.type_parameters.push(BTreeMap::new());
+        self.const_parameters.push(BTreeMap::new());
     }
 
     pub fn pop_scope(&mut self) {
         assert!(self.values.len() > 1, "the root scope cannot be popped");
         self.values.pop();
+        self.type_parameters.pop();
+        self.const_parameters.pop();
     }
 }
 
@@ -125,6 +173,7 @@ pub struct BindingSymbol {
 pub struct FunctionSymbol {
     pub id: FunctionId,
     pub name: String,
+    pub generic_parameters: Vec<TypedGenericParameter>,
     pub parameter_types: Vec<Type>,
     pub parameter_spans: Vec<SourceSpan>,
     pub result: Type,
@@ -138,6 +187,29 @@ pub struct SymbolStorage {
     types: Vec<TypedTypeDecl>,
     variants: Vec<TypedVariantDecl>,
     fields: Vec<TypedFieldDecl>,
+    sequences: Vec<ContainerType>,
+    stores: Vec<ContainerType>,
+    event_batches: Vec<ContainerType>,
+    timed: Vec<TimedType>,
+    options: Vec<OptionType>,
+    type_parameter_count: usize,
+    const_parameter_count: usize,
+    stream_count: usize,
+}
+
+fn intern_container(
+    definitions: &mut Vec<ContainerType>,
+    definition: ContainerType,
+) -> ContainerTypeId {
+    if let Some(index) = definitions
+        .iter()
+        .position(|candidate| *candidate == definition)
+    {
+        return ContainerTypeId::new(index);
+    }
+    let id = ContainerTypeId::new(definitions.len());
+    definitions.push(definition);
+    id
 }
 
 impl SymbolStorage {
@@ -148,6 +220,14 @@ impl SymbolStorage {
             types: Vec::new(),
             variants: Vec::new(),
             fields: Vec::new(),
+            sequences: Vec::new(),
+            stores: Vec::new(),
+            event_batches: Vec::new(),
+            timed: Vec::new(),
+            options: Vec::new(),
+            type_parameter_count: 0,
+            const_parameter_count: 0,
+            stream_count: 0,
         }
     }
 
@@ -197,6 +277,11 @@ impl SymbolStorage {
             && self.types.is_empty()
             && self.variants.is_empty()
             && self.fields.is_empty()
+            && self.sequences.is_empty()
+            && self.stores.is_empty()
+            && self.event_batches.is_empty()
+            && self.timed.is_empty()
+            && self.options.is_empty()
     }
 
     pub(crate) fn clear(&mut self) {
@@ -205,6 +290,87 @@ impl SymbolStorage {
         self.types.clear();
         self.variants.clear();
         self.fields.clear();
+        self.sequences.clear();
+        self.stores.clear();
+        self.event_batches.clear();
+        self.timed.clear();
+        self.options.clear();
+        self.type_parameter_count = 0;
+        self.const_parameter_count = 0;
+        self.stream_count = 0;
+    }
+
+    pub fn define_type_parameter(&mut self) -> TypeParameterId {
+        let id = TypeParameterId::new(self.type_parameter_count);
+        self.type_parameter_count += 1;
+        id
+    }
+
+    pub fn define_const_parameter(&mut self) -> ConstParameterId {
+        let id = ConstParameterId::new(self.const_parameter_count);
+        self.const_parameter_count += 1;
+        id
+    }
+
+    pub fn define_stream(&mut self) -> StreamId {
+        let id = StreamId::new(self.stream_count);
+        self.stream_count += 1;
+        id
+    }
+
+    pub fn intern_sequence(&mut self, definition: ContainerType) -> ContainerTypeId {
+        intern_container(&mut self.sequences, definition)
+    }
+
+    pub fn intern_store(&mut self, definition: ContainerType) -> ContainerTypeId {
+        intern_container(&mut self.stores, definition)
+    }
+
+    pub fn intern_events(&mut self, definition: ContainerType) -> ContainerTypeId {
+        intern_container(&mut self.event_batches, definition)
+    }
+
+    pub fn intern_timed(&mut self, definition: TimedType) -> TimedTypeId {
+        if let Some(index) = self
+            .timed
+            .iter()
+            .position(|candidate| *candidate == definition)
+        {
+            return TimedTypeId::new(index);
+        }
+        let id = TimedTypeId::new(self.timed.len());
+        self.timed.push(definition);
+        id
+    }
+
+    pub fn intern_option(&mut self, definition: OptionType) -> OptionTypeId {
+        if let Some(index) = self
+            .options
+            .iter()
+            .position(|candidate| *candidate == definition)
+        {
+            return OptionTypeId::new(index);
+        }
+        let id = OptionTypeId::new(self.options.len());
+        self.options.push(definition);
+        id
+    }
+
+    pub fn container(&self, ty: Type) -> Option<ContainerType> {
+        match ty {
+            Type::Seq(id) => self.sequences.get(id.index()).copied(),
+            Type::Store(id) => self.stores.get(id.index()).copied(),
+            Type::Events(id) => self.event_batches.get(id.index()).copied(),
+            _ => None,
+        }
+    }
+
+    pub fn timed(&self, id: TimedTypeId) -> Option<TimedType> {
+        self.timed.get(id.index()).copied()
+    }
+
+    pub fn option(&self, id: OptionTypeId) -> Option<OptionType> {
+        self.options.get(id.index()).copied()
     }
 
     pub fn define(&mut self, name: impl Into<String>, ty: Type, span: SourceSpan) -> BindingId {
@@ -226,6 +392,25 @@ impl SymbolStorage {
         result: Type,
         span: SourceSpan,
     ) -> FunctionId {
+        self.define_function_with_generics(
+            name,
+            Vec::new(),
+            parameter_types,
+            parameter_spans,
+            result,
+            span,
+        )
+    }
+
+    pub fn define_function_with_generics(
+        &mut self,
+        name: impl Into<String>,
+        generic_parameters: Vec<TypedGenericParameter>,
+        parameter_types: Vec<Type>,
+        parameter_spans: Vec<SourceSpan>,
+        result: Type,
+        span: SourceSpan,
+    ) -> FunctionId {
         assert_eq!(
             parameter_types.len(),
             parameter_spans.len(),
@@ -236,6 +421,7 @@ impl SymbolStorage {
         self.functions.push(FunctionSymbol {
             id,
             name: name.into(),
+            generic_parameters,
             parameter_types,
             parameter_spans,
             result,

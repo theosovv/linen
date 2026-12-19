@@ -82,6 +82,8 @@ fn stereo_parts(frames: u64) -> (TypedProgram, Graph) {
         roots: vec![NodeId::new(4)],
         output: NodeId::new(4),
         render_samples: frames,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     };
     (typed, graph)
 }
@@ -341,6 +343,8 @@ fn adr_0014_production_pan_matches_reference_and_checks_position() {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 0,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(5),
             right: AudioRegister::new(6),

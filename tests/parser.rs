@@ -63,12 +63,33 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
     assert_eq!(expression.span.source(), source);
 
     match &expression.kind {
-        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::U64(_) => {}
+        ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::U64(_) | ExprKind::Duration(_) => {}
         ExprKind::Identifier(identifier) => assert_eq!(identifier.span.source(), source),
         ExprKind::Call { callee, arguments } => {
             assert_eq!(callee.span.source(), source);
             for argument in arguments {
                 assert_expression_source(argument, source);
+            }
+        }
+        ExprKind::GenericCall {
+            callee,
+            generic_arguments,
+            arguments,
+        } => {
+            assert_eq!(callee.span.source(), source);
+            for argument in generic_arguments {
+                assert_eq!(argument.span.source(), source);
+                if let linen::syntax::TypeArgumentKind::Value(value) = &argument.kind {
+                    assert_expression_source(value, source);
+                }
+            }
+            for argument in arguments {
+                assert_expression_source(argument, source);
+            }
+        }
+        ExprKind::Sequence(elements) => {
+            for element in elements {
+                assert_expression_source(element, source);
             }
         }
         ExprKind::Unary { operand, .. } => assert_expression_source(operand, source),
@@ -775,6 +796,11 @@ fn spec_4_6_structured_ast_spans_keep_a_nondefault_source_id() {
             }
             linen::syntax::TopDecl::Function(function) => {
                 assert_expression_source(&function.body, source_id);
+            }
+            linen::syntax::TopDecl::Event(declaration) => {
+                assert_eq!(declaration.name.span.source(), source_id);
+                assert_eq!(declaration.annotation.span.source(), source_id);
+                assert_eq!(declaration.span.source(), source_id);
             }
         }
     }

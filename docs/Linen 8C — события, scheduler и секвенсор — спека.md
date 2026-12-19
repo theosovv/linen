@@ -2,13 +2,13 @@
 
 > Детальный architectural contract расширенного 8C. Единый нормативный источник правды для языка, diagnostics, execution и roadmap — корневой `SPEC.md`. Этот документ фиксирует согласованную с пользователем целевую архитектуру и декомпозицию; перенос деталей в `SPEC.md` и detailed ADR выполняется при старте соответствующего 8C.x. До отдельной задачи и точного allowlist документ не разрешает production-изменения.
 
-- Версия документа: 0.3.
-- Дата: 2026-12-18.
+- Версия документа: 0.4.
+- Дата: 2026-12-19.
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
-- Текущая нормативная редакция: `SPEC.md` 0.32.0 и ADR 0046–0051.
-- Baseline implementation: 8A и 8B завершены; события отсутствуют.
-- Статус: 8C.1 semantics и independent oracle завершены; production implementation не начата. Следующий production подэтап — 8C.2.
+- Текущая нормативная редакция: `SPEC.md` 0.33.0 и ADR 0046–0047.
+- Baseline implementation: 8A, 8B и production 8C.2 завершены; host events и scheduler отсутствуют.
+- Статус: 8C.1 semantics/oracle и production 8C.2 завершены. Следующий production подэтап — 8C.3.
 
 ## 1. Зафиксированные решения
 

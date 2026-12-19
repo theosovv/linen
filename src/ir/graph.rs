@@ -177,6 +177,21 @@ pub enum NodeOp {
         outputs: Vec<NodeId>,
     },
     Ensure(NodeId),
+    BoundsCheck {
+        index: NodeId,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        store: usize,
+        index: NodeId,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: NodeId,
+        values: Vec<NodeId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,16 +230,18 @@ impl NodeOp {
             | Self::Mul(..)
             | Self::Div(..)
             | Self::Stereo(..) => OptimizationClass::Pure,
-            Self::EnsureFinite(_) | Self::PhaseStep(_) | Self::Ensure(_) => {
-                OptimizationClass::Checked
-            }
-            Self::Phase(_) => OptimizationClass::Stateful,
+            Self::EnsureFinite(_)
+            | Self::PhaseStep(_)
+            | Self::Ensure(_)
+            | Self::BoundsCheck { .. } => OptimizationClass::Checked,
+            Self::Phase(_) | Self::StoreGet { .. } => OptimizationClass::Stateful,
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
             }
             Self::FeedbackWrite { .. }
             | Self::FeedbackGroupWrite { .. }
-            | Self::FeedbackGroupCommit { .. } => OptimizationClass::StateMutation,
+            | Self::FeedbackGroupCommit { .. }
+            | Self::StoreSet { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -298,7 +315,7 @@ impl NodeOp {
                 wide
             }
             Self::Narrow(_) | Self::NarrowU64(_) => audio,
-            Self::U64FromFloat(_) | Self::WordBinary { .. } => word,
+            Self::U64FromFloat(_) | Self::WordBinary { .. } | Self::BoundsCheck { .. } => word,
             Self::EnsureFinite(_)
             | Self::Sin(_)
             | Self::Cos(_)
@@ -347,6 +364,8 @@ impl NodeOp {
                 for_result(1, state_bytes)
             }
             Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
+            Self::StoreGet { .. } => for_result(0, 0),
+            Self::StoreSet { .. } => for_result(0, 0),
         };
         let capability = match self {
             Self::Stereo(..) => RuntimeCapability::Multichannel,
@@ -368,11 +387,21 @@ impl NodeOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct StoreDescriptor {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<ValueType>,
+    pub initial: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub roots: Vec<NodeId>,
     pub output: NodeId,
     pub render_samples: u64,
+    pub stores: Vec<StoreDescriptor>,
+    pub event_memory_bytes: usize,
 }
 
 pub(crate) fn const_float_value(nodes: &[Node], id: NodeId) -> Option<f64> {

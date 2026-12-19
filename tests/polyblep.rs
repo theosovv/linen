@@ -492,6 +492,8 @@ fn adr_0016_general_phase_accepts_a_scalar_frequency_operand() {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(1)),
         debug_origins: None,
     };

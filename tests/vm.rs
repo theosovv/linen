@@ -26,6 +26,8 @@ fn bytecode(
         word_register_count: 0,
         predicate_register_count: 0,
         state_count,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(output)),
         debug_origins: None,
     }

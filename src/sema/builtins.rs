@@ -44,6 +44,7 @@ pub struct ResourceModel {
 pub struct BuiltinDescriptor {
     pub id: BuiltinId,
     pub name: &'static str,
+    pub generic: bool,
     pub signature: BuiltinSignature,
     pub purity: Purity,
     pub determinism: Determinism,
@@ -106,6 +107,24 @@ const PREDICATE_RESOURCE: ResourceModel = ResourceModel {
     ..NO_RESOURCES
 };
 
+const fn bounded_builtin(id: BuiltinId, name: &'static str) -> BuiltinDescriptor {
+    BuiltinDescriptor {
+        id,
+        name,
+        generic: true,
+        signature: BuiltinSignature {
+            parameters: &[],
+            result: Type::Bool,
+        },
+        purity: Purity::NoSideEffects,
+        determinism: Determinism::Deterministic,
+        statefulness: Statefulness::Stateless,
+        capability: RuntimeCapability::CoreAudio,
+        resources: NO_RESOURCES,
+        documentation_name: name,
+    }
+}
+
 const fn stage7g_builtin(
     id: BuiltinId,
     name: &'static str,
@@ -117,6 +136,7 @@ const fn stage7g_builtin(
     BuiltinDescriptor {
         id,
         name,
+        generic: false,
         signature: BuiltinSignature { parameters, result },
         purity: Purity::NoSideEffects,
         determinism: Determinism::Deterministic,
@@ -127,10 +147,11 @@ const fn stage7g_builtin(
     }
 }
 
-pub static BUILTINS: [BuiltinDescriptor; 28] = [
+pub static BUILTINS: [BuiltinDescriptor; 33] = [
     BuiltinDescriptor {
         id: BuiltinId::STEREO,
         name: "stereo",
+        generic: false,
         signature: BuiltinSignature {
             parameters: &[Type::Sig, Type::Sig],
             result: Type::Stereo,
@@ -145,6 +166,7 @@ pub static BUILTINS: [BuiltinDescriptor; 28] = [
     BuiltinDescriptor {
         id: BuiltinId::DELAY,
         name: "delay",
+        generic: false,
         signature: BuiltinSignature {
             parameters: &[Type::Sig, Type::Float],
             result: Type::Sig,
@@ -364,6 +386,11 @@ pub static BUILTINS: [BuiltinDescriptor; 28] = [
         Statefulness::Stateless,
         PREDICATE_RESOURCE,
     ),
+    bounded_builtin(BuiltinId::SEQ_GET, "seq_get"),
+    bounded_builtin(BuiltinId::STORE_FROM_SEQ, "store_from_seq"),
+    bounded_builtin(BuiltinId::STORE_GET, "store_get"),
+    bounded_builtin(BuiltinId::STORE_SET, "store_set"),
+    bounded_builtin(BuiltinId::AT, "at"),
 ];
 
 pub fn builtin_descriptor(id: BuiltinId) -> Option<&'static BuiltinDescriptor> {

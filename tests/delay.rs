@@ -44,6 +44,8 @@ fn delay_bytecode(frames: usize) -> Bytecode {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(2)),
         debug_origins: None,
     }

@@ -141,6 +141,8 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::BinaryWideMath { .. }
             | Instruction::SelectWide { .. }
             | Instruction::SelectWord { .. }
+            | Instruction::SelectPredicate { .. }
+            | Instruction::BoundsCheck { .. }
             | Instruction::NegWide { .. }
             | Instruction::BinaryWide { .. }
             | Instruction::NegWord { .. }
@@ -152,8 +154,13 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWideWrite { .. }
             | Instruction::FeedbackWordRead { .. }
             | Instruction::FeedbackWordWrite { .. } => {}
-            Instruction::FeedbackGroupRead { dst, .. } => {
+            Instruction::FeedbackGroupRead { dst, .. } | Instruction::StoreGet { dst, .. } => {
                 define_group_dst(&mut lifetimes, *dst, index);
+            }
+            Instruction::StoreSet { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
             }
             Instruction::FeedbackGroupWrite { dst, value, .. } => {
                 read_feedback_operand(&mut lifetimes, *value, index);
@@ -370,6 +377,29 @@ fn remap_instruction(
             outputs: outputs
                 .iter()
                 .map(|output| feedback_operand(*output))
+                .collect(),
+        },
+        Instruction::StoreGet {
+            dst,
+            store,
+            index,
+            leaf,
+        } => Instruction::StoreGet {
+            dst: group_dst(*dst),
+            store: *store,
+            index: *index,
+            leaf: *leaf,
+        },
+        Instruction::StoreSet {
+            store,
+            index,
+            values,
+        } => Instruction::StoreSet {
+            store: *store,
+            index: *index,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
                 .collect(),
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::{
     module::{ModuleId, ModulePath},
     source::{SourceId, SourceSpan},
-    syntax::{BinaryOp, DurationLiteral, Identifier, TypeAnnotation, UnaryOp},
+    syntax::{BinaryOp, DurationLiteral, EventDirection, Identifier, TypeAnnotation, UnaryOp},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,7 +15,20 @@ pub enum EvalScalar {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EvalValue {
     Scalar(EvalScalar),
+    RuntimeVariant,
     U64(u64),
+    Sig(f32),
+    Sig64(f64),
+    Bool(bool),
+    Sequence(Vec<Option<EvalValue>>),
+    Timed {
+        at: u64,
+        payload: Box<Option<EvalValue>>,
+    },
+    Option {
+        some: bool,
+        payload: Box<Option<EvalValue>>,
+    },
     Record {
         record: TypeId,
         fields: Vec<(FieldId, Option<EvalValue>)>,
@@ -58,9 +71,145 @@ pub enum Type {
     Sig64,
     U64,
     Bool,
+    EventId,
     Stereo,
     Record(TypeId),
     Variant(TypeId),
+    Parameter(TypeParameterId),
+    Seq(ContainerTypeId),
+    Store(ContainerTypeId),
+    Events(ContainerTypeId),
+    Timed(TimedTypeId),
+    Option(OptionTypeId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TypeParameterId(usize);
+
+impl TypeParameterId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ConstParameterId(usize);
+
+impl ConstParameterId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ContainerTypeId(usize);
+
+impl ContainerTypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TimedTypeId(usize);
+
+impl TimedTypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct OptionTypeId(usize);
+
+impl OptionTypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConstArgument {
+    Value(u64),
+    Parameter(ConstParameterId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GenericArgument {
+    Type(Type),
+    Const(ConstArgument),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypedGenericParameter {
+    Type {
+        id: TypeParameterId,
+        name: Identifier,
+        span: SourceSpan,
+    },
+    Const {
+        id: ConstParameterId,
+        name: Identifier,
+        span: SourceSpan,
+    },
+}
+
+impl TypedGenericParameter {
+    pub const fn argument(&self) -> GenericArgument {
+        match self {
+            Self::Type { id, .. } => GenericArgument::Type(Type::Parameter(*id)),
+            Self::Const { id, .. } => GenericArgument::Const(ConstArgument::Parameter(*id)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContainerType {
+    pub element: Type,
+    pub capacity: ConstArgument,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimedType {
+    pub payload: Type,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OptionType {
+    pub payload: Type,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct StreamId(usize);
+
+impl StreamId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -160,6 +309,11 @@ impl BuiltinId {
     pub const LAZY_SELECT64: Self = Self(25);
     pub const LAZY_SELECT_U64: Self = Self(26);
     pub const ENSURE: Self = Self(27);
+    pub const SEQ_GET: Self = Self(28);
+    pub const STORE_FROM_SEQ: Self = Self(29);
+    pub const STORE_GET: Self = Self(30);
+    pub const STORE_SET: Self = Self(31);
+    pub const AT: Self = Self(32);
 
     pub const fn index(self) -> usize {
         self.0
@@ -318,6 +472,17 @@ pub enum TypedTopDecl {
     Binding(TypedBinding),
     Function(TypedFunction),
     Type(TypedTypeDecl),
+    Event(TypedEventDecl),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedEventDecl {
+    pub id: StreamId,
+    pub direction: EventDirection,
+    pub name: Identifier,
+    pub annotation: TypeAnnotation,
+    pub ty: Type,
+    pub span: SourceSpan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,6 +498,7 @@ pub struct TypedBinding {
 pub struct TypedFunction {
     pub id: FunctionId,
     pub name: Identifier,
+    pub generic_parameters: Vec<TypedGenericParameter>,
     pub parameters: Vec<TypedParameter>,
     pub result: TypeAnnotation,
     pub body: TypedExpr,
@@ -409,6 +575,12 @@ pub enum TypedPatternKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TimedField {
+    At,
+    Payload,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypedExprKind {
     Number(f64),
@@ -428,6 +600,19 @@ pub enum TypedExprKind {
         callee: Identifier,
         arguments: Vec<TypedExpr>,
     },
+    GenericFunctionCall {
+        function: FunctionId,
+        callee: Identifier,
+        generic_arguments: Vec<GenericArgument>,
+        arguments: Vec<TypedExpr>,
+    },
+    Sequence(Vec<TypedExpr>),
+    At {
+        at: Box<TypedExpr>,
+        payload: Box<TypedExpr>,
+    },
+    OptionSome(Box<TypedExpr>),
+    OptionNone,
     Unary {
         operator: UnaryOp,
         operand: Box<TypedExpr>,
@@ -473,6 +658,11 @@ pub enum TypedExprKind {
     FieldAccess {
         target: Box<TypedExpr>,
         field: FieldId,
+        identifier: Identifier,
+    },
+    TimedFieldAccess {
+        target: Box<TypedExpr>,
+        field: TimedField,
         identifier: Identifier,
     },
     Match {

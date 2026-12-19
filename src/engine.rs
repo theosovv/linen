@@ -16,7 +16,7 @@ pub trait EngineExecutor: fmt::Debug + Send {
 
 #[derive(Debug)]
 enum Execution<'program> {
-    Reference(Vm<'program>),
+    Reference(Box<Vm<'program>>),
     Provided(Box<dyn EngineExecutor>),
 }
 
@@ -50,6 +50,7 @@ pub struct RenderConfig {
     pub max_output_seconds: u64,
     pub max_delay_buffer_bytes: usize,
     pub max_vm_memory_bytes: usize,
+    pub max_event_memory_bytes: usize,
 }
 
 impl RenderConfig {
@@ -72,6 +73,7 @@ impl Default for RenderConfig {
             max_output_seconds: 600,
             max_delay_buffer_bytes: 64 * 1024 * 1024,
             max_vm_memory_bytes: 64 * 1024 * 1024,
+            max_event_memory_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -110,6 +112,7 @@ pub struct EngineConfig {
     pub block_size: usize,
     pub max_delay_buffer_bytes: usize,
     pub max_vm_memory_bytes: usize,
+    pub max_event_memory_bytes: usize,
 }
 
 impl EngineConfig {
@@ -125,6 +128,7 @@ impl Default for EngineConfig {
             block_size: 128,
             max_delay_buffer_bytes: 64 * 1024 * 1024,
             max_vm_memory_bytes: 64 * 1024 * 1024,
+            max_event_memory_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -136,6 +140,7 @@ impl From<RenderConfig> for EngineConfig {
             block_size: config.block_size,
             max_delay_buffer_bytes: config.max_delay_buffer_bytes,
             max_vm_memory_bytes: config.max_vm_memory_bytes,
+            max_event_memory_bytes: config.max_event_memory_bytes,
         }
     }
 }
@@ -147,6 +152,7 @@ impl From<EngineConfig> for VmConfig {
             block_size: config.block_size,
             max_delay_buffer_bytes: config.max_delay_buffer_bytes,
             max_vm_memory_bytes: config.max_vm_memory_bytes,
+            max_event_memory_bytes: config.max_event_memory_bytes,
         }
     }
 }
@@ -298,7 +304,7 @@ impl<'program> Engine<'program> {
         let vm = Vm::new(&program.bytecode, config.into())?;
         Ok(Self {
             program,
-            execution: Execution::Reference(vm),
+            execution: Execution::Reference(Box::new(vm)),
             config,
         })
     }
@@ -354,7 +360,7 @@ impl OwnedEngine {
         let vm = Vm::new_owned(Arc::clone(&program), config.into())?;
         Ok(Self {
             program,
-            execution: Execution::Reference(vm),
+            execution: Execution::Reference(Box::new(vm)),
             config,
         })
     }

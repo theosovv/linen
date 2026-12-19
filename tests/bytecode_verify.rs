@@ -74,6 +74,8 @@ fn constant_program(span: SourceSpan) -> Bytecode {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 0,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(1)),
         debug_origins: Some(vec![origin(span), origin(span), origin(span)]),
     }
@@ -109,6 +111,8 @@ fn state_program(span: SourceSpan) -> Bytecode {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(2)),
         debug_origins: Some(vec![origin(span); 5]),
     }
@@ -286,6 +290,8 @@ fn spec_5_7_verifier_rejects_uninitialized_inputs() {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 0,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(1)),
         debug_origins: None,
     };

@@ -8,6 +8,7 @@ use crate::{
     SourceMap,
     bytecode::{
         FeedbackGroupField, FeedbackInitial, FeedbackOperand, Instruction, Operand, OutputLayout,
+        StoreValueType,
     },
     ir::{NodeOrigin, StateGroupId},
 };
@@ -91,6 +92,10 @@ pub enum BytecodeVerifyError {
     InvalidFeedbackGroup {
         instruction: usize,
         group: StateGroupId,
+    },
+    InvalidStore {
+        instruction: usize,
+        store: usize,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -377,6 +382,25 @@ fn check_group_dst(
     }
 }
 
+fn group_store_type(operand: GroupOperand) -> Option<StoreValueType> {
+    match operand {
+        GroupOperand::Audio(_) => Some(StoreValueType::Audio),
+        GroupOperand::Wide(_) => Some(StoreValueType::Wide),
+        GroupOperand::Word(_) => Some(StoreValueType::Word),
+        GroupOperand::Predicate(_) => Some(StoreValueType::Predicate),
+        GroupOperand::Scalar(_) => None,
+    }
+}
+
+fn feedback_store_type(operand: FeedbackOperand) -> StoreValueType {
+    match operand {
+        FeedbackOperand::Audio(_) => StoreValueType::Audio,
+        FeedbackOperand::Wide(_) => StoreValueType::Wide,
+        FeedbackOperand::Word(_) => StoreValueType::Word,
+        FeedbackOperand::Predicate(_) => StoreValueType::Predicate,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct FeedbackRegisters<'a> {
     scalar: &'a BTreeSet<usize>,
@@ -446,6 +470,7 @@ pub(crate) fn lazy_instruction_is_pure(instruction: &Instruction) -> bool {
             | Instruction::SelectWide { .. }
             | Instruction::SelectAudio { .. }
             | Instruction::SelectWord { .. }
+            | Instruction::SelectPredicate { .. }
             | Instruction::NegWide { .. }
             | Instruction::BinaryWide { .. }
             | Instruction::NegWord { .. }
@@ -563,6 +588,8 @@ fn verify_lazy_block(
         word_register_count: bytecode.word_register_count,
         predicate_register_count: bytecode.predicate_register_count,
         state_count: 0,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(output),
         debug_origins: None,
     };
@@ -596,15 +623,18 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         | Instruction::NegWord { dst, .. }
         | Instruction::BinaryWord { dst, .. }
         | Instruction::WordBinary { dst, .. }
-        | Instruction::SelectWord { dst, .. } => Some(GroupOperand::Word(*dst)),
+        | Instruction::SelectWord { dst, .. }
+        | Instruction::BoundsCheck { dst, .. } => Some(GroupOperand::Word(*dst)),
         Instruction::ConstPredicate { dst, .. }
         | Instruction::Ensure { dst, .. }
         | Instruction::CompareWide { dst, .. }
         | Instruction::CompareAudio { dst, .. }
-        | Instruction::CompareWord { dst, .. } => Some(GroupOperand::Predicate(*dst)),
+        | Instruction::CompareWord { dst, .. }
+        | Instruction::SelectPredicate { dst, .. } => Some(GroupOperand::Predicate(*dst)),
         Instruction::LazySelect { dst, .. } => Some(*dst),
         Instruction::FeedbackGroupRead { dst, .. }
-        | Instruction::FeedbackGroupWrite { dst, .. } => Some(*dst),
+        | Instruction::FeedbackGroupWrite { dst, .. }
+        | Instruction::StoreGet { dst, .. } => Some(*dst),
         _ => None,
     }
 }
@@ -666,6 +696,44 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     verify_with_initializers(bytecode, &RegisterInitialization::default())
 }
 
+fn verify_stores(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
+    for (store_index, store) in bytecode.stores.iter().enumerate() {
+        let expected = usize::try_from(store.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(store.leaves_per_element));
+        if store.leaves_per_element != store.leaf_types.len()
+            || expected != Some(store.initial.len())
+        {
+            return Err(BytecodeVerifyError::InvalidStore {
+                instruction: 0,
+                store: store_index,
+            });
+        }
+        for (leaf, initial) in store.initial.iter().enumerate() {
+            let ty = store.leaf_types[leaf % store.leaves_per_element.max(1)];
+            let type_matches = matches!(
+                (ty, initial),
+                (StoreValueType::Audio, FeedbackInitial::Audio(_))
+                    | (StoreValueType::Wide, FeedbackInitial::Wide(_))
+                    | (StoreValueType::Word, FeedbackInitial::Word(_))
+                    | (StoreValueType::Predicate, FeedbackInitial::Predicate(_))
+            );
+            let finite = match initial {
+                FeedbackInitial::Audio(value) => value.is_finite(),
+                FeedbackInitial::Wide(value) => value.is_finite(),
+                FeedbackInitial::Word(_) | FeedbackInitial::Predicate(_) => true,
+            };
+            if !type_matches || !finite {
+                return Err(BytecodeVerifyError::InvalidStore {
+                    instruction: 0,
+                    store: store_index,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn verify_with_initializers(
     bytecode: &Bytecode,
     initialization: &RegisterInitialization,
@@ -685,6 +753,7 @@ fn verify_with_initializers(
     let mut group_states = BTreeMap::new();
     let mut delay_buffer_bytes = 0_usize;
 
+    verify_stores(bytecode)?;
     check_output_registers(bytecode)?;
     check_final_output(bytecode)?;
 
@@ -1061,6 +1130,106 @@ fn verify_with_initializers(
                 check_word(bytecode, &word_initialized, instruction_index, *when_false)?;
                 word_initialized.insert(dst.index());
             }
+            Instruction::SelectPredicate {
+                condition,
+                dst,
+                when_true,
+                when_false,
+            } => {
+                check_predicate(
+                    bytecode,
+                    &predicate_initialized,
+                    instruction_index,
+                    *condition,
+                )?;
+                check_predicate_dst(bytecode, instruction_index, *dst)?;
+                check_predicate(
+                    bytecode,
+                    &predicate_initialized,
+                    instruction_index,
+                    *when_true,
+                )?;
+                check_predicate(
+                    bytecode,
+                    &predicate_initialized,
+                    instruction_index,
+                    *when_false,
+                )?;
+                predicate_initialized.insert(dst.index());
+            }
+            Instruction::BoundsCheck { dst, index, .. } => {
+                check_word_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *index)?;
+                word_initialized.insert(dst.index());
+            }
+            Instruction::StoreGet {
+                dst,
+                store,
+                index,
+                leaf,
+            } => {
+                let Some(descriptor) = bytecode.stores.get(*store) else {
+                    return Err(BytecodeVerifyError::InvalidStore {
+                        instruction: instruction_index,
+                        store: *store,
+                    });
+                };
+                check_group_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *index)?;
+                if descriptor.leaf_types.get(*leaf).copied() != group_store_type(*dst) {
+                    return Err(BytecodeVerifyError::InvalidStore {
+                        instruction: instruction_index,
+                        store: *store,
+                    });
+                }
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::StoreSet {
+                store,
+                index,
+                values,
+            } => {
+                let Some(descriptor) = bytecode.stores.get(*store) else {
+                    return Err(BytecodeVerifyError::InvalidStore {
+                        instruction: instruction_index,
+                        store: *store,
+                    });
+                };
+                check_word(bytecode, &word_initialized, instruction_index, *index)?;
+                if values.len() != descriptor.leaf_types.len() {
+                    return Err(BytecodeVerifyError::InvalidStore {
+                        instruction: instruction_index,
+                        store: *store,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    check_feedback_operand(
+                        bytecode,
+                        FeedbackRegisters {
+                            scalar: &scalar_initialized,
+                            audio: &audio_initialized,
+                            wide: &wide_initialized,
+                            word: &word_initialized,
+                            predicate: &predicate_initialized,
+                        },
+                        instruction_index,
+                        *value,
+                    )?;
+                    if feedback_store_type(*value) != *expected {
+                        return Err(BytecodeVerifyError::InvalidStore {
+                            instruction: instruction_index,
+                            store: *store,
+                        });
+                    }
+                }
+            }
             Instruction::NegWide { dst, src } => {
                 check_wide_dst(bytecode, instruction_index, *dst)?;
                 check_wide(bytecode, &wide_initialized, instruction_index, *src)?;
@@ -1209,7 +1378,7 @@ fn verify_with_initializers(
                 let finite = match initial {
                     FeedbackInitial::Audio(value) => value.is_finite(),
                     FeedbackInitial::Wide(value) => value.is_finite(),
-                    FeedbackInitial::Word(_) => true,
+                    FeedbackInitial::Word(_) | FeedbackInitial::Predicate(_) => true,
                 };
                 if !finite {
                     return Err(BytecodeVerifyError::NonFiniteFeedbackInitial {

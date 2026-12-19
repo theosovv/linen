@@ -657,6 +657,90 @@ impl Lower {
                     );
                     registers.word.insert(dst.index(), value);
                 }
+                Instruction::SelectPredicate {
+                    condition,
+                    dst,
+                    when_true,
+                    when_false,
+                } => {
+                    let value = self.select(
+                        block,
+                        source_instruction,
+                        origin,
+                        registers.predicate[&condition.index()],
+                        registers.predicate[&when_true.index()],
+                        registers.predicate[&when_false.index()],
+                    );
+                    registers.predicate.insert(dst.index(), value);
+                }
+                Instruction::BoundsCheck {
+                    dst,
+                    index,
+                    store,
+                    capacity,
+                } => {
+                    let value = self.alloc(ScalarType::U64);
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::BoundsCheck {
+                            dst: value,
+                            index: registers.word[&index.index()],
+                            store: *store,
+                            capacity: *capacity,
+                        },
+                    );
+                    registers.word.insert(dst.index(), value);
+                }
+                Instruction::StoreGet {
+                    dst,
+                    store,
+                    index,
+                    leaf,
+                } => {
+                    let value = self.alloc(group_operand_type(*dst));
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::StoreGet {
+                            dst: value,
+                            store: *store,
+                            index: registers.word[&index.index()],
+                            leaf: *leaf,
+                        },
+                    );
+                    registers.insert(*dst, value);
+                }
+                Instruction::StoreSet {
+                    store,
+                    index,
+                    values,
+                } => {
+                    let values = values
+                        .iter()
+                        .map(|value| {
+                            self.feedback_operand(
+                                block,
+                                source_instruction,
+                                origin,
+                                registers,
+                                *value,
+                            )
+                        })
+                        .collect();
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::StoreSet {
+                            store: *store,
+                            index: registers.word[&index.index()],
+                            values,
+                        },
+                    );
+                }
                 Instruction::NegWide { dst, src } => {
                     let src = registers.wide[&src.index()];
                     let value =
@@ -799,6 +883,9 @@ impl Lower {
                         }
                         FeedbackInitial::Wide(value) => (ScalarValue::F64(*value), ScalarType::F64),
                         FeedbackInitial::Word(value) => (ScalarValue::U64(*value), ScalarType::U64),
+                        FeedbackInitial::Predicate(_) => {
+                            panic!("verified group feedback cannot contain Bool")
+                        }
                     };
                     let value = self.alloc(ty);
                     self.set_state(*state, StateDescriptor::Feedback { initial });
@@ -1153,6 +1240,8 @@ impl FrameKernelIr {
             entry: BlockId::new(0),
             blocks: lower.blocks,
             states,
+            stores: bytecode.stores.clone(),
+            event_memory_bytes: bytecode.event_memory_bytes,
             output,
             source_instruction_count: bytecode.instructions.len(),
             source_instructions: lower.source_instructions,

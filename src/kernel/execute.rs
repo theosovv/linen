@@ -6,7 +6,7 @@ use crate::{
 
 use super::{
     BlockId, ConversionOp, FrameKernelIr, KernelCreateError, KernelOp, KernelState, OperationId,
-    ScalarValue, ValueId, verify,
+    ScalarValue, StoreOperation, ValueId, verify,
 };
 
 #[derive(Clone, Debug)]
@@ -112,11 +112,13 @@ where
         .ok_or(KernelRuntimeError::SampleIndexOverflow)?;
     let dispatch = (|| {
         for frame in 0..frames {
+            state.begin_frame();
             execute(state, frame, block_start + frame as u64)?;
         }
         Ok(())
     })();
     if let Err(error) = dispatch {
+        state.rollback_stores();
         state.poisoned = true;
         return Err(error);
     }
@@ -183,6 +185,19 @@ pub fn map_runtime_error(ir: &FrameKernelIr, error: super::KernelRuntimeError) -
             sample_index,
         } => VmRuntimeError::CheckFailed {
             instruction: instruction(operation),
+            sample_index,
+        },
+        KernelRuntimeError::BoundsCheckFailed {
+            operation,
+            store,
+            capacity,
+            index,
+            sample_index,
+        } => VmRuntimeError::BoundsCheckFailed {
+            instruction: instruction(operation),
+            store,
+            capacity,
+            index,
             sample_index,
         },
     }
@@ -426,6 +441,77 @@ fn execute_operation(
                 state.set_group_field(*group, index, value);
             }
             state.commit_group(operation, *group, sample_index)?;
+        }
+        KernelOp::BoundsCheck {
+            dst,
+            index,
+            store,
+            capacity,
+        } => {
+            let index = read_u64(state, *index);
+            if index >= *capacity {
+                return Err(KernelRuntimeError::BoundsCheckFailed {
+                    operation,
+                    store: *store,
+                    capacity: *capacity,
+                    index,
+                    sample_index,
+                });
+            }
+            state.write_value(*dst, ScalarValue::U64(index));
+        }
+        KernelOp::StoreGet {
+            dst,
+            store,
+            index,
+            leaf,
+        } => {
+            let index = read_u64(state, *index);
+            let descriptor = &ir.stores[*store];
+            let value = state.store_get(
+                StoreOperation {
+                    operation,
+                    store: *store,
+                    index,
+                    capacity: descriptor.capacity,
+                    leaves_per_element: descriptor.leaves_per_element,
+                    sample_index,
+                },
+                *leaf,
+            )?;
+            state.write_value(*dst, value);
+        }
+        KernelOp::StoreSet {
+            store,
+            index,
+            values,
+        } => {
+            let index = read_u64(state, *index);
+            let descriptor = &ir.stores[*store];
+            if index >= descriptor.capacity {
+                return Err(KernelRuntimeError::BoundsCheckFailed {
+                    operation,
+                    store: Some(*store),
+                    capacity: descriptor.capacity,
+                    index,
+                    sample_index,
+                });
+            }
+            for (leaf, value) in values.iter().enumerate() {
+                let value = state.read_value(*value);
+                state.store_set(
+                    StoreOperation {
+                        operation,
+                        store: *store,
+                        index,
+                        capacity: descriptor.capacity,
+                        leaves_per_element: descriptor.leaves_per_element,
+                        sample_index,
+                    },
+                    leaf,
+                    value,
+                )?;
+            }
         }
         KernelOp::SetOutput { src } => {
             let value = read_f32(state, *src);

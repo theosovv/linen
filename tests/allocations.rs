@@ -239,6 +239,8 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 0,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
             right: AudioRegister::new(5),
@@ -817,4 +819,23 @@ fn spec_10_1_stage8b_pm_render_and_reset_have_zero_steady_state_allocations() {
     exercise(&mut vm, &mut block).expect("the complete PM warm-up must succeed");
     let measurement = measure(|| exercise(&mut vm, &mut block));
     assert_zero_allocations("stage-8B PM", measurement);
+}
+
+#[test]
+fn spec_4_11_bounded_store_render_and_reset_have_zero_steady_state_allocations() {
+    let program = common::compile_program(
+        "let bank: Store<Sig, 3> = store_from_seq([0.1, 0.2, 0.3]);\nlet before = store_get(bank, u64(1));\nlet changed = store_set(bank, u64(1), 0.75);\nlet after = store_get(bank, u64(1));\nlet out = before + after * 0;\nrender 0.375ms;",
+        2,
+    );
+    let mut vm = create_vm(&program).expect("bounded VM creation must succeed");
+    let mut block = [0.0; 6];
+    let lengths = [2, 1, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("bounded warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("bounded Store render", measurement);
+    let measurement = measure(|| {
+        vm.reset();
+        Ok(())
+    });
+    assert_zero_allocations("bounded Store reset", measurement);
 }

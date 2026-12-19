@@ -236,6 +236,19 @@ fn render_from_options(options: OfflineOptions) -> ExitCode {
             eprintln!("error[E4002]: VM buffer sizes overflow usize");
             return ExitCode::from(2);
         }
+        (
+            Err(linen::RenderError::VmCreate(linen::vm::VmCreateError::EventMemoryLimit {
+                requested,
+                limit,
+            })),
+            _,
+        ) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!(
+                "error[E4013]: event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            return ExitCode::from(2);
+        }
         (Err(linen::RenderError::VmMemoryLimit { requested, limit }), _) => {
             let _ = fs::remove_file(&temporary_path);
             eprintln!(
@@ -666,6 +679,15 @@ fn engine_create_error(sources: &SourceMap, error: EngineCreateError) -> ExitCod
             eprintln!("error[E4002]: VM buffer sizes overflow usize");
             ExitCode::from(2)
         }
+        EngineCreateError::VmCreate(linen::vm::VmCreateError::EventMemoryLimit {
+            requested,
+            limit,
+        }) => {
+            eprintln!(
+                "error[E4013]: event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            ExitCode::from(2)
+        }
         EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {
             requested,
             limit,
@@ -863,6 +885,7 @@ impl OfflineOptions {
             max_output_seconds: max_seconds.unwrap_or(600),
             max_delay_buffer_bytes: 64 * 1024 * 1024,
             max_vm_memory_bytes: 64 * 1024 * 1024,
+            max_event_memory_bytes: 64 * 1024 * 1024,
         };
         config.validate().map_err(ArgumentError::Config)?;
 

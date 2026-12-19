@@ -244,7 +244,7 @@ fn config() -> VmConfig {
 }
 
 enum Runtime<'a> {
-    Vm(Vm<'a>),
+    Vm(Box<Vm<'a>>),
     Safe(Box<FrameKernel>),
     Compiled(Box<CompiledKernel>),
     Adapter(linen::Engine<'a>),
@@ -276,7 +276,7 @@ fn create_runtime<'a>(
     backend: Backend,
 ) -> Runtime<'a> {
     match backend {
-        Backend::Vm => Runtime::Vm(Vm::new(&program.bytecode, config()).unwrap()),
+        Backend::Vm => Runtime::Vm(Box::new(Vm::new(&program.bytecode, config()).unwrap())),
         Backend::Safe => Runtime::Safe(Box::new(FrameKernel::new(ir, config()).unwrap())),
         Backend::Compiled => {
             Runtime::Compiled(Box::new(CompiledKernel::new(ir, config()).unwrap()))

@@ -1,5 +1,5 @@
 use crate::{
-    bytecode::{BinaryOp, MinMaxOp, StateId, UnaryMathOp},
+    bytecode::{BinaryOp, BytecodeStore, MinMaxOp, StateId, UnaryMathOp},
     ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
 };
 
@@ -269,6 +269,23 @@ pub enum KernelOp {
         fields: Vec<KernelGroupField>,
         outputs: Vec<ValueId>,
     },
+    BoundsCheck {
+        dst: ValueId,
+        index: ValueId,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        dst: ValueId,
+        store: usize,
+        index: ValueId,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: ValueId,
+        values: Vec<ValueId>,
+    },
     SetOutput {
         src: ValueId,
     },
@@ -321,8 +338,11 @@ impl KernelOp {
             | Self::FeedbackWrite { dst, .. }
             | Self::FeedbackGroupRead { dst, .. }
             | Self::Ensure { dst, .. }
+            | Self::BoundsCheck { dst, .. }
+            | Self::StoreGet { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
+            | Self::StoreSet { .. }
             | Self::SetOutput { .. }
             | Self::SetStereoOutput { .. } => None,
         }
@@ -347,6 +367,8 @@ pub struct FrameKernelIr {
     pub entry: BlockId,
     pub blocks: Vec<KernelBlock>,
     pub states: Vec<StateDescriptor>,
+    pub stores: Vec<BytecodeStore>,
+    pub event_memory_bytes: usize,
     pub output: KernelOutput,
     pub source_instruction_count: usize,
     pub source_instructions: Vec<usize>,

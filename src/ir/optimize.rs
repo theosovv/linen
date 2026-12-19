@@ -71,6 +71,8 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
         | NodeOp::FeedbackRead { initial: input }
+        | NodeOp::BoundsCheck { index: input, .. }
+        | NodeOp::StoreGet { index: input, .. }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
@@ -91,6 +93,12 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         NodeOp::FeedbackGroupWrite { state, value, .. } => {
             visit(*state);
             visit(*value);
+        }
+        NodeOp::StoreSet { index, values, .. } => {
+            visit(*index);
+            for value in values {
+                visit(*value);
+            }
         }
         NodeOp::FeedbackGroupCommit {
             fields, outputs, ..
@@ -229,6 +237,32 @@ pub(crate) fn remap_op(
             state: remap(*state)?,
             value: remap(*value)?,
         },
+        NodeOp::BoundsCheck {
+            index,
+            store,
+            capacity,
+        } => NodeOp::BoundsCheck {
+            index: remap(*index)?,
+            store: *store,
+            capacity: *capacity,
+        },
+        NodeOp::StoreGet { store, index, leaf } => NodeOp::StoreGet {
+            store: *store,
+            index: remap(*index)?,
+            leaf: *leaf,
+        },
+        NodeOp::StoreSet {
+            store,
+            index,
+            values,
+        } => NodeOp::StoreSet {
+            store: *store,
+            index: remap(*index)?,
+            values: values
+                .iter()
+                .map(|value| remap(*value))
+                .collect::<Result<_, _>>()?,
+        },
         NodeOp::FeedbackGroupCommit {
             group,
             fields,
@@ -294,12 +328,35 @@ fn compact(graph: Graph) -> Result<Graph, IrVerifyError> {
     }
     let output =
         replacements[graph.output.index()].ok_or(IrVerifyError::UnknownOutput(graph.output))?;
+    let stores = graph
+        .stores
+        .into_iter()
+        .map(|store| {
+            Ok(super::StoreDescriptor {
+                capacity: store.capacity,
+                leaves_per_element: store.leaves_per_element,
+                leaf_types: store.leaf_types,
+                initial: store
+                    .initial
+                    .into_iter()
+                    .map(|initial| {
+                        replacements[initial.index()].ok_or(IrVerifyError::UnknownInput {
+                            node: output,
+                            input: initial,
+                        })
+                    })
+                    .collect::<Result<_, IrVerifyError>>()?,
+            })
+        })
+        .collect::<Result<_, IrVerifyError>>()?;
 
     Ok(Graph {
         nodes,
         roots,
         output,
         render_samples: graph.render_samples,
+        stores,
+        event_memory_bytes: graph.event_memory_bytes,
     })
 }
 
@@ -377,12 +434,28 @@ fn eliminate_common_subexpressions(graph: Graph) -> Result<Graph, IrVerifyError>
         .map(|root| replacements[root.index()])
         .collect();
     let output = replacements[graph.output.index()];
+    let stores = graph
+        .stores
+        .iter()
+        .map(|store| super::StoreDescriptor {
+            capacity: store.capacity,
+            leaves_per_element: store.leaves_per_element,
+            leaf_types: store.leaf_types.clone(),
+            initial: store
+                .initial
+                .iter()
+                .map(|initial| replacements[initial.index()])
+                .collect(),
+        })
+        .collect();
 
     compact(Graph {
         nodes,
         roots,
         output,
         render_samples: graph.render_samples,
+        stores,
+        event_memory_bytes: graph.event_memory_bytes,
     })
 }
 

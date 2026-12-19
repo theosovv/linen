@@ -51,13 +51,26 @@ fn source_for(kind: OscillatorKind, frequency: &str) -> String {
 
 #[test]
 fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
-    assert_eq!(BUILTINS.len(), 28);
+    assert_eq!(BUILTINS.len(), 33);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);
         assert!(names.insert(descriptor.name));
         assert_eq!(descriptor.documentation_name, descriptor.name);
         assert_eq!(builtin_descriptor(descriptor.id), Some(descriptor));
+        assert_eq!(
+            descriptor.generic,
+            matches!(
+                descriptor.name,
+                "seq_get" | "store_from_seq" | "store_get" | "store_set" | "at"
+            )
+        );
+    }
+    for bounded in ["seq_get", "store_from_seq", "store_get", "store_set", "at"] {
+        assert!(
+            names.contains(bounded),
+            "missing bounded primitive {bounded}"
+        );
     }
     for removed in [
         "sine",
@@ -374,6 +387,8 @@ fn adr_0013_general_phase_ir_codegen_verifiers_and_resources_are_explicit() {
         roots: vec![NodeId::new(3)],
         output: NodeId::new(3),
         render_samples: 8,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     };
     verify_ir(&graph, &sources).unwrap();
     let phase = NodeOp::Phase(NodeId::new(1));

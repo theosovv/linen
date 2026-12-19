@@ -18,6 +18,7 @@ pub fn config(program: &CompiledProgram) -> VmConfig {
         block_size: program.config.block_size,
         max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
         max_vm_memory_bytes: program.config.max_vm_memory_bytes,
+        max_event_memory_bytes: program.config.max_event_memory_bytes,
     }
 }
 

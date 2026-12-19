@@ -43,6 +43,15 @@ struct Helpers {
     group_stage_bool: FuncId,
     group_commit: FuncId,
     write_output: FuncId,
+    bounds_check: FuncId,
+    store_get32: FuncId,
+    store_get64: FuncId,
+    store_get_u64: FuncId,
+    store_get_bool: FuncId,
+    store_set32: FuncId,
+    store_set64: FuncId,
+    store_set_u64: FuncId,
+    store_set_bool: FuncId,
     record_failure: FuncId,
 }
 
@@ -95,6 +104,62 @@ impl Helpers {
             types::I64,
         ];
         let failure = &[pointer, types::I32, types::I64, types::I64];
+        let bounds = &[pointer, types::I64, types::I64, types::I64, types::I64];
+        let store_get = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            pointer,
+        ];
+        let store_set32 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::F32,
+            types::I64,
+        ];
+        let store_set64 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::F64,
+            types::I64,
+        ];
+        let store_set_u64 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let store_set_bool = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I8,
+            types::I64,
+        ];
         Ok(Self {
             sin32: import(module, "linen_sin32", unary32, Some(types::F32))?,
             cos32: import(module, "linen_cos32", unary32, Some(types::F32))?,
@@ -125,6 +190,25 @@ impl Helpers {
             group_stage_bool: import(module, "linen_group_stage_bool", stage_bool, None)?,
             group_commit: import(module, "linen_group_commit", commit, Some(types::I32))?,
             write_output: import(module, "linen_write_output", output, Some(types::I32))?,
+            bounds_check: import(module, "linen_bounds_check", bounds, Some(types::I32))?,
+            store_get32: import(module, "linen_store_get32", store_get, Some(types::I32))?,
+            store_get64: import(module, "linen_store_get64", store_get, Some(types::I32))?,
+            store_get_u64: import(module, "linen_store_get_u64", store_get, Some(types::I32))?,
+            store_get_bool: import(module, "linen_store_get_bool", store_get, Some(types::I32))?,
+            store_set32: import(module, "linen_store_set32", store_set32, Some(types::I32))?,
+            store_set64: import(module, "linen_store_set64", store_set64, Some(types::I32))?,
+            store_set_u64: import(
+                module,
+                "linen_store_set_u64",
+                store_set_u64,
+                Some(types::I32),
+            )?,
+            store_set_bool: import(
+                module,
+                "linen_store_set_bool",
+                store_set_bool,
+                Some(types::I32),
+            )?,
             record_failure: import(module, "linen_record_failure", failure, None)?,
         })
     }
@@ -142,6 +226,8 @@ struct Compiler<'module, 'builder, 'ir> {
     sample_rate: Value,
     f32_slot: StackSlot,
     f64_slot: StackSlot,
+    u64_slot: StackSlot,
+    bool_slot: StackSlot,
 }
 
 impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
@@ -473,6 +559,125 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         self.branch_status(status, 3, operation, state);
     }
 
+    fn word(&mut self, value: u64) -> Value {
+        self.builder.ins().iconst(types::I64, value as i64)
+    }
+
+    fn compile_store_check(
+        &mut self,
+        operation: OperationId,
+        store: u64,
+        index: Value,
+        capacity: u64,
+    ) {
+        let operation_value = self.operation(operation);
+        let store = self.word(store);
+        let capacity = self.word(capacity);
+        let status = self
+            .call(
+                self.helpers.bounds_check,
+                &[self.context, operation_value, store, index, capacity],
+            )
+            .expect("bounds check helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_store_get(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        store: usize,
+        index: ValueId,
+        leaf: usize,
+    ) {
+        let descriptor = &self.ir.stores[store];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let (helper, slot, ty) = match dst.ty() {
+            ScalarType::F32 => (self.helpers.store_get32, self.f32_slot, types::F32),
+            ScalarType::F64 => (self.helpers.store_get64, self.f64_slot, types::F64),
+            ScalarType::U64 => (self.helpers.store_get_u64, self.u64_slot, types::I64),
+            ScalarType::Bool => (self.helpers.store_get_bool, self.bool_slot, types::I8),
+        };
+        let output =
+            self.builder
+                .ins()
+                .stack_addr(self.module.target_config().pointer_type(), slot, 0);
+        let operation_value = self.operation(operation);
+        let store = self.word(store as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let capacity = self.word(capacity);
+        let leaves_per_element = self.word(leaves_per_element as u64);
+        let status = self
+            .call(
+                helper,
+                &[
+                    self.context,
+                    operation_value,
+                    store,
+                    index,
+                    leaf,
+                    capacity,
+                    leaves_per_element,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("StoreGet helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        let value =
+            self.builder
+                .ins()
+                .stack_load(self.module.target_config().pointer_type(), ty, slot, 0);
+        self.define(dst, value);
+    }
+
+    fn compile_store_set(
+        &mut self,
+        operation: OperationId,
+        store: usize,
+        index: ValueId,
+        values: &[ValueId],
+    ) {
+        let descriptor = &self.ir.stores[store];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let index = self.use_value(index);
+        self.compile_store_check(operation, store as u64, index, capacity);
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.store_set32,
+                ScalarType::F64 => self.helpers.store_set64,
+                ScalarType::U64 => self.helpers.store_set_u64,
+                ScalarType::Bool => self.helpers.store_set_bool,
+            };
+            let operation_value = self.operation(operation);
+            let store = self.word(store as u64);
+            let leaf = self.word(leaf as u64);
+            let capacity = self.word(capacity);
+            let leaves_per_element = self.word(leaves_per_element as u64);
+            let status = self
+                .call(
+                    helper,
+                    &[
+                        self.context,
+                        operation_value,
+                        store,
+                        index,
+                        leaf,
+                        capacity,
+                        leaves_per_element,
+                        source,
+                        self.sample_index,
+                    ],
+                )
+                .expect("StoreSet helper returns status");
+            self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        }
+    }
+
     fn compile_operation(&mut self, operation: OperationId, kind: &KernelOp) {
         match kind {
             KernelOp::Const { dst, value } => self.compile_const(*dst, *value),
@@ -676,6 +881,28 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 let state = fields[0].state;
                 self.branch_status(status, 3, operation, state);
             }
+            KernelOp::BoundsCheck {
+                dst,
+                index,
+                store,
+                capacity,
+            } => {
+                let index_value = self.use_value(*index);
+                let store = store.map_or(u64::MAX, |store| store as u64);
+                self.compile_store_check(operation, store, index_value, *capacity);
+                self.define(*dst, index_value);
+            }
+            KernelOp::StoreGet {
+                dst,
+                store,
+                index,
+                leaf,
+            } => self.compile_store_get(operation, *dst, *store, *index, *leaf),
+            KernelOp::StoreSet {
+                store,
+                index,
+                values,
+            } => self.compile_store_set(operation, *store, *index, values),
             KernelOp::SetOutput { src } => {
                 self.compile_output(operation, *src, None);
             }
@@ -823,6 +1050,16 @@ pub(crate) fn compile_function(
             8,
             3,
         ));
+        let u64_slot = builder.func.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let bool_slot = builder.func.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            1,
+            0,
+        ));
         let mut compiler = Compiler {
             module,
             builder,
@@ -835,6 +1072,8 @@ pub(crate) fn compile_function(
             sample_rate: parameters[3],
             f32_slot,
             f64_slot,
+            u64_slot,
+            bool_slot,
         };
         compiler.compile_block(ir.entry);
         compiler.finish();

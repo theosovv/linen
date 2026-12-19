@@ -11,5 +11,7 @@ pub use ir::{
     ValueCounts, ValueId,
 };
 pub use lower::KernelLowerError;
-pub use state::{KernelCreateError, KernelMemoryRequirements, KernelRuntimeError, KernelState};
+pub use state::{
+    KernelCreateError, KernelMemoryRequirements, KernelRuntimeError, KernelState, StoreOperation,
+};
 pub use verify::{KernelVerifyError, resources, verify, verify_origins};

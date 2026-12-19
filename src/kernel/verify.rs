@@ -6,7 +6,7 @@ use std::{
 
 use crate::{
     SourceMap, SourceSpan,
-    bytecode::{BinaryOp, StateId, UnaryMathOp},
+    bytecode::{BinaryOp, FeedbackInitial, StateId, StoreValueType, UnaryMathOp},
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -16,6 +16,15 @@ use super::{
 };
 
 const MAX_LAZY_DEPTH: usize = 128;
+
+fn store_scalar_type(ty: StoreValueType) -> ScalarType {
+    match ty {
+        StoreValueType::Audio => ScalarType::F32,
+        StoreValueType::Wide => ScalarType::F64,
+        StoreValueType::Word => ScalarType::U64,
+        StoreValueType::Predicate => ScalarType::Bool,
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KernelVerifyError {
@@ -62,6 +71,10 @@ pub enum KernelVerifyError {
     InvalidGroup {
         operation: OperationId,
         group: StateGroupId,
+    },
+    InvalidStore {
+        operation: OperationId,
+        store: usize,
     },
     MissingGroupCommit {
         group: StateGroupId,
@@ -696,6 +709,68 @@ impl<'a> Verifier<'a> {
             } => {
                 self.verify_group_commit(scope, operation, *group, fields, outputs)?;
             }
+            KernelOp::BoundsCheck { dst, index, .. } => {
+                self.check_value(scope, operation, *index, Some(ScalarType::U64))?;
+                if dst.ty() != ScalarType::U64 {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::U64,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::StoreGet {
+                dst,
+                store,
+                index,
+                leaf,
+            } => {
+                self.check_value(scope, operation, *index, Some(ScalarType::U64))?;
+                let Some(descriptor) = self.kernel.stores.get(*store) else {
+                    return Err(KernelVerifyError::InvalidStore {
+                        operation,
+                        store: *store,
+                    });
+                };
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(KernelVerifyError::InvalidStore {
+                        operation,
+                        store: *store,
+                    });
+                };
+                let expected = store_scalar_type(*expected);
+                if dst.ty() != expected {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::StoreSet {
+                store,
+                index,
+                values,
+            } => {
+                self.check_value(scope, operation, *index, Some(ScalarType::U64))?;
+                let Some(descriptor) = self.kernel.stores.get(*store) else {
+                    return Err(KernelVerifyError::InvalidStore {
+                        operation,
+                        store: *store,
+                    });
+                };
+                if values.len() != descriptor.leaf_types.len() {
+                    return Err(KernelVerifyError::InvalidStore {
+                        operation,
+                        store: *store,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    self.check_value(scope, operation, *value, Some(store_scalar_type(*expected)))?;
+                }
+            }
             KernelOp::SetOutput { src } => {
                 self.check_value(scope, operation, *src, Some(ScalarType::F32))?;
                 if self.kernel.output != KernelOutput::Mono {
@@ -906,6 +981,41 @@ pub fn verify(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
         }
     }
     checked_bytes(delay_frames, size_of::<f32>())?;
+    checked_bytes(kernel.event_memory_bytes, 1)?;
+    for (store_index, store) in kernel.stores.iter().enumerate() {
+        let expected = usize::try_from(store.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(store.leaves_per_element));
+        if store.leaves_per_element != store.leaf_types.len()
+            || expected != Some(store.initial.len())
+        {
+            return Err(KernelVerifyError::InvalidStore {
+                operation: OperationId::new(0),
+                store: store_index,
+            });
+        }
+        for (leaf, initial) in store.initial.iter().enumerate() {
+            let ty = store.leaf_types[leaf % store.leaves_per_element.max(1)];
+            let matches = matches!(
+                (ty, initial),
+                (StoreValueType::Audio, FeedbackInitial::Audio(_))
+                    | (StoreValueType::Wide, FeedbackInitial::Wide(_))
+                    | (StoreValueType::Word, FeedbackInitial::Word(_))
+                    | (StoreValueType::Predicate, FeedbackInitial::Predicate(_))
+            );
+            let finite = match initial {
+                FeedbackInitial::Audio(value) => value.is_finite(),
+                FeedbackInitial::Wide(value) => value.is_finite(),
+                FeedbackInitial::Word(_) | FeedbackInitial::Predicate(_) => true,
+            };
+            if !matches || !finite {
+                return Err(KernelVerifyError::InvalidStore {
+                    operation: OperationId::new(0),
+                    store: store_index,
+                });
+            }
+        }
+    }
 
     let mut verifier = Verifier::new(kernel);
     verifier.verify_block(

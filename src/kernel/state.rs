@@ -1,7 +1,7 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    bytecode::StateId,
+    bytecode::{FeedbackInitial, StateId},
     dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
     ir::StateGroupId,
     vm::{VmConfig, VmConfigError},
@@ -19,6 +19,7 @@ pub enum KernelCreateError {
     SizeOverflow,
     DelayMemoryLimit { requested: usize, limit: usize },
     KernelMemoryLimit { requested: usize, limit: usize },
+    EventMemoryLimit { requested: usize, limit: usize },
 }
 
 impl fmt::Display for KernelCreateError {
@@ -35,6 +36,10 @@ impl fmt::Display for KernelCreateError {
                 formatter,
                 "kernel working memory requires {requested} bytes, exceeding the configured limit {limit}"
             ),
+            Self::EventMemoryLimit { requested, limit } => write!(
+                formatter,
+                "event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            ),
         }
     }
 }
@@ -44,9 +49,10 @@ impl Error for KernelCreateError {
         match self {
             Self::InvalidConfiguration(error) => Some(error),
             Self::InvalidKernel(error) => Some(error),
-            Self::SizeOverflow | Self::DelayMemoryLimit { .. } | Self::KernelMemoryLimit { .. } => {
-                None
-            }
+            Self::SizeOverflow
+            | Self::DelayMemoryLimit { .. }
+            | Self::KernelMemoryLimit { .. }
+            | Self::EventMemoryLimit { .. } => None,
         }
     }
 }
@@ -130,6 +136,16 @@ impl KernelMemoryRequirements {
                 }
             }
         }
+        if ir.event_memory_bytes > config.max_event_memory_bytes {
+            return Err(KernelCreateError::EventMemoryLimit {
+                requested: ir.event_memory_bytes,
+                limit: config.max_event_memory_bytes,
+            });
+        }
+        let store_headers = checked_bytes(ir.stores.len(), size_of::<Vec<ScalarValue>>())?;
+        let store_checkpoint_headers =
+            checked_bytes(ir.stores.len(), size_of::<Vec<ScalarValue>>())?;
+        let store_checkpoint_touched = checked_bytes(ir.stores.len(), size_of::<bool>())?;
         let working_bytes = [
             size_of::<KernelState>(),
             values_bytes,
@@ -137,6 +153,10 @@ impl KernelMemoryRequirements {
             output_bytes,
             group_headers,
             group_payloads,
+            store_headers,
+            store_checkpoint_headers,
+            store_checkpoint_touched,
+            ir.event_memory_bytes,
         ]
         .into_iter()
         .try_fold(0_usize, |total, bytes| {
@@ -197,6 +217,13 @@ pub enum KernelRuntimeError {
         operation: OperationId,
         sample_index: u64,
     },
+    BoundsCheckFailed {
+        operation: OperationId,
+        store: Option<usize>,
+        capacity: u64,
+        index: u64,
+        sample_index: u64,
+    },
 }
 
 impl fmt::Display for KernelRuntimeError {
@@ -254,6 +281,16 @@ impl GroupScratch {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct StoreOperation {
+    pub operation: OperationId,
+    pub store: usize,
+    pub index: u64,
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub sample_index: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct KernelState {
     pub(super) config: VmConfig,
@@ -262,6 +299,10 @@ pub struct KernelState {
     u64_values: Vec<u64>,
     bool_values: Vec<bool>,
     states: Vec<KernelNodeState>,
+    store_initials: Vec<Vec<ScalarValue>>,
+    stores: Vec<Vec<ScalarValue>>,
+    store_checkpoints: Vec<Vec<ScalarValue>>,
+    store_checkpoint_touched: Vec<bool>,
     groups: Vec<GroupScratch>,
     pub(super) output: Vec<f32>,
     pub(super) sample_index: u64,
@@ -302,6 +343,17 @@ impl KernelState {
                         panic!("verified feedback state cannot contain Bool")
                     }
                 },
+            })
+            .collect();
+        let stores: Vec<Vec<ScalarValue>> = ir
+            .stores
+            .iter()
+            .map(|store| {
+                store
+                    .initial
+                    .iter()
+                    .map(|initial| scalar_from_initial(*initial))
+                    .collect()
             })
             .collect();
         let group_count = ir
@@ -345,6 +397,10 @@ impl KernelState {
             u64_values: vec![0; ir.value_counts.u64_values],
             bool_values: vec![false; ir.value_counts.bool_values],
             states,
+            store_initials: stores.clone(),
+            store_checkpoints: stores.clone(),
+            store_checkpoint_touched: vec![false; stores.len()],
+            stores,
             groups,
             output: vec![0.0; config.block_size * ir.output.channels()],
             sample_index: 0,
@@ -376,6 +432,16 @@ impl KernelState {
         for group in &mut self.groups {
             group.zero();
         }
+        for ((current, initial), checkpoint) in self
+            .stores
+            .iter_mut()
+            .zip(&self.store_initials)
+            .zip(&mut self.store_checkpoints)
+        {
+            current.clone_from_slice(initial);
+            checkpoint.clone_from_slice(initial);
+        }
+        self.store_checkpoint_touched.fill(false);
         self.output.fill(0.0);
         self.sample_index = 0;
         self.poisoned = false;
@@ -538,6 +604,66 @@ impl KernelState {
         Ok(())
     }
 
+    pub fn begin_frame(&mut self) {
+        self.store_checkpoint_touched.fill(false);
+    }
+
+    fn checkpoint_store(&mut self, store: usize) {
+        if self.store_checkpoint_touched[store] {
+            return;
+        }
+        self.store_checkpoints[store].clone_from_slice(&self.stores[store]);
+        self.store_checkpoint_touched[store] = true;
+    }
+
+    pub fn rollback_stores(&mut self) {
+        for (store, touched) in self.store_checkpoint_touched.iter().copied().enumerate() {
+            if touched {
+                self.stores[store].clone_from_slice(&self.store_checkpoints[store]);
+            }
+        }
+        self.store_checkpoint_touched.fill(false);
+    }
+
+    pub fn store_get(
+        &self,
+        request: StoreOperation,
+        leaf: usize,
+    ) -> Result<ScalarValue, KernelRuntimeError> {
+        if request.index >= request.capacity {
+            return Err(KernelRuntimeError::BoundsCheckFailed {
+                operation: request.operation,
+                store: Some(request.store),
+                capacity: request.capacity,
+                index: request.index,
+                sample_index: request.sample_index,
+            });
+        }
+        let position = request.index as usize * request.leaves_per_element + leaf;
+        Ok(self.stores[request.store][position])
+    }
+
+    pub fn store_set(
+        &mut self,
+        request: StoreOperation,
+        leaf: usize,
+        value: ScalarValue,
+    ) -> Result<(), KernelRuntimeError> {
+        self.checkpoint_store(request.store);
+        if request.index >= request.capacity {
+            return Err(KernelRuntimeError::BoundsCheckFailed {
+                operation: request.operation,
+                store: Some(request.store),
+                capacity: request.capacity,
+                index: request.index,
+                sample_index: request.sample_index,
+            });
+        }
+        let position = request.index as usize * request.leaves_per_element + leaf;
+        self.stores[request.store][position] = value;
+        Ok(())
+    }
+
     pub fn write_output(
         &mut self,
         frame: usize,
@@ -559,11 +685,71 @@ impl KernelState {
     }
 }
 
+fn scalar_from_initial(initial: FeedbackInitial) -> ScalarValue {
+    match initial {
+        FeedbackInitial::Audio(value) => ScalarValue::F32(value),
+        FeedbackInitial::Wide(value) => ScalarValue::F64(value),
+        FeedbackInitial::Word(value) => ScalarValue::U64(value),
+        FeedbackInitial::Predicate(value) => ScalarValue::Bool(value),
+    }
+}
+
 fn zero_value(ty: ScalarType) -> ScalarValue {
     match ty {
         ScalarType::F32 => ScalarValue::F32(0.0),
         ScalarType::F64 => ScalarValue::F64(0.0),
         ScalarType::U64 => ScalarValue::U64(0),
         ScalarType::Bool => ScalarValue::Bool(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{RenderConfig, compile};
+
+    #[test]
+    fn spec_4_11_kernel_store_checkpoint_restores_only_failed_frame() {
+        let source = "let bank: Store<Sig, 1> = store_from_seq([0.1]);\nlet out = store_get(bank, u64(0));\nrender 0.125ms;";
+        let program = compile(source, RenderConfig::default())
+            .unwrap()
+            .result
+            .expect("kernel Store source must compile");
+        let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
+        let descriptor = ir.stores[0].clone();
+        let mut state = KernelState::new(&ir, VmConfig::default()).unwrap();
+        let operation = OperationId::new(0);
+        state.begin_frame();
+        state
+            .store_set(
+                StoreOperation {
+                    operation,
+                    store: 0,
+                    index: 0,
+                    capacity: descriptor.capacity,
+                    leaves_per_element: descriptor.leaves_per_element,
+                    sample_index: 0,
+                },
+                0,
+                ScalarValue::F32(1.0),
+            )
+            .unwrap();
+        state.begin_frame();
+        state
+            .store_set(
+                StoreOperation {
+                    operation,
+                    store: 0,
+                    index: 0,
+                    capacity: descriptor.capacity,
+                    leaves_per_element: descriptor.leaves_per_element,
+                    sample_index: 1,
+                },
+                0,
+                ScalarValue::F32(2.0),
+            )
+            .unwrap();
+        state.rollback_stores();
+        assert!(matches!(state.stores[0][0], ScalarValue::F32(value) if value == 1.0));
     }
 }

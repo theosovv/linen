@@ -88,6 +88,8 @@ fn feedback_bytecode(initial: f32) -> Bytecode {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 1,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(3)),
         debug_origins: None,
     }
@@ -124,6 +126,8 @@ fn feedback_graph(span: SourceSpan) -> Graph {
         roots: vec![NodeId::new(2)],
         output: NodeId::new(2),
         render_samples: 48,
+        stores: Vec::new(),
+        event_memory_bytes: 0,
     }
 }
 

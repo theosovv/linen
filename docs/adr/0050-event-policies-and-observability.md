@@ -1,6 +1,6 @@
 # 0050. Host input policies, bounded report и deterministic EventTrace
 
-- Статус: принят; 8C.1 semantics и independent oracle завершены, production implementation не начата.
+- Статус: принят; production 8C.2 завершён, реализация host policies/EventTrace не начата и назначена 8C.4.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.11, §6.2, §7.12, §9 (8C); ADR 0020, 0046–0049.
 

@@ -1,6 +1,6 @@
 # Этап 8C — Typed offline events, scheduler и source sequencer
 
-- Статус: **8C.1 semantics/ADR/oracle завершён** по `SPEC.md` 0.32.0 и ADR 0047–0051; production implementation не начата. Следующий production подэтап — **8C.2** по отдельной задаче и allowlist.
+- Статус: **8C.1 semantics/ADR/oracle и production 8C.2 завершены** по `SPEC.md` 0.33.0 и ADR 0046–0047. Следующий production подэтап — **8C.3** по отдельной задаче и allowlist.
 - Источник требований: `SPEC.md` §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §9 (8C), §10.
 - Связанные ADR: 0018–0020, 0030, 0037–0041, 0045, 0046.
 - Точный umbrella task/allowlist: `docs/development/tasks/stage-08c-events-scheduler-sequencer.md`.

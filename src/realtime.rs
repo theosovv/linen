@@ -28,6 +28,7 @@ const ERROR_ENGINE_OUTPUT: usize = 8;
 const ERROR_ENGINE_INDEX_OVERFLOW: usize = 9;
 const ERROR_ENGINE_VALUE: usize = 10;
 const ERROR_ENGINE_CHECK: usize = 11;
+const ERROR_ENGINE_BOUNDS: usize = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallbackError {
@@ -71,6 +72,8 @@ struct SharedCallbackState {
     error_first: AtomicUsize,
     error_second: AtomicUsize,
     error_sample: AtomicU64,
+    error_third: AtomicU64,
+    error_fourth: AtomicU64,
     stream_error: Mutex<Option<cpal::Error>>,
 }
 
@@ -156,6 +159,21 @@ impl SharedCallbackState {
                     self.error_sample.store(sample_index, Ordering::Relaxed);
                     ERROR_ENGINE_CHECK
                 }
+                VmRuntimeError::BoundsCheckFailed {
+                    instruction,
+                    store,
+                    capacity,
+                    index,
+                    sample_index,
+                } => {
+                    self.error_first.store(instruction, Ordering::Relaxed);
+                    self.error_second
+                        .store(store.unwrap_or(usize::MAX), Ordering::Relaxed);
+                    self.error_sample.store(sample_index, Ordering::Relaxed);
+                    self.error_third.store(capacity, Ordering::Relaxed);
+                    self.error_fourth.store(index, Ordering::Relaxed);
+                    ERROR_ENGINE_BOUNDS
+                }
             },
         };
         self.error_kind.store(kind, Ordering::Release);
@@ -170,6 +188,8 @@ impl SharedCallbackState {
         let first = self.error_first.load(Ordering::Relaxed);
         let second = self.error_second.load(Ordering::Relaxed);
         let sample_index = self.error_sample.load(Ordering::Relaxed);
+        let third = self.error_third.load(Ordering::Relaxed);
+        let fourth = self.error_fourth.load(Ordering::Relaxed);
         let error = match kind {
             ERROR_NONE => return None,
             ERROR_HOST_LAYOUT => CallbackError::InvalidInterleavedBlock { length: first },
@@ -207,6 +227,13 @@ impl SharedCallbackState {
             }
             ERROR_ENGINE_CHECK => CallbackError::Engine(VmRuntimeError::CheckFailed {
                 instruction: first,
+                sample_index,
+            }),
+            ERROR_ENGINE_BOUNDS => CallbackError::Engine(VmRuntimeError::BoundsCheckFailed {
+                instruction: first,
+                store: (second != usize::MAX).then_some(second),
+                capacity: third,
+                index: fourth,
                 sample_index,
             }),
             _ => return None,

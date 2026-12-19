@@ -107,6 +107,23 @@ pub enum FeedbackInitial {
     Audio(f32),
     Wide(f64),
     Word(u64),
+    Predicate(bool),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreValueType {
+    Audio,
+    Wide,
+    Word,
+    Predicate,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeStore {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<StoreValueType>,
+    pub initial: Vec<FeedbackInitial>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -403,6 +420,29 @@ pub enum Instruction {
         when_true: LazyBlock,
         when_false: LazyBlock,
     },
+    SelectPredicate {
+        condition: PredicateRegister,
+        dst: PredicateRegister,
+        when_true: PredicateRegister,
+        when_false: PredicateRegister,
+    },
+    BoundsCheck {
+        dst: WordRegister,
+        index: WordRegister,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        dst: GroupOperand,
+        store: usize,
+        index: WordRegister,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: WordRegister,
+        values: Vec<FeedbackOperand>,
+    },
     SetOutput {
         src: AudioRegister,
     },
@@ -425,6 +465,8 @@ pub struct Bytecode {
     pub word_register_count: usize,
     pub predicate_register_count: usize,
     pub state_count: usize,
+    pub stores: Vec<BytecodeStore>,
+    pub event_memory_bytes: usize,
     pub output: OutputLayout,
     pub debug_origins: Option<Vec<NodeOrigin>>,
 }

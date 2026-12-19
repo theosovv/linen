@@ -109,6 +109,14 @@ impl<'source> Lexer<'source> {
                     self.advance();
                     self.add_token(TokenKind::RightBrace)?;
                 }
+                '[' => {
+                    self.advance();
+                    self.add_token(TokenKind::LeftBracket)?;
+                }
+                ']' => {
+                    self.advance();
+                    self.add_token(TokenKind::RightBracket)?;
+                }
                 ',' => {
                     self.advance();
                     self.add_token(TokenKind::Comma)?;

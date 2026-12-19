@@ -1,6 +1,6 @@
 # 0048. Bounded CFG folds/each и selected-arm runtime match
 
-- Статус: принят; 8C.1 semantics и independent oracle завершены, production implementation не начата.
+- Статус: принят; production 8C.2 завершён, реализация bounded CFG/runtime match не начата и назначена 8C.3.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.11, §5.13, §7.12, §9 (8C); ADR 0023, 0030, 0035, 0038, 0046, 0047, 0049.
 

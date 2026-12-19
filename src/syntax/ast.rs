@@ -91,6 +91,7 @@ pub enum TopDecl {
     Let(LetDecl),
     Function(FunctionDecl),
     Type(TypeDecl),
+    Event(EventDecl),
 }
 
 impl TopDecl {
@@ -99,8 +100,24 @@ impl TopDecl {
             Self::Let(binding) => binding.span,
             Self::Function(function) => function.span,
             Self::Type(declaration) => declaration.span,
+            Self::Event(declaration) => declaration.span,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventDirection {
+    Input,
+    Output,
+    Stream,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventDecl {
+    pub direction: EventDirection,
+    pub name: Identifier,
+    pub annotation: TypeAnnotation,
+    pub span: SourceSpan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,10 +131,24 @@ pub struct LetDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionDecl {
     pub name: Identifier,
+    pub generic_parameters: Vec<GenericParameter>,
     pub parameters: Vec<Parameter>,
     pub result: TypeAnnotation,
     pub body: Expr,
     pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenericParameter {
+    pub name: Identifier,
+    pub kind: GenericParameterKind,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum GenericParameterKind {
+    Type,
+    Const(TypeAnnotation),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -169,15 +200,32 @@ pub struct TypeAnnotation {
     pub span: SourceSpan,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TypeName {
     Float,
     Sig,
     Sig64,
     U64,
     Bool,
+    EventId,
     Stereo,
     Named(Identifier),
+    Applied {
+        name: Identifier,
+        arguments: Vec<TypeArgument>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeArgument {
+    pub kind: TypeArgumentKind,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeArgumentKind {
+    Type(TypeAnnotation),
+    Value(Expr),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -272,10 +320,12 @@ impl Expr {
             ExprKind::Number(_)
             | ExprKind::Bool(_)
             | ExprKind::U64(_)
+            | ExprKind::Duration(_)
             | ExprKind::Identifier(_) => return Some(0),
-            ExprKind::Call { arguments, .. } => {
+            ExprKind::Call { arguments, .. } | ExprKind::GenericCall { arguments, .. } => {
                 arguments.iter().map(Self::depth).max().unwrap_or(0)
             }
+            ExprKind::Sequence(elements) => elements.iter().map(Self::depth).max().unwrap_or(0),
             ExprKind::Unary { operand, .. } | ExprKind::Group(operand) => operand.depth(),
             ExprKind::Binary { left, right, .. } => left.depth().max(right.depth()),
             ExprKind::Block { bindings, result } => bindings
@@ -307,11 +357,18 @@ pub enum ExprKind {
     Number(f64),
     Bool(bool),
     U64(u64),
+    Duration(DurationLiteral),
     Identifier(Identifier),
     Call {
         callee: Identifier,
         arguments: Vec<Expr>,
     },
+    GenericCall {
+        callee: Identifier,
+        generic_arguments: Vec<TypeArgument>,
+        arguments: Vec<Expr>,
+    },
+    Sequence(Vec<Expr>),
     Unary {
         operator: UnaryOp,
         operand: Box<Expr>,
