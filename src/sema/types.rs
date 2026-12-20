@@ -73,12 +73,14 @@ pub enum Type {
     Bool,
     EventId,
     Stereo,
+    Unit,
     Record(TypeId),
     Variant(TypeId),
     Parameter(TypeParameterId),
     Seq(ContainerTypeId),
     Store(ContainerTypeId),
     Events(ContainerTypeId),
+    Event(EventTypeId),
     Timed(TimedTypeId),
     Option(OptionTypeId),
 }
@@ -126,6 +128,19 @@ impl ContainerTypeId {
 pub struct TimedTypeId(usize);
 
 impl TimedTypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct EventTypeId(usize);
+
+impl EventTypeId {
     pub const fn new(index: usize) -> Self {
         Self(index)
     }
@@ -191,6 +206,11 @@ pub struct ContainerType {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimedType {
+    pub payload: Type,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EventType {
     pub payload: Type,
 }
 
@@ -314,6 +334,10 @@ impl BuiltinId {
     pub const STORE_GET: Self = Self(30);
     pub const STORE_SET: Self = Self(31);
     pub const AT: Self = Self(32);
+    pub const FOLD_SEQ: Self = Self(33);
+    pub const FOLD_EVENTS: Self = Self(34);
+    pub const EACH_SEQ: Self = Self(35);
+    pub const EACH_EVENTS: Self = Self(36);
 
     pub const fn index(self) -> usize {
         self.0
@@ -478,6 +502,7 @@ pub enum TypedTopDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypedEventDecl {
     pub id: StreamId,
+    pub binding: BindingId,
     pub direction: EventDirection,
     pub name: Identifier,
     pub annotation: TypeAnnotation,
@@ -510,6 +535,21 @@ pub struct TypedParameter {
     pub id: BindingId,
     pub name: Identifier,
     pub annotation: TypeAnnotation,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedInlineParameter {
+    pub id: BindingId,
+    pub name: Identifier,
+    pub ty: Type,
+    pub span: SourceSpan,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypedInlineReducer {
+    pub parameters: Vec<TypedInlineParameter>,
+    pub body: Box<TypedExpr>,
     pub span: SourceSpan,
 }
 
@@ -565,6 +605,8 @@ pub enum TypedPatternKind {
         id: BindingId,
         identifier: Identifier,
     },
+    OptionNone,
+    OptionSome(Box<TypedPattern>),
     Record {
         record: TypeId,
         fields: Vec<TypedFieldPattern>,
@@ -578,6 +620,14 @@ pub enum TypedPatternKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimedField {
     At,
+    Payload,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventField {
+    Id,
+    At,
+    Sequence,
     Payload,
 }
 
@@ -605,6 +655,24 @@ pub enum TypedExprKind {
         callee: Identifier,
         generic_arguments: Vec<GenericArgument>,
         arguments: Vec<TypedExpr>,
+    },
+    FoldSeq {
+        sequence: Box<TypedExpr>,
+        initial: Box<TypedExpr>,
+        reducer: TypedInlineReducer,
+    },
+    FoldEvents {
+        events: Box<TypedExpr>,
+        initial: Box<TypedExpr>,
+        reducer: TypedInlineReducer,
+    },
+    EachSeq {
+        sequence: Box<TypedExpr>,
+        body: TypedInlineReducer,
+    },
+    EachEvents {
+        events: Box<TypedExpr>,
+        body: TypedInlineReducer,
     },
     Sequence(Vec<TypedExpr>),
     At {
@@ -663,6 +731,11 @@ pub enum TypedExprKind {
     TimedFieldAccess {
         target: Box<TypedExpr>,
         field: TimedField,
+        identifier: Identifier,
+    },
+    EventFieldAccess {
+        target: Box<TypedExpr>,
+        field: EventField,
         identifier: Identifier,
     },
     Match {

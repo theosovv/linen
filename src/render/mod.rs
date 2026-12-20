@@ -286,12 +286,7 @@ fn map_vm_runtime_error(
             index,
             sample_index,
         } => {
-            let Some(origin) = program
-                .bytecode
-                .debug_origins
-                .as_ref()
-                .and_then(|origins| origins.get(instruction))
-            else {
+            let Some(origin) = program.bytecode.origin(instruction) else {
                 return RenderError::MissingDebugOrigin { instruction };
             };
             let identity =
@@ -316,12 +311,7 @@ fn map_vm_runtime_error(
         other => return RenderError::VmRuntime(other),
     };
 
-    let Some(origin) = program
-        .bytecode
-        .debug_origins
-        .as_ref()
-        .and_then(|origins| origins.get(instruction))
-    else {
+    let Some(origin) = program.bytecode.origin(instruction) else {
         return RenderError::MissingDebugOrigin { instruction };
     };
 

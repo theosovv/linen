@@ -1418,6 +1418,7 @@ impl<'tokens> Parser<'tokens> {
                 let span = identifier.span;
                 self.make_expr(ExprKind::Identifier(identifier), span, span)
             }
+            TokenKind::LeftParen if self.inline_function_ahead() => self.parse_inline_function(),
             TokenKind::LeftParen => self.parse_group(),
             TokenKind::LeftBrace => self.parse_block_expr(),
             TokenKind::LeftBracket => self.parse_sequence(),
@@ -1526,6 +1527,27 @@ impl<'tokens> Parser<'tokens> {
             return self.make_pattern(
                 PatternKind::Binding(path.clone()),
                 path.span,
+                path.span,
+                path.span,
+            );
+        }
+        if path.namespace.is_none()
+            && path.name == "Some"
+            && matches!(
+                self.peek().map(|token| &token.kind),
+                Some(TokenKind::LeftParen)
+            )
+        {
+            if nesting >= self.config.max_depth {
+                return Err(self.structural_depth_error(path.span));
+            }
+            self.expect(TokenKind::LeftParen)?;
+            let payload = self.parse_pattern(nesting + 1)?;
+            let closing = self.expect(TokenKind::RightParen)?;
+            let span = self.span_between(path.span, closing.span)?;
+            return self.make_pattern(
+                PatternKind::OptionSome(Box::new(payload)),
+                span,
                 path.span,
                 path.span,
             );
@@ -1763,6 +1785,66 @@ impl<'tokens> Parser<'tokens> {
         let span = self.span_between(opening.span, closing.span)?;
 
         self.make_expr(ExprKind::Group(Box::new(inner)), span, opening.span)
+    }
+
+    fn inline_function_ahead(&self) -> bool {
+        let mut cursor = self.current + 1;
+        if matches!(
+            self.tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::RightParen)
+        ) {
+            return matches!(
+                self.tokens.get(cursor + 1).map(|token| &token.kind),
+                Some(TokenKind::FatArrow)
+            );
+        }
+        loop {
+            if !matches!(
+                self.tokens.get(cursor).map(|token| &token.kind),
+                Some(TokenKind::Identifier(_))
+            ) {
+                return false;
+            }
+            cursor += 1;
+            match self.tokens.get(cursor).map(|token| &token.kind) {
+                Some(TokenKind::Comma) => cursor += 1,
+                Some(TokenKind::RightParen) => {
+                    return matches!(
+                        self.tokens.get(cursor + 1).map(|token| &token.kind),
+                        Some(TokenKind::FatArrow)
+                    );
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn parse_inline_function(&mut self) -> Result<Expr, Diagnostic> {
+        let opening = self.expect(TokenKind::LeftParen)?;
+        let mut parameters = Vec::new();
+        while !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightParen)
+        ) {
+            parameters.push(self.expect_identifier()?);
+            if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RightParen)?;
+        self.expect(TokenKind::FatArrow)?;
+        let body = self.parse_nested_expression(opening.span)?;
+        let span = self.span_between(opening.span, body.span)?;
+        self.make_expr(
+            ExprKind::InlineFunction {
+                parameters,
+                body: Box::new(body),
+            },
+            span,
+            opening.span,
+        )
     }
 
     fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {

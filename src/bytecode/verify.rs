@@ -14,8 +14,8 @@ use crate::{
 };
 
 use super::{
-    AudioRegister, BinaryOp, Bytecode, GroupOperand, LazyBlock, PredicateRegister, ScalarRegister,
-    StateId, UnaryMathOp, WideRegister, WordRegister,
+    AudioRegister, BinaryOp, Bytecode, ControlBlock, GroupOperand, LazyBlock, PredicateRegister,
+    ScalarRegister, StateId, UnaryMathOp, WideRegister, WordRegister,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,6 +96,13 @@ pub enum BytecodeVerifyError {
     InvalidStore {
         instruction: usize,
         store: usize,
+    },
+    InvalidSequence {
+        instruction: usize,
+        sequence: usize,
+    },
+    InvalidControlFlow {
+        instruction: usize,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -392,6 +399,10 @@ fn group_store_type(operand: GroupOperand) -> Option<StoreValueType> {
     }
 }
 
+fn same_group_type(left: GroupOperand, right: GroupOperand) -> bool {
+    group_store_type(left).is_some() && group_store_type(left) == group_store_type(right)
+}
+
 fn feedback_store_type(operand: FeedbackOperand) -> StoreValueType {
     match operand {
         FeedbackOperand::Audio(_) => StoreValueType::Audio,
@@ -589,11 +600,14 @@ fn verify_lazy_block(
         predicate_register_count: bytecode.predicate_register_count,
         state_count: 0,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
         output: OutputLayout::Mono(output),
         debug_origins: None,
+        control_source_count: 0,
+        control_origins: Vec::new(),
     };
-    verify_with_initializers(&nested, initialization)
+    verify_with_initializers(&nested, initialization, true)
 }
 
 fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
@@ -634,7 +648,8 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         Instruction::LazySelect { dst, .. } => Some(*dst),
         Instruction::FeedbackGroupRead { dst, .. }
         | Instruction::FeedbackGroupWrite { dst, .. }
-        | Instruction::StoreGet { dst, .. } => Some(*dst),
+        | Instruction::StoreGet { dst, .. }
+        | Instruction::SeqGet { dst, .. } => Some(*dst),
         _ => None,
     }
 }
@@ -655,6 +670,33 @@ fn lazy_instruction_overwrites_input(
     }
 }
 
+fn initialize_group_operand(
+    output: GroupOperand,
+    scalar_initialized: &mut BTreeSet<usize>,
+    audio_initialized: &mut BTreeSet<usize>,
+    wide_initialized: &mut BTreeSet<usize>,
+    word_initialized: &mut BTreeSet<usize>,
+    predicate_initialized: &mut BTreeSet<usize>,
+) {
+    match output {
+        GroupOperand::Scalar(register) => {
+            scalar_initialized.insert(register.index());
+        }
+        GroupOperand::Audio(register) => {
+            audio_initialized.insert(register.index());
+        }
+        GroupOperand::Wide(register) => {
+            wide_initialized.insert(register.index());
+        }
+        GroupOperand::Word(register) => {
+            word_initialized.insert(register.index());
+        }
+        GroupOperand::Predicate(register) => {
+            predicate_initialized.insert(register.index());
+        }
+    }
+}
+
 fn initialize_instruction_outputs(
     instruction: &Instruction,
     scalar_initialized: &mut BTreeSet<usize>,
@@ -664,23 +706,14 @@ fn initialize_instruction_outputs(
     predicate_initialized: &mut BTreeSet<usize>,
 ) {
     if let Some(output) = instruction_output(instruction) {
-        match output {
-            GroupOperand::Scalar(register) => {
-                scalar_initialized.insert(register.index());
-            }
-            GroupOperand::Audio(register) => {
-                audio_initialized.insert(register.index());
-            }
-            GroupOperand::Wide(register) => {
-                wide_initialized.insert(register.index());
-            }
-            GroupOperand::Word(register) => {
-                word_initialized.insert(register.index());
-            }
-            GroupOperand::Predicate(register) => {
-                predicate_initialized.insert(register.index());
-            }
-        }
+        initialize_group_operand(
+            output,
+            scalar_initialized,
+            audio_initialized,
+            wide_initialized,
+            word_initialized,
+            predicate_initialized,
+        );
     }
 }
 
@@ -693,7 +726,159 @@ struct BytecodeGroupProtocol {
 }
 
 pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
-    verify_with_initializers(bytecode, &RegisterInitialization::default())
+    verify_with_initializers(bytecode, &RegisterInitialization::default(), true)
+}
+
+fn verify_sequences(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
+    for (sequence_index, sequence) in bytecode.sequences.iter().enumerate() {
+        if sequence.leaves_per_element != sequence.leaf_types.len() {
+            return Err(BytecodeVerifyError::InvalidSequence {
+                instruction: 0,
+                sequence: sequence_index,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn initial_for_store_type(ty: StoreValueType) -> FeedbackInitial {
+    match ty {
+        StoreValueType::Audio => FeedbackInitial::Audio(0.0),
+        StoreValueType::Wide => FeedbackInitial::Wide(0.0),
+        StoreValueType::Word => FeedbackInitial::Word(0),
+        StoreValueType::Predicate => FeedbackInitial::Predicate(false),
+    }
+}
+
+fn group_feedback_operand(operand: GroupOperand) -> Option<FeedbackOperand> {
+    match operand {
+        GroupOperand::Audio(register) => Some(FeedbackOperand::Audio(Operand::Audio(register))),
+        GroupOperand::Wide(register) => Some(FeedbackOperand::Wide(register)),
+        GroupOperand::Word(register) => Some(FeedbackOperand::Word(register)),
+        GroupOperand::Predicate(register) => Some(FeedbackOperand::Predicate(register)),
+        GroupOperand::Scalar(_) => None,
+    }
+}
+
+fn initialize_group(initialization: &mut RegisterInitialization, operand: GroupOperand) {
+    match operand {
+        GroupOperand::Scalar(register) => {
+            initialization.scalar.insert(register.index());
+        }
+        GroupOperand::Audio(register) => {
+            initialization.audio.insert(register.index());
+        }
+        GroupOperand::Wide(register) => {
+            initialization.wide.insert(register.index());
+        }
+        GroupOperand::Word(register) => {
+            initialization.word.insert(register.index());
+        }
+        GroupOperand::Predicate(register) => {
+            initialization.predicate.insert(register.index());
+        }
+    }
+}
+
+fn read_only_instruction(instruction: &Instruction) -> bool {
+    match instruction {
+        Instruction::Phase { .. }
+        | Instruction::Delay { .. }
+        | Instruction::FeedbackRead { .. }
+        | Instruction::FeedbackWrite { .. }
+        | Instruction::FeedbackWideRead { .. }
+        | Instruction::FeedbackWideWrite { .. }
+        | Instruction::FeedbackWordRead { .. }
+        | Instruction::FeedbackWordWrite { .. }
+        | Instruction::FeedbackGroupRead { .. }
+        | Instruction::FeedbackGroupWrite { .. }
+        | Instruction::FeedbackGroupCommit { .. }
+        | Instruction::StoreSet { .. } => false,
+        Instruction::BoundedLoop {
+            body, read_only, ..
+        } => *read_only && body.instructions.iter().all(read_only_instruction),
+        Instruction::RuntimeMatch { arms, .. } => arms
+            .iter()
+            .all(|arm| arm.body.instructions.iter().all(read_only_instruction)),
+        _ => true,
+    }
+}
+
+fn verify_control_block(
+    bytecode: &Bytecode,
+    block: &ControlBlock,
+    initialization: &RegisterInitialization,
+) -> Result<(), BytecodeVerifyError> {
+    if block.origins.len() != block.instructions.len()
+        || block.sources.len() != block.instructions.len()
+    {
+        return Err(BytecodeVerifyError::DebugOriginCount {
+            instructions: block.instructions.len(),
+            origins: block.origins.len().max(block.sources.len()),
+        });
+    }
+    let mut instructions = block.instructions.clone();
+    let mut stores = bytecode.stores.clone();
+    let mut output_values = Vec::with_capacity(block.outputs.len());
+    let mut output_types = Vec::with_capacity(block.outputs.len());
+    for output in &block.outputs {
+        let Some(value) = group_feedback_operand(*output) else {
+            return Err(BytecodeVerifyError::InvalidControlFlow { instruction: 0 });
+        };
+        let Some(ty) = group_store_type(*output) else {
+            return Err(BytecodeVerifyError::InvalidControlFlow { instruction: 0 });
+        };
+        output_values.push(value);
+        output_types.push(ty);
+    }
+    let output_store = stores.len();
+    stores.push(super::BytecodeStore {
+        capacity: 1,
+        leaves_per_element: output_types.len(),
+        initial: output_types
+            .iter()
+            .map(|ty| initial_for_store_type(*ty))
+            .collect(),
+        leaf_types: output_types,
+    });
+    let zero = WordRegister::new(bytecode.word_register_count);
+    instructions.push(Instruction::ConstWord {
+        dst: zero,
+        value: 0,
+    });
+    instructions.push(Instruction::StoreSet {
+        store: output_store,
+        index: zero,
+        values: output_values,
+    });
+    let scalar = ScalarRegister::new(bytecode.scalar_register_count);
+    let audio = AudioRegister::new(bytecode.audio_register_count);
+    instructions.push(Instruction::ConstScalar {
+        dst: scalar,
+        value: 0.0,
+    });
+    instructions.push(Instruction::Lift {
+        dst: audio,
+        src: scalar,
+    });
+    instructions.push(Instruction::SetOutput { src: audio });
+    let nested = Bytecode {
+        instructions,
+        scalar_register_count: bytecode.scalar_register_count + 1,
+        audio_register_count: bytecode.audio_register_count + 2,
+        wide_register_count: bytecode.wide_register_count,
+        word_register_count: bytecode.word_register_count + 1,
+        predicate_register_count: bytecode.predicate_register_count,
+        state_count: bytecode.state_count,
+        stores,
+        sequences: bytecode.sequences.clone(),
+        event_memory_bytes: 0,
+        output: OutputLayout::Mono(AudioRegister::new(audio.index() + 1)),
+        debug_origins: None,
+        control_source_count: 0,
+        control_origins: Vec::new(),
+    };
+    verify_with_initializers(&nested, initialization, false)
 }
 
 fn verify_stores(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
@@ -734,9 +919,42 @@ fn verify_stores(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     Ok(())
 }
 
+fn collect_state_uses(instructions: &[Instruction], states: &mut BTreeSet<usize>) {
+    for instruction in instructions {
+        match instruction {
+            Instruction::Delay { state, .. }
+            | Instruction::FeedbackRead { state, .. }
+            | Instruction::FeedbackWideRead { state, .. }
+            | Instruction::FeedbackWordRead { state, .. }
+            | Instruction::FeedbackGroupRead { state, .. }
+            | Instruction::Phase { state, .. } => {
+                states.insert(state.index());
+            }
+            Instruction::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                collect_state_uses(&when_true.instructions, states);
+                collect_state_uses(&when_false.instructions, states);
+            }
+            Instruction::BoundedLoop { body, .. } => {
+                collect_state_uses(&body.instructions, states);
+            }
+            Instruction::RuntimeMatch { arms, .. } => {
+                for arm in arms {
+                    collect_state_uses(&arm.body.instructions, states);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn verify_with_initializers(
     bytecode: &Bytecode,
     initialization: &RegisterInitialization,
+    require_all_states: bool,
 ) -> Result<(), BytecodeVerifyError> {
     let mut scalar_initialized = initialization.scalar.clone();
     let mut audio_initialized = initialization.audio.clone();
@@ -754,6 +972,7 @@ fn verify_with_initializers(
     let mut delay_buffer_bytes = 0_usize;
 
     verify_stores(bytecode)?;
+    verify_sequences(bytecode)?;
     check_output_registers(bytecode)?;
     check_final_output(bytecode)?;
 
@@ -1230,6 +1449,202 @@ fn verify_with_initializers(
                     }
                 }
             }
+            Instruction::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => {
+                let Some(descriptor) = bytecode.sequences.get(*sequence) else {
+                    return Err(BytecodeVerifyError::InvalidSequence {
+                        instruction: instruction_index,
+                        sequence: *sequence,
+                    });
+                };
+                if *element >= descriptor.capacity || values.len() != descriptor.leaf_types.len() {
+                    return Err(BytecodeVerifyError::InvalidSequence {
+                        instruction: instruction_index,
+                        sequence: *sequence,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    check_feedback_operand(
+                        bytecode,
+                        FeedbackRegisters {
+                            scalar: &scalar_initialized,
+                            audio: &audio_initialized,
+                            wide: &wide_initialized,
+                            word: &word_initialized,
+                            predicate: &predicate_initialized,
+                        },
+                        instruction_index,
+                        *value,
+                    )?;
+                    if feedback_store_type(*value) != *expected {
+                        return Err(BytecodeVerifyError::InvalidSequence {
+                            instruction: instruction_index,
+                            sequence: *sequence,
+                        });
+                    }
+                }
+            }
+            Instruction::SeqGet {
+                dst,
+                sequence,
+                index,
+                leaf,
+            } => {
+                let Some(descriptor) = bytecode.sequences.get(*sequence) else {
+                    return Err(BytecodeVerifyError::InvalidSequence {
+                        instruction: instruction_index,
+                        sequence: *sequence,
+                    });
+                };
+                check_group_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *index)?;
+                if descriptor.leaf_types.get(*leaf).copied() != group_store_type(*dst) {
+                    return Err(BytecodeVerifyError::InvalidSequence {
+                        instruction: instruction_index,
+                        sequence: *sequence,
+                    });
+                }
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::BoundedLoop {
+                length,
+                index,
+                initial,
+                accumulators,
+                next,
+                body,
+                read_only,
+            } => {
+                check_word(bytecode, &word_initialized, instruction_index, *length)?;
+                check_word_dst(bytecode, instruction_index, *index)?;
+                if initial.len() != accumulators.len()
+                    || accumulators.len() != next.len()
+                    || next.len() != body.outputs.len()
+                    || (*read_only && !body.instructions.iter().all(read_only_instruction))
+                {
+                    return Err(BytecodeVerifyError::InvalidControlFlow {
+                        instruction: instruction_index,
+                    });
+                }
+                let registers = FeedbackRegisters {
+                    scalar: &scalar_initialized,
+                    audio: &audio_initialized,
+                    wide: &wide_initialized,
+                    word: &word_initialized,
+                    predicate: &predicate_initialized,
+                };
+                for initial in initial {
+                    check_feedback_operand(bytecode, registers, instruction_index, *initial)?;
+                }
+                for accumulator in accumulators.iter().chain(next) {
+                    check_group_dst(bytecode, instruction_index, *accumulator)?;
+                }
+                for (accumulator, output) in accumulators.iter().zip(&body.outputs) {
+                    if !same_group_type(*accumulator, *output) {
+                        return Err(BytecodeVerifyError::InvalidControlFlow {
+                            instruction: instruction_index,
+                        });
+                    }
+                }
+                for (accumulator, next) in accumulators.iter().zip(next) {
+                    if !same_group_type(*accumulator, *next) {
+                        return Err(BytecodeVerifyError::InvalidControlFlow {
+                            instruction: instruction_index,
+                        });
+                    }
+                }
+                for (initial, accumulator) in initial.iter().zip(accumulators) {
+                    if feedback_store_type(*initial)
+                        != group_store_type(*accumulator).expect("runtime accumulator")
+                    {
+                        return Err(BytecodeVerifyError::InvalidControlFlow {
+                            instruction: instruction_index,
+                        });
+                    }
+                }
+                let mut nested_initialization = RegisterInitialization {
+                    scalar: scalar_initialized.clone(),
+                    audio: audio_initialized.clone(),
+                    wide: wide_initialized.clone(),
+                    word: word_initialized.clone(),
+                    predicate: predicate_initialized.clone(),
+                    scalar_values: scalar_values.clone(),
+                };
+                nested_initialization.word.insert(index.index());
+                for accumulator in accumulators {
+                    initialize_group(&mut nested_initialization, *accumulator);
+                }
+                verify_control_block(bytecode, body, &nested_initialization)?;
+                for accumulator in accumulators.iter().chain(next) {
+                    initialize_group_operand(
+                        *accumulator,
+                        &mut scalar_initialized,
+                        &mut audio_initialized,
+                        &mut wide_initialized,
+                        &mut word_initialized,
+                        &mut predicate_initialized,
+                    );
+                }
+            }
+            Instruction::RuntimeMatch { arms, results } => {
+                if arms.is_empty() {
+                    return Err(BytecodeVerifyError::InvalidControlFlow {
+                        instruction: instruction_index,
+                    });
+                }
+                let initialization = RegisterInitialization {
+                    scalar: scalar_initialized.clone(),
+                    audio: audio_initialized.clone(),
+                    wide: wide_initialized.clone(),
+                    word: word_initialized.clone(),
+                    predicate: predicate_initialized.clone(),
+                    scalar_values: scalar_values.clone(),
+                };
+                for arm in arms {
+                    if let Some(condition) = arm.condition {
+                        check_predicate(
+                            bytecode,
+                            &predicate_initialized,
+                            instruction_index,
+                            condition,
+                        )?;
+                    }
+                    if arm.body.outputs.len() != results.len() {
+                        return Err(BytecodeVerifyError::InvalidControlFlow {
+                            instruction: instruction_index,
+                        });
+                    }
+                    for (result, output) in results.iter().zip(&arm.body.outputs) {
+                        check_group_dst(bytecode, instruction_index, *result)?;
+                        if !same_group_type(*result, *output) {
+                            return Err(BytecodeVerifyError::InvalidControlFlow {
+                                instruction: instruction_index,
+                            });
+                        }
+                    }
+                    verify_control_block(bytecode, &arm.body, &initialization)?;
+                }
+                for result in results {
+                    initialize_group_operand(
+                        *result,
+                        &mut scalar_initialized,
+                        &mut audio_initialized,
+                        &mut wide_initialized,
+                        &mut word_initialized,
+                        &mut predicate_initialized,
+                    );
+                }
+            }
             Instruction::NegWide { dst, src } => {
                 check_wide_dst(bytecode, instruction_index, *dst)?;
                 check_wide(bytecode, &wide_initialized, instruction_index, *src)?;
@@ -1629,9 +2044,11 @@ fn verify_with_initializers(
         }
     }
 
-    if state_used.len() != bytecode.state_count {
+    let mut all_state_uses = BTreeSet::new();
+    collect_state_uses(&bytecode.instructions, &mut all_state_uses);
+    if require_all_states && all_state_uses.len() != bytecode.state_count {
         for index in 0..bytecode.state_count {
-            if !state_used.contains(&index) {
+            if !all_state_uses.contains(&index) {
                 return Err(BytecodeVerifyError::MissingState(StateId::new(index)));
             }
         }

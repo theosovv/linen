@@ -240,11 +240,14 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         predicate_register_count: 0,
         state_count: 0,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
             right: AudioRegister::new(5),
         },
+        control_source_count: 0,
+        control_origins: Vec::new(),
         debug_origins: None,
     };
     let mut vm = Vm::new(&bytecode, VmConfig::default()).unwrap();
@@ -838,4 +841,45 @@ fn spec_4_11_bounded_store_render_and_reset_have_zero_steady_state_allocations()
         Ok(())
     });
     assert_zero_allocations("bounded Store reset", measurement);
+}
+
+#[test]
+fn spec_4_11_bounded_cfg_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = common::compile_program(
+        "type Choice = | A { value: Sig } | B { value: Sig };\nlet choices: Seq<Choice, 2> = [A { value: 0.1 }, B { value: 0.2 }];\nlet selected = seq_get(choices, u64(1));\nlet result = match selected { | A { value } => value | B { value } => value };\nlet summands: Seq<Sig, 1> = [result];\nlet sum: Sig = fold_seq(summands, 0.0, (state, element) => state + element);\nlet steps: Seq<Sig, 2> = [0.1, 0.2];\nlet bank: Store<Sig, 1> = store_from_seq([0.0]);\nlet effects = each_seq(steps, (element) => store_set(bank, u64(0), element));\nlet out = sum + store_get(bank, u64(0));\nrender 0.375ms;",
+        2,
+    );
+    let mut vm = create_vm(&program).expect("bounded CFG VM creation must succeed");
+    let mut block = [0.0; 6];
+    let lengths = [2, 1, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("bounded CFG warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("bounded CFG render", measurement);
+    let measurement = measure(|| {
+        vm.reset();
+        Ok(())
+    });
+    assert_zero_allocations("bounded CFG reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.bytecode)
+        .expect("bounded CFG kernel lowering must succeed");
+    let mut kernel = linen::kernel::FrameKernel::new(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: program.config.sample_rate,
+            block_size: program.config.block_size,
+            max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: program.config.max_vm_memory_bytes,
+            max_event_memory_bytes: program.config.max_event_memory_bytes,
+        },
+    )
+    .expect("bounded CFG kernel creation must succeed");
+    exercise_kernel(&mut kernel, &mut block, &lengths).expect("bounded CFG kernel warm-up");
+    let measurement = measure(|| exercise_kernel(&mut kernel, &mut block, &lengths));
+    assert_eq!(
+        measurement.after, measurement.before,
+        "bounded CFG safe kernel allocated in steady state"
+    );
+    measurement.result.expect("bounded CFG kernel render");
 }

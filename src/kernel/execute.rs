@@ -513,6 +513,100 @@ fn execute_operation(
                 )?;
             }
         }
+        KernelOp::SeqWrite {
+            sequence,
+            element,
+            values,
+        } => {
+            let descriptor = &ir.sequences[*sequence];
+            for (leaf, value) in values.iter().enumerate() {
+                let value = state.read_value(*value);
+                state.seq_set(
+                    StoreOperation {
+                        operation,
+                        store: *sequence,
+                        index: *element,
+                        capacity: descriptor.capacity,
+                        leaves_per_element: descriptor.leaves_per_element,
+                        sample_index,
+                    },
+                    leaf,
+                    value,
+                )?;
+            }
+        }
+        KernelOp::SeqGet {
+            dst,
+            sequence,
+            index,
+            leaf,
+        } => {
+            let index = read_u64(state, *index);
+            let descriptor = &ir.sequences[*sequence];
+            let value = state.seq_get(
+                StoreOperation {
+                    operation,
+                    store: *sequence,
+                    index,
+                    capacity: descriptor.capacity,
+                    leaves_per_element: descriptor.leaves_per_element,
+                    sample_index,
+                },
+                *leaf,
+            )?;
+            state.write_value(*dst, value);
+        }
+        KernelOp::BoundedLoop {
+            length,
+            index,
+            initial,
+            accumulators,
+            next,
+            body,
+            body_outputs,
+            ..
+        } => {
+            for (initial, accumulator) in initial.iter().zip(accumulators) {
+                let value = state.read_value(*initial);
+                state.write_value(*accumulator, value);
+            }
+            let length = read_u64(state, *length);
+            for iteration in 0..length {
+                state.write_value(*index, ScalarValue::U64(iteration));
+                execute_block(ir, *body, state, frame, sample_index)?;
+                for (next, output) in next.iter().zip(body_outputs) {
+                    let value = state.read_value(*output);
+                    state.write_value(*next, value);
+                }
+                for (accumulator, next) in accumulators.iter().zip(next.iter()) {
+                    let value = state.read_value(*next);
+                    state.write_value(*accumulator, value);
+                }
+            }
+        }
+        KernelOp::RuntimeMatch { arms, results } => {
+            let mut selected = None;
+            for arm in arms {
+                if arm
+                    .condition
+                    .is_none_or(|condition| read_bool(state, condition))
+                {
+                    selected = Some(arm);
+                    break;
+                }
+            }
+            let Some(selected) = selected else {
+                return Err(KernelRuntimeError::CheckFailed {
+                    operation,
+                    sample_index,
+                });
+            };
+            execute_block(ir, selected.body, state, frame, sample_index)?;
+            for (result, output) in results.iter().zip(&selected.outputs) {
+                let value = state.read_value(*output);
+                state.write_value(*result, value);
+            }
+        }
         KernelOp::SetOutput { src } => {
             let value = read_f32(state, *src);
             state.write_output(frame, value, None, sample_index)?;

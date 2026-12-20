@@ -1,7 +1,7 @@
 use std::{error::Error, fmt};
 
 use crate::{
-    bytecode::{FeedbackInitial, StateId},
+    bytecode::{BytecodeSequence, FeedbackInitial, StateId, StoreValueType},
     dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
     ir::StateGroupId,
     vm::{VmConfig, VmConfigError},
@@ -146,6 +146,7 @@ impl KernelMemoryRequirements {
         let store_checkpoint_headers =
             checked_bytes(ir.stores.len(), size_of::<Vec<ScalarValue>>())?;
         let store_checkpoint_touched = checked_bytes(ir.stores.len(), size_of::<bool>())?;
+        let sequence_headers = checked_bytes(ir.sequences.len(), size_of::<Vec<ScalarValue>>())?;
         let working_bytes = [
             size_of::<KernelState>(),
             values_bytes,
@@ -156,6 +157,7 @@ impl KernelMemoryRequirements {
             store_headers,
             store_checkpoint_headers,
             store_checkpoint_touched,
+            sequence_headers,
             ir.event_memory_bytes,
         ]
         .into_iter()
@@ -303,6 +305,7 @@ pub struct KernelState {
     stores: Vec<Vec<ScalarValue>>,
     store_checkpoints: Vec<Vec<ScalarValue>>,
     store_checkpoint_touched: Vec<bool>,
+    sequences: Vec<Vec<ScalarValue>>,
     groups: Vec<GroupScratch>,
     pub(super) output: Vec<f32>,
     pub(super) sample_index: u64,
@@ -356,6 +359,11 @@ impl KernelState {
                     .collect()
             })
             .collect();
+        let sequences = ir
+            .sequences
+            .iter()
+            .map(sequence_values)
+            .collect::<Result<Vec<_>, _>>()?;
         let group_count = ir
             .blocks
             .iter()
@@ -401,6 +409,7 @@ impl KernelState {
             store_checkpoints: stores.clone(),
             store_checkpoint_touched: vec![false; stores.len()],
             stores,
+            sequences,
             groups,
             output: vec![0.0; config.block_size * ir.output.channels()],
             sample_index: 0,
@@ -442,6 +451,9 @@ impl KernelState {
             checkpoint.clone_from_slice(initial);
         }
         self.store_checkpoint_touched.fill(false);
+        for value in self.sequences.iter_mut().flatten() {
+            *value = zero_value(value.ty());
+        }
         self.output.fill(0.0);
         self.sample_index = 0;
         self.poisoned = false;
@@ -664,6 +676,44 @@ impl KernelState {
         Ok(())
     }
 
+    pub fn seq_get(
+        &self,
+        request: StoreOperation,
+        leaf: usize,
+    ) -> Result<ScalarValue, KernelRuntimeError> {
+        if request.index >= request.capacity {
+            return Err(KernelRuntimeError::BoundsCheckFailed {
+                operation: request.operation,
+                store: None,
+                capacity: request.capacity,
+                index: request.index,
+                sample_index: request.sample_index,
+            });
+        }
+        let position = request.index as usize * request.leaves_per_element + leaf;
+        Ok(self.sequences[request.store][position])
+    }
+
+    pub fn seq_set(
+        &mut self,
+        request: StoreOperation,
+        leaf: usize,
+        value: ScalarValue,
+    ) -> Result<(), KernelRuntimeError> {
+        if request.index >= request.capacity {
+            return Err(KernelRuntimeError::BoundsCheckFailed {
+                operation: request.operation,
+                store: None,
+                capacity: request.capacity,
+                index: request.index,
+                sample_index: request.sample_index,
+            });
+        }
+        let position = request.index as usize * request.leaves_per_element + leaf;
+        self.sequences[request.store][position] = value;
+        Ok(())
+    }
+
     pub fn write_output(
         &mut self,
         frame: usize,
@@ -683,6 +733,27 @@ impl KernelState {
         }
         Ok(())
     }
+}
+
+fn sequence_values(descriptor: &BytecodeSequence) -> Result<Vec<ScalarValue>, KernelCreateError> {
+    let capacity =
+        usize::try_from(descriptor.capacity).map_err(|_| KernelCreateError::SizeOverflow)?;
+    let length = capacity
+        .checked_mul(descriptor.leaves_per_element)
+        .ok_or(KernelCreateError::SizeOverflow)?;
+    let mut values = Vec::with_capacity(length);
+    for _ in 0..capacity {
+        for ty in &descriptor.leaf_types {
+            let ty = match ty {
+                StoreValueType::Audio => ScalarType::F32,
+                StoreValueType::Wide => ScalarType::F64,
+                StoreValueType::Word => ScalarType::U64,
+                StoreValueType::Predicate => ScalarType::Bool,
+            };
+            values.push(zero_value(ty));
+        }
+    }
+    Ok(values)
 }
 
 fn scalar_from_initial(initial: FeedbackInitial) -> ScalarValue {

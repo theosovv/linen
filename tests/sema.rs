@@ -74,6 +74,37 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
                 assert_expression_spans(argument, sources);
             }
         }
+        TypedExprKind::FoldSeq {
+            sequence,
+            initial,
+            reducer,
+        }
+        | TypedExprKind::FoldEvents {
+            events: sequence,
+            initial,
+            reducer,
+        } => {
+            assert_expression_spans(sequence, sources);
+            assert_expression_spans(initial, sources);
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
+        }
+        TypedExprKind::EachSeq {
+            sequence,
+            body: reducer,
+        }
+        | TypedExprKind::EachEvents {
+            events: sequence,
+            body: reducer,
+        } => {
+            assert_expression_spans(sequence, sources);
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
+        }
         TypedExprKind::Unary { operand, .. } => assert_expression_spans(operand, sources),
         TypedExprKind::Binary { left, right, .. } => {
             assert_expression_spans(left, sources);
@@ -132,6 +163,9 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
         }
         | TypedExprKind::TimedFieldAccess {
             target, identifier, ..
+        }
+        | TypedExprKind::EventFieldAccess {
+            target, identifier, ..
         } => {
             assert_expression_spans(target, sources);
             assert_valid_span(identifier.span, sources);
@@ -167,6 +201,8 @@ fn assert_pattern_spans(pattern: &linen::sema::TypedPattern, sources: &SourceMap
         TypedPatternKind::Binding { identifier, .. } => {
             assert_valid_span(identifier.span, sources);
         }
+        TypedPatternKind::OptionNone => {}
+        TypedPatternKind::OptionSome(pattern) => assert_pattern_spans(pattern, sources),
         TypedPatternKind::Record { fields, .. } | TypedPatternKind::Variant { fields, .. } => {
             for field in fields {
                 assert_valid_span(field.name.span, sources);
@@ -189,7 +225,7 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 33);
+    assert_eq!(BUILTINS.len(), 37);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);

@@ -13,14 +13,15 @@ use crate::{
 };
 
 use super::{
-    BindingId, ConstArgument, ContainerType, EvalScalar, EvalValue, ExportedSymbol, FieldId,
-    FunctionId, FunctionLimits, GenericArgument, LayoutContext, LayoutError, OptionType,
-    PatternLimits, Scopes, SymbolStorage, TimedField, TimedType, Type, TypeId, TypedBinding,
-    TypedEventDecl, TypedExpr, TypedExprKind, TypedFieldDecl, TypedFieldPattern, TypedFieldValue,
-    TypedFunction, TypedGenericParameter, TypedMatchArm, TypedModule, TypedModuleGraph,
-    TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind, TypedProgram, TypedRender,
-    TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId, builtin_by_name,
-    layout_of, resolve::Namespace,
+    BindingId, ConstArgument, ContainerType, EvalScalar, EvalValue, EventField, EventType,
+    ExportedSymbol, FieldId, FunctionId, FunctionLimits, GenericArgument, LayoutContext,
+    LayoutError, OptionType, PatternLimits, Scopes, SymbolStorage, TimedField, TimedType, Type,
+    TypeId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind, TypedFieldDecl,
+    TypedFieldPattern, TypedFieldValue, TypedFunction, TypedGenericParameter, TypedInlineParameter,
+    TypedInlineReducer, TypedMatchArm, TypedModule, TypedModuleGraph, TypedModuleTopDecl,
+    TypedParameter, TypedPattern, TypedPatternKind, TypedProgram, TypedRender, TypedTopDecl,
+    TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId, builtin_by_name, layout_of,
+    resolve::Namespace,
 };
 
 type Constants = HashMap<BindingId, EvalValue>;
@@ -509,7 +510,7 @@ fn check_declarations(
 
 fn check_event_declaration(
     declaration: &EventDecl,
-    scopes: &Scopes,
+    scopes: &mut Scopes,
     symbols: &mut SymbolStorage,
     entry: bool,
 ) -> Result<TypedEventDecl, Diagnostic> {
@@ -544,8 +545,11 @@ fn check_event_declaration(
         .map_err(|error| layout_diagnostic(declaration.annotation.span, error))?;
     super::batch_live_bytes(payload, capacity)
         .map_err(|error| layout_diagnostic(declaration.annotation.span, error))?;
+    let binding = symbols.define(declaration.name.name.clone(), ty, declaration.name.span);
+    scopes.define_value(declaration.name.name.clone(), binding);
     Ok(TypedEventDecl {
         id: symbols.define_stream(),
+        binding,
         direction: declaration.direction,
         name: declaration.name.clone(),
         annotation: declaration.annotation.clone(),
@@ -1019,8 +1023,10 @@ fn check_function(
                 | Type::Seq(_)
                 | Type::Store(_)
                 | Type::Events(_)
+                | Type::Event(_)
                 | Type::Timed(_)
-                | Type::Option(_) => None,
+                | Type::Option(_)
+                | Type::Unit => None,
             };
             generic_values.insert(parameter.id, value);
         }
@@ -1275,7 +1281,10 @@ fn inference_expected(
         ExprKind::Sequence(_) | ExprKind::GenericCall { .. } => true,
         ExprKind::Identifier(identifier) if identifier.name == "None" => true,
         ExprKind::Call { callee, .. }
-            if matches!(callee.name.as_str(), "Some" | "at" | "store_from_seq") =>
+            if matches!(
+                callee.name.as_str(),
+                "Some" | "at" | "store_from_seq" | "fold_seq" | "fold_events"
+            ) =>
         {
             true
         }
@@ -2059,8 +2068,14 @@ fn check_bounded_builtin(
 ) -> Result<TypedExpr, Diagnostic> {
     let expected_arity = match builtin {
         super::BuiltinId::STORE_FROM_SEQ => 1,
-        super::BuiltinId::SEQ_GET | super::BuiltinId::STORE_GET | super::BuiltinId::AT => 2,
-        super::BuiltinId::STORE_SET => 3,
+        super::BuiltinId::SEQ_GET
+        | super::BuiltinId::STORE_GET
+        | super::BuiltinId::AT
+        | super::BuiltinId::EACH_SEQ
+        | super::BuiltinId::EACH_EVENTS => 2,
+        super::BuiltinId::STORE_SET
+        | super::BuiltinId::FOLD_SEQ
+        | super::BuiltinId::FOLD_EVENTS => 3,
         _ => unreachable!("only bounded builtins use generic builtin checking"),
     };
     if arguments.len() != expected_arity {
@@ -2081,6 +2096,12 @@ fn check_bounded_builtin(
         _ => unreachable!("bounded builtin checking requires a call expression"),
     };
     let (ty, kind) = match builtin {
+        super::BuiltinId::FOLD_SEQ
+        | super::BuiltinId::FOLD_EVENTS
+        | super::BuiltinId::EACH_SEQ
+        | super::BuiltinId::EACH_EVENTS => {
+            return check_inline_loop(expression, builtin, arguments, expected_result, context);
+        }
         super::BuiltinId::SEQ_GET | super::BuiltinId::STORE_GET => {
             let collection = check_expression_expecting(&arguments[0], None, context)?;
             let element = match collection.ty {
@@ -2229,6 +2250,313 @@ fn check_bounded_builtin(
         ty,
         span: expression.span,
     })
+}
+
+fn check_inline_loop(
+    expression: &Expr,
+    builtin: super::BuiltinId,
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let fold = matches!(
+        builtin,
+        super::BuiltinId::FOLD_SEQ | super::BuiltinId::FOLD_EVENTS
+    );
+    let events = matches!(
+        builtin,
+        super::BuiltinId::FOLD_EVENTS | super::BuiltinId::EACH_EVENTS
+    );
+    let collection = check_expression_expecting(&arguments[0], None, context)?;
+    let element = match (events, collection.ty) {
+        (false, Type::Seq(_)) => {
+            context
+                .symbols
+                .container(collection.ty)
+                .expect("interned Seq")
+                .element
+        }
+        (true, Type::Events(_)) => {
+            let payload = context
+                .symbols
+                .container(collection.ty)
+                .expect("interned Events")
+                .element;
+            Type::Event(context.symbols.intern_event(EventType { payload }))
+        }
+        _ => {
+            return Err(Diagnostic::error(
+                ErrorCode::EventDirectionMismatch,
+                "bounded iteration received the wrong collection type",
+                DiagnosticLabel::new(
+                    arguments[0].span,
+                    if events {
+                        "expected Events<T, N>"
+                    } else {
+                        "expected Seq<T, N>"
+                    },
+                ),
+            ));
+        }
+    };
+
+    let initial = if fold {
+        let initial = check_expression_expecting(&arguments[1], expected_result, context)?;
+        let initial = if let Some(expected) = expected_result {
+            coerce_to_type(initial, expected, None, context.constants)?
+        } else {
+            initial
+        };
+        validate_runtime_layout(
+            initial.ty,
+            LayoutContext::RuntimeValue,
+            arguments[1].span,
+            context.symbols,
+        )?;
+        Some(initial)
+    } else {
+        None
+    };
+    let parameter_types = if let Some(initial) = &initial {
+        vec![initial.ty, element]
+    } else {
+        vec![element]
+    };
+    let body_index = usize::from(fold) + 1;
+    let expected_body = initial.as_ref().map(|initial| initial.ty);
+    let reducer = check_inline_reducer(
+        &arguments[body_index],
+        &parameter_types,
+        expected_body,
+        context,
+    )?;
+    if fold && !inline_body_is_read_only(&reducer.body, context.functions, &mut BTreeSet::new()) {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "read-only fold body contains a mutation or stateful DSP",
+            DiagnosticLabel::new(
+                expression.span,
+                "fold reducers may contain only read-only operations and checked validation",
+            ),
+        ));
+    }
+
+    let ty = initial.as_ref().map_or(Type::Unit, |initial| initial.ty);
+    let kind = match builtin {
+        super::BuiltinId::FOLD_SEQ => TypedExprKind::FoldSeq {
+            sequence: Box::new(collection),
+            initial: Box::new(initial.expect("fold initial was checked")),
+            reducer,
+        },
+        super::BuiltinId::FOLD_EVENTS => TypedExprKind::FoldEvents {
+            events: Box::new(collection),
+            initial: Box::new(initial.expect("fold initial was checked")),
+            reducer,
+        },
+        super::BuiltinId::EACH_SEQ => TypedExprKind::EachSeq {
+            sequence: Box::new(collection),
+            body: reducer,
+        },
+        super::BuiltinId::EACH_EVENTS => TypedExprKind::EachEvents {
+            events: Box::new(collection),
+            body: reducer,
+        },
+        _ => unreachable!("inline loop builtin was matched"),
+    };
+    Ok(TypedExpr {
+        kind,
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_inline_reducer(
+    expression: &Expr,
+    parameter_types: &[Type],
+    expected_body: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedInlineReducer, Diagnostic> {
+    let ExprKind::InlineFunction { parameters, body } = &expression.kind else {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "bounded iteration requires an inline reducer",
+            DiagnosticLabel::new(expression.span, "expected `(parameters) => expression`"),
+        ));
+    };
+    if parameters.len() != parameter_types.len() {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "inline reducer has the wrong parameter count",
+            DiagnosticLabel::new(
+                expression.span,
+                format!("expected {} parameters", parameter_types.len()),
+            ),
+        ));
+    }
+
+    context.scopes.push_scope();
+    let mut saved = Vec::new();
+    let checked = (|| {
+        let mut typed_parameters = Vec::with_capacity(parameters.len());
+        for (parameter, ty) in parameters.iter().zip(parameter_types) {
+            if let Some(first) = context.scopes.current_value(&parameter.name) {
+                let first = context
+                    .symbols
+                    .get(first)
+                    .expect("inline parameter must have a symbol");
+                return Err(duplicate_declaration(parameter, first.span));
+            }
+            let id = context
+                .symbols
+                .define(parameter.name.clone(), *ty, parameter.span);
+            context.scopes.define_value(parameter.name.clone(), id);
+            saved.push((id, context.values.insert(id, None)));
+            typed_parameters.push(TypedInlineParameter {
+                id,
+                name: parameter.clone(),
+                ty: *ty,
+                span: parameter.span,
+            });
+        }
+        let body = check_expression_expecting(body, expected_body, context)?;
+        let body = if let Some(expected) = expected_body {
+            coerce_to_type(body, expected, None, context.constants)?
+        } else {
+            body
+        };
+        Ok(TypedInlineReducer {
+            parameters: typed_parameters,
+            body: Box::new(body),
+            span: expression.span,
+        })
+    })();
+    context.scopes.pop_scope();
+    for (id, previous) in saved.into_iter().rev() {
+        if let Some(previous) = previous {
+            context.values.insert(id, previous);
+        } else {
+            context.values.remove(&id);
+        }
+    }
+    checked
+}
+
+fn inline_body_is_read_only(
+    expression: &TypedExpr,
+    functions: &[TypedFunction],
+    visiting: &mut BTreeSet<FunctionId>,
+) -> bool {
+    match &expression.kind {
+        TypedExprKind::BuiltinCall {
+            builtin, arguments, ..
+        } => {
+            if matches!(
+                *builtin,
+                super::BuiltinId::PHASE
+                    | super::BuiltinId::DELAY
+                    | super::BuiltinId::STORE_FROM_SEQ
+                    | super::BuiltinId::STORE_SET
+            ) {
+                return false;
+            }
+            inline_body_is_read_only_slice(arguments, functions, visiting)
+        }
+        TypedExprKind::FunctionCall {
+            function,
+            arguments,
+            ..
+        }
+        | TypedExprKind::GenericFunctionCall {
+            function,
+            arguments,
+            ..
+        } => {
+            if !inline_body_is_read_only_slice(arguments, functions, visiting)
+                || !visiting.insert(*function)
+            {
+                return false;
+            }
+            let read_only = functions.get(function.index()).is_some_and(|function| {
+                inline_body_is_read_only(&function.body, functions, visiting)
+            });
+            visiting.remove(function);
+            read_only
+        }
+        TypedExprKind::FoldSeq {
+            sequence,
+            initial,
+            reducer,
+        }
+        | TypedExprKind::FoldEvents {
+            events: sequence,
+            initial,
+            reducer,
+        } => {
+            inline_body_is_read_only(sequence, functions, visiting)
+                && inline_body_is_read_only(initial, functions, visiting)
+                && inline_body_is_read_only(&reducer.body, functions, visiting)
+        }
+        TypedExprKind::EachSeq { .. }
+        | TypedExprKind::EachEvents { .. }
+        | TypedExprKind::Feedback { .. }
+        | TypedExprKind::RecordFeedback { .. }
+        | TypedExprKind::Step { .. } => false,
+        TypedExprKind::Sequence(values) => {
+            inline_body_is_read_only_slice(values, functions, visiting)
+        }
+        TypedExprKind::At { at, payload } => {
+            inline_body_is_read_only(at, functions, visiting)
+                && inline_body_is_read_only(payload, functions, visiting)
+        }
+        TypedExprKind::OptionSome(value)
+        | TypedExprKind::Group(value)
+        | TypedExprKind::LiftFloatToSig(value)
+        | TypedExprKind::LiftFloatToSig64(value) => {
+            inline_body_is_read_only(value, functions, visiting)
+        }
+        TypedExprKind::OptionNone
+        | TypedExprKind::Number(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::U64(_)
+        | TypedExprKind::Identifier { .. } => true,
+        TypedExprKind::Unary { operand, .. } => {
+            inline_body_is_read_only(operand, functions, visiting)
+        }
+        TypedExprKind::Binary { left, right, .. } => {
+            inline_body_is_read_only(left, functions, visiting)
+                && inline_body_is_read_only(right, functions, visiting)
+        }
+        TypedExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .all(|binding| inline_body_is_read_only(&binding.value, functions, visiting))
+                && inline_body_is_read_only(result, functions, visiting)
+        }
+        TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => fields
+            .iter()
+            .all(|field| inline_body_is_read_only(&field.value, functions, visiting)),
+        TypedExprKind::FieldAccess { target, .. }
+        | TypedExprKind::TimedFieldAccess { target, .. }
+        | TypedExprKind::EventFieldAccess { target, .. } => {
+            inline_body_is_read_only(target, functions, visiting)
+        }
+        TypedExprKind::Match { scrutinee, arms } => {
+            inline_body_is_read_only(scrutinee, functions, visiting)
+                && arms
+                    .iter()
+                    .all(|arm| inline_body_is_read_only(&arm.body, functions, visiting))
+        }
+    }
+}
+
+fn inline_body_is_read_only_slice(
+    expressions: &[TypedExpr],
+    functions: &[TypedFunction],
+    visiting: &mut BTreeSet<FunctionId>,
+) -> bool {
+    expressions
+        .iter()
+        .all(|expression| inline_body_is_read_only(expression, functions, visiting))
 }
 
 fn check_at_frame(
@@ -2448,6 +2776,11 @@ fn check_expression(
             };
             check_sequence(expression, elements, None, &mut context)
         }
+        ExprKind::InlineFunction { .. } => Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "inline reducers are valid only as bounded iteration arguments",
+            DiagnosticLabel::new(expression.span, "this reducer cannot escape into a value"),
+        )),
         ExprKind::Duration(literal) => Err(Diagnostic::error(
             ErrorCode::UnexpectedToken,
             "duration literal is valid only as the first argument of `at`",
@@ -2840,6 +3173,46 @@ fn check_field_access(
         .symbols
         .get(receiver)
         .expect("the receiver binding must have a stored symbol");
+    if let Type::Event(id) = receiver_symbol.ty {
+        let payload = context
+            .symbols
+            .event(id)
+            .expect("interned Event type")
+            .payload;
+        let (field, ty) = match identifier.name.as_str() {
+            "id" => (EventField::Id, Type::EventId),
+            "at" => (EventField::At, Type::U64),
+            "sequence" => (EventField::Sequence, Type::U64),
+            "payload" => (EventField::Payload, payload),
+            _ => {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnknownField,
+                    format!("unknown Event field `{}`", identifier.name),
+                    DiagnosticLabel::new(
+                        identifier.member_span,
+                        "expected `id`, `at`, `sequence` or `payload`",
+                    ),
+                ));
+            }
+        };
+        let target = TypedExpr {
+            kind: TypedExprKind::Identifier {
+                id: receiver,
+                identifier: namespace.clone(),
+            },
+            ty: receiver_symbol.ty,
+            span: namespace.span,
+        };
+        return Ok(TypedExpr {
+            kind: TypedExprKind::EventFieldAccess {
+                target: Box::new(target),
+                field,
+                identifier: Identifier::new(identifier.name.clone(), identifier.member_span),
+            },
+            ty,
+            span: expression.span,
+        });
+    }
     if let Type::Timed(id) = receiver_symbol.ty {
         let payload = context
             .symbols
@@ -2943,7 +3316,10 @@ fn check_match(
         context.values,
     )?;
     let scrutinee_type = scrutinee.ty;
-    if !matches!(scrutinee_type, Type::Record(_) | Type::Variant(_)) {
+    if !matches!(
+        scrutinee_type,
+        Type::Record(_) | Type::Variant(_) | Type::Option(_)
+    ) {
         return Err(Diagnostic::error(
             ErrorCode::TypeMismatch,
             format!("match requires a named record or variant, found `{scrutinee_type:?}`"),
@@ -3082,7 +3458,30 @@ fn check_pattern(
                 span: pattern.span,
             })
         }
+        PatternKind::OptionSome(payload) => {
+            let Type::Option(id) = expected else {
+                return Err(type_mismatch(pattern.span, expected, expected, None));
+            };
+            let payload_type = context.symbols.option(id).expect("interned Option").payload;
+            let payload = check_pattern(payload, payload_type, context)?;
+            Ok(TypedPattern {
+                kind: TypedPatternKind::OptionSome(Box::new(payload)),
+                ty: expected,
+                span: pattern.span,
+            })
+        }
         PatternKind::Constructor { path, fields } => {
+            if path.namespace.is_none()
+                && path.name == "None"
+                && fields.is_none()
+                && let Type::Option(_) = expected
+            {
+                return Ok(TypedPattern {
+                    kind: TypedPatternKind::OptionNone,
+                    ty: expected,
+                    span: pattern.span,
+                });
+            }
             let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
             let (actual, expected_fields) =
                 constructor_type_and_fields(constructor, context.symbols);
@@ -3342,8 +3741,10 @@ fn step_output_leaf_status(ty: Type, symbols: &SymbolStorage) -> Option<bool> {
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
+        | Type::Event(_)
         | Type::Timed(_)
-        | Type::Option(_) => None,
+        | Type::Option(_)
+        | Type::Unit => None,
     }
 }
 
@@ -3889,6 +4290,9 @@ impl ExpansionEvaluator {
                 if self.known_only {
                     return Ok(None);
                 }
+                if matches!(expression.ty, Type::Events(_)) {
+                    return Ok(Some(EvalValue::runtime()));
+                }
 
                 let diagnostic = Diagnostic::error(
                     ErrorCode::UnknownName,
@@ -3935,7 +4339,7 @@ impl ExpansionEvaluator {
                 if matches!(
                     *builtin,
                     super::BuiltinId::SEQ_GET | super::BuiltinId::STORE_GET
-                ) && matches!(expression.ty, Type::Variant(_))
+                ) && matches!(expression.ty, Type::Variant(_) | Type::Option(_))
                 {
                     return Ok(Some(EvalValue::RuntimeVariant));
                 }
@@ -3955,6 +4359,32 @@ impl ExpansionEvaluator {
                         return Err(self.with_call_chain(diagnostic, span));
                     }
                 }
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::FoldSeq {
+                sequence, initial, ..
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(sequence, constants, functions, values)?;
+                self.evaluate_expression(initial, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::FoldEvents {
+                events, initial, ..
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(events, constants, functions, values)?;
+                self.evaluate_expression(initial, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::EachSeq { sequence, .. } => {
+                self.charge_node()?;
+                self.evaluate_expression(sequence, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::EachEvents { events, .. } => {
+                self.charge_node()?;
+                self.evaluate_expression(events, constants, functions, values)?;
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::FunctionCall {
@@ -4174,6 +4604,7 @@ impl ExpansionEvaluator {
             | TypedExprKind::Variant { .. }
             | TypedExprKind::FieldAccess { .. }
             | TypedExprKind::TimedFieldAccess { .. }
+            | TypedExprKind::EventFieldAccess { .. }
             | TypedExprKind::Match { .. } => {
                 self.evaluate_structured_expression(expression, constants, functions, values)
             }
@@ -4236,6 +4667,10 @@ impl ExpansionEvaluator {
                     TimedField::Payload => Ok(*payload),
                 }
             }
+            TypedExprKind::EventFieldAccess { target, .. } => {
+                self.evaluate_expression(target, constants, functions, values)?;
+                Ok(None)
+            }
             TypedExprKind::Match { scrutinee, arms } => {
                 let value = self.evaluate_expression(scrutinee, constants, functions, values)?;
                 let Some(value) = value else {
@@ -4243,19 +4678,7 @@ impl ExpansionEvaluator {
                         .evaluate_unknown_match_arms(arms, None, constants, functions, values);
                 };
                 if matches!(value, EvalValue::RuntimeVariant) {
-                    if !self.allow_unknown_store_initial {
-                        let diagnostic = Diagnostic::error(
-                            ErrorCode::InvalidEventUsage,
-                            "runtime match requires the bounded CFG stage",
-                            DiagnosticLabel::new(
-                                expression.span,
-                                "this scrutinee is not known during graph construction",
-                            ),
-                        );
-                        return Err(self.with_call_chain(diagnostic, expression.span));
-                    }
-                    return self
-                        .evaluate_unknown_match_arms(arms, None, constants, functions, values);
+                    return Ok(Some(EvalValue::runtime()));
                 }
 
                 for arm in arms {
@@ -4458,6 +4881,23 @@ fn bind_eval_pattern(
             values.insert(*id, value.cloned());
             EvalPatternMatch::Match
         }
+        TypedPatternKind::OptionNone => match value {
+            None => EvalPatternMatch::Unknown,
+            Some(EvalValue::Option { some: false, .. }) => EvalPatternMatch::Match,
+            _ => EvalPatternMatch::Mismatch,
+        },
+        TypedPatternKind::OptionSome(pattern) => match value {
+            None => {
+                let matched = bind_eval_pattern(pattern, None, values, saved);
+                debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+                EvalPatternMatch::Unknown
+            }
+            Some(EvalValue::Option {
+                some: true,
+                payload,
+            }) => bind_eval_pattern(pattern, payload.as_ref().as_ref(), values, saved),
+            _ => EvalPatternMatch::Mismatch,
+        },
         TypedPatternKind::Record {
             record: expected,
             fields: patterns,

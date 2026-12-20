@@ -76,6 +76,10 @@ pub enum KernelVerifyError {
         operation: OperationId,
         store: usize,
     },
+    InvalidSequence {
+        operation: OperationId,
+        sequence: usize,
+    },
     MissingGroupCommit {
         group: StateGroupId,
     },
@@ -157,6 +161,29 @@ struct Verifier<'a> {
 }
 
 impl<'a> Verifier<'a> {
+    fn block_read_only(&self, block: BlockId) -> bool {
+        self.kernel.blocks[block.index()]
+            .operations
+            .iter()
+            .all(|operation| match &operation.kind {
+                KernelOp::Phase { .. }
+                | KernelOp::Delay { .. }
+                | KernelOp::FeedbackRead { .. }
+                | KernelOp::FeedbackWrite { .. }
+                | KernelOp::FeedbackGroupRead { .. }
+                | KernelOp::FeedbackGroupWrite { .. }
+                | KernelOp::FeedbackGroupCommit { .. }
+                | KernelOp::StoreSet { .. } => false,
+                KernelOp::BoundedLoop {
+                    body, read_only, ..
+                } => *read_only && self.block_read_only(*body),
+                KernelOp::RuntimeMatch { arms, .. } => {
+                    arms.iter().all(|arm| self.block_read_only(arm.body))
+                }
+                _ => true,
+            })
+    }
+
     fn new(kernel: &'a FrameKernelIr) -> Self {
         Self {
             kernel,
@@ -578,10 +605,12 @@ impl<'a> Verifier<'a> {
             } => {
                 self.check_value(scope, operation, *condition, Some(ScalarType::Bool))?;
                 self.reserve_definition(operation, *dst)?;
-                let true_output =
-                    self.verify_block(*when_true, scope, operation, true, depth + 1)?;
-                let false_output =
-                    self.verify_block(*when_false, scope, operation, true, depth + 1)?;
+                let true_output = self
+                    .verify_block(*when_true, scope, operation, true, depth + 1)?
+                    .0;
+                let false_output = self
+                    .verify_block(*when_false, scope, operation, true, depth + 1)?
+                    .0;
                 if true_output.ty() != dst.ty() || false_output.ty() != dst.ty() {
                     return Err(KernelVerifyError::InvalidLazyBlock { operation });
                 }
@@ -771,6 +800,125 @@ impl<'a> Verifier<'a> {
                     self.check_value(scope, operation, *value, Some(store_scalar_type(*expected)))?;
                 }
             }
+            KernelOp::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => {
+                let Some(descriptor) = self.kernel.sequences.get(*sequence) else {
+                    return Err(KernelVerifyError::InvalidSequence {
+                        operation,
+                        sequence: *sequence,
+                    });
+                };
+                if *element >= descriptor.capacity || values.len() != descriptor.leaf_types.len() {
+                    return Err(KernelVerifyError::InvalidSequence {
+                        operation,
+                        sequence: *sequence,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    self.check_value(scope, operation, *value, Some(store_scalar_type(*expected)))?;
+                }
+            }
+            KernelOp::SeqGet {
+                dst,
+                sequence,
+                index,
+                leaf,
+            } => {
+                self.check_value(scope, operation, *index, Some(ScalarType::U64))?;
+                let Some(descriptor) = self.kernel.sequences.get(*sequence) else {
+                    return Err(KernelVerifyError::InvalidSequence {
+                        operation,
+                        sequence: *sequence,
+                    });
+                };
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(KernelVerifyError::InvalidSequence {
+                        operation,
+                        sequence: *sequence,
+                    });
+                };
+                let expected = store_scalar_type(*expected);
+                if dst.ty() != expected {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::BoundedLoop {
+                length,
+                index,
+                initial,
+                accumulators,
+                next,
+                body,
+                body_outputs,
+                read_only,
+            } => {
+                self.check_value(scope, operation, *length, Some(ScalarType::U64))?;
+                if initial.len() != accumulators.len()
+                    || accumulators.len() != next.len()
+                    || next.len() != body_outputs.len()
+                    || (*read_only && !self.block_read_only(*body))
+                {
+                    return Err(KernelVerifyError::InvalidControlFlow { operation });
+                }
+                self.reserve_definition(operation, *index)?;
+                for accumulator in accumulators.iter().chain(next) {
+                    self.reserve_definition(operation, *accumulator)?;
+                }
+                for (initial, accumulator) in initial.iter().zip(accumulators) {
+                    self.check_value(scope, operation, *initial, Some(accumulator.ty()))?;
+                }
+                let mut body_scope = scope.clone();
+                body_scope.initialized.insert(*index);
+                body_scope.initialized.extend(accumulators.iter().copied());
+                let body_scope = self
+                    .verify_block(*body, &body_scope, operation, false, depth + 1)?
+                    .1;
+                for ((output, accumulator), next) in body_outputs.iter().zip(accumulators).zip(next)
+                {
+                    self.check_value(&body_scope, operation, *output, Some(accumulator.ty()))?;
+                    if next.ty() != accumulator.ty() {
+                        return Err(KernelVerifyError::TypeMismatch {
+                            operation,
+                            expected: accumulator.ty(),
+                            actual: next.ty(),
+                        });
+                    }
+                }
+                scope.initialized.insert(*index);
+                scope.initialized.extend(accumulators.iter().copied());
+                scope.initialized.extend(next.iter().copied());
+            }
+            KernelOp::RuntimeMatch { arms, results } => {
+                if arms.is_empty() {
+                    return Err(KernelVerifyError::InvalidControlFlow { operation });
+                }
+                for result in results {
+                    self.reserve_definition(operation, *result)?;
+                }
+                for arm in arms {
+                    if let Some(condition) = arm.condition {
+                        self.check_value(scope, operation, condition, Some(ScalarType::Bool))?;
+                    }
+                    if arm.outputs.len() != results.len() {
+                        return Err(KernelVerifyError::InvalidControlFlow { operation });
+                    }
+                    let arm_scope = self
+                        .verify_block(arm.body, scope, operation, false, depth + 1)?
+                        .1;
+                    for (output, result) in arm.outputs.iter().zip(results) {
+                        self.check_value(&arm_scope, operation, *output, Some(result.ty()))?;
+                    }
+                }
+                scope.initialized.extend(results.iter().copied());
+            }
             KernelOp::SetOutput { src } => {
                 self.check_value(scope, operation, *src, Some(ScalarType::F32))?;
                 if self.kernel.output != KernelOutput::Mono {
@@ -797,7 +945,7 @@ impl<'a> Verifier<'a> {
         parent_operation: OperationId,
         pure: bool,
         depth: usize,
-    ) -> Result<ValueId, KernelVerifyError> {
+    ) -> Result<(ValueId, Scope), KernelVerifyError> {
         if depth > MAX_LAZY_DEPTH {
             return Err(KernelVerifyError::LazyDepthLimit);
         }
@@ -844,20 +992,23 @@ impl<'a> Verifier<'a> {
             self.verify_operation(&mut scope, operation.id, &operation.kind, pure, depth)?;
         }
         let output = self.kernel.blocks[block.index()].output;
-        match (pure, output) {
+        let output = match (pure, output) {
             (true, Some(output)) => {
                 if !scope.initialized.contains(&output) {
                     return Err(KernelVerifyError::InvalidLazyBlock {
                         operation: parent_operation,
                     });
                 }
-                Ok(output)
+                output
             }
-            (false, None) => Ok(ValueId::new(0, ScalarType::F32)),
-            _ => Err(KernelVerifyError::InvalidLazyBlock {
-                operation: parent_operation,
-            }),
-        }
+            (false, None) => ValueId::new(0, ScalarType::F32),
+            _ => {
+                return Err(KernelVerifyError::InvalidLazyBlock {
+                    operation: parent_operation,
+                });
+            }
+        };
+        Ok((output, scope))
     }
 
     fn finish(self) -> Result<(), KernelVerifyError> {
@@ -1014,6 +1165,18 @@ pub fn verify(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
                     store: store_index,
                 });
             }
+        }
+    }
+
+    for (sequence_index, sequence) in kernel.sequences.iter().enumerate() {
+        let expected = usize::try_from(sequence.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(sequence.leaves_per_element));
+        if sequence.leaves_per_element != sequence.leaf_types.len() || expected.is_none() {
+            return Err(KernelVerifyError::InvalidSequence {
+                operation: OperationId::new(0),
+                sequence: sequence_index,
+            });
         }
     }
 

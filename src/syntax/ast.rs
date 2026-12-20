@@ -276,6 +276,7 @@ impl Pattern {
     fn kind_depth(kind: &PatternKind) -> Option<usize> {
         match kind {
             PatternKind::Wildcard | PatternKind::Binding(_) => Some(0),
+            PatternKind::OptionSome(pattern) => pattern.depth().checked_add(1),
             PatternKind::Constructor { fields, .. } => fields
                 .as_deref()
                 .unwrap_or(&[])
@@ -292,6 +293,7 @@ impl Pattern {
 pub enum PatternKind {
     Wildcard,
     Binding(Identifier),
+    OptionSome(Box<Pattern>),
     Constructor {
         path: Identifier,
         fields: Option<Vec<FieldPattern>>,
@@ -325,6 +327,7 @@ impl Expr {
             ExprKind::Call { arguments, .. } | ExprKind::GenericCall { arguments, .. } => {
                 arguments.iter().map(Self::depth).max().unwrap_or(0)
             }
+            ExprKind::InlineFunction { body, .. } => body.depth(),
             ExprKind::Sequence(elements) => elements.iter().map(Self::depth).max().unwrap_or(0),
             ExprKind::Unary { operand, .. } | ExprKind::Group(operand) => operand.depth(),
             ExprKind::Binary { left, right, .. } => left.depth().max(right.depth()),
@@ -367,6 +370,10 @@ pub enum ExprKind {
         callee: Identifier,
         generic_arguments: Vec<TypeArgument>,
         arguments: Vec<Expr>,
+    },
+    InlineFunction {
+        parameters: Vec<Identifier>,
+        body: Box<Expr>,
     },
     Sequence(Vec<Expr>),
     Unary {

@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use crate::{
     bytecode::{
-        AudioRegister, BinaryOp, BytecodeStore, BytecodeVerifyError, FeedbackGroupField,
-        FeedbackInitial, FeedbackOperand, GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand,
-        OutputLayout, PredicateRegister, ScalarRegister, StateId, StoreValueType, UnaryMathOp,
-        WideRegister, WordRegister,
+        AudioRegister, BinaryOp, BytecodeMatchArm, BytecodeSequence, BytecodeStore,
+        BytecodeVerifyError, ControlBlock, FeedbackGroupField, FeedbackInitial, FeedbackOperand,
+        GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout, PredicateRegister,
+        ScalarRegister, StateId, StoreValueType, UnaryMathOp, WideRegister, WordRegister,
     },
     ir::{
-        Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate, ValueType, const_float_value,
-        infer_rates,
+        ControlId, ControlRegion, Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate,
+        ValueType, const_float_value, infer_rates,
     },
 };
 
@@ -68,12 +68,14 @@ struct RegisterCounts {
     wide: usize,
     word: usize,
     predicate: usize,
+    state: usize,
 }
 
 struct Codegen {
     instructions: Vec<Instruction>,
     registers: BTreeMap<NodeId, ValueRegisters>,
     debug_origins: Vec<NodeOrigin>,
+    control_origins: Vec<NodeOrigin>,
     scalar_register_count: usize,
     audio_register_count: usize,
     wide_register_count: usize,
@@ -81,6 +83,8 @@ struct Codegen {
     predicate_register_count: usize,
     state_count: usize,
     feedback_states: Vec<Option<StateId>>,
+    loop_indexes: BTreeMap<ControlId, WordRegister>,
+    control_results: BTreeMap<(ControlId, usize), ValueRegisters>,
 }
 
 fn alloc_scalar(codegen: &mut Codegen) -> ScalarRegister {
@@ -216,19 +220,24 @@ fn generate(
         instructions: Vec::new(),
         registers: initial_registers,
         debug_origins: Vec::new(),
+        control_origins: Vec::new(),
         scalar_register_count: base.scalar,
         audio_register_count: base.audio,
         wide_register_count: base.wide,
         word_register_count: base.word,
         predicate_register_count: base.predicate,
-        state_count: 0,
+        state_count: base.state,
         feedback_states: vec![None; node_slots],
+        loop_indexes: BTreeMap::new(),
+        control_results: BTreeMap::new(),
     };
 
-    let has_lazy = graph
-        .nodes
-        .iter()
-        .any(|node| matches!(node.op, NodeOp::LazySelect { .. }));
+    let has_lazy = graph.nodes.iter().any(|node| {
+        matches!(
+            node.op,
+            NodeOp::LazySelect { .. } | NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+        )
+    });
     let inferred_rates = infer_rates(graph);
     let mut rates = vec![Rate::Audio; node_slots];
     for (position, node) in graph.nodes.iter().enumerate() {
@@ -237,6 +246,26 @@ fn generate(
     let lift_audio = lift_audio_requirements(graph);
 
     for node in &graph.nodes {
+        let projected = match &node.op {
+            NodeOp::LoopIndex { control } => codegen
+                .loop_indexes
+                .get(control)
+                .copied()
+                .map(ValueRegisters::Word)
+                .or_else(|| codegen.registers.get(&node.id).copied()),
+            NodeOp::LoopAccumulator { control, leaf }
+            | NodeOp::LoopResult { control, leaf }
+            | NodeOp::MatchResult { control, leaf } => codegen
+                .control_results
+                .get(&(*control, *leaf))
+                .copied()
+                .or_else(|| codegen.registers.get(&node.id).copied()),
+            _ => None,
+        };
+        if let Some(result) = projected {
+            codegen.registers.insert(node.id, result);
+            continue;
+        }
         if options.scalar_forwarding
             && !has_lazy
             && rates[node.id.index()] == Rate::Constant
@@ -268,7 +297,7 @@ fn generate(
             NodeOp::LiftFloatToSig(input) => {
                 let src = scalar_input(codegen.registers[input]);
                 let dst = alloc_audio(&mut codegen);
-                let result = if options.scalar_forwarding {
+                let result = if options.scalar_forwarding && !has_lazy {
                     ValueRegisters::Lift {
                         scalar: src,
                         audio: Some(dst),
@@ -564,6 +593,24 @@ fn generate(
                     },
                 )
             }
+            NodeOp::BoundedLoop {
+                control,
+                length,
+                initial,
+                body,
+                read_only,
+            } => generate_bounded_loop(
+                graph,
+                *control,
+                *length,
+                initial,
+                body,
+                *read_only,
+                &mut codegen,
+            ),
+            NodeOp::RuntimeMatch { control, arms } => {
+                generate_runtime_match(graph, *control, arms, &mut codegen)
+            }
             _ => generate_stage7g_node(graph, node, &mut codegen),
         };
 
@@ -583,9 +630,12 @@ fn generate(
             predicate_register_count: codegen.predicate_register_count,
             state_count: codegen.state_count,
             stores: bytecode_stores(graph),
+            sequences: bytecode_sequences(graph),
             event_memory_bytes: graph.event_memory_bytes,
             output: OutputLayout::Mono(AudioRegister::new(0)),
             debug_origins: Some(codegen.debug_origins),
+            control_source_count: codegen.control_origins.len(),
+            control_origins: codegen.control_origins,
         };
         return (bytecode, output_value, codegen.registers);
     }
@@ -626,9 +676,12 @@ fn generate(
             predicate_register_count: codegen.predicate_register_count,
             state_count: codegen.state_count,
             stores: bytecode_stores(graph),
+            sequences: bytecode_sequences(graph),
             event_memory_bytes: graph.event_memory_bytes,
             output,
             debug_origins: Some(codegen.debug_origins),
+            control_source_count: codegen.control_origins.len(),
+            control_origins: codegen.control_origins,
         },
         output_value,
         codegen.registers,
@@ -685,7 +738,37 @@ fn store_value_type(ty: ValueType) -> StoreValueType {
     }
 }
 
+fn all_graph_nodes(graph: &Graph) -> Vec<Node> {
+    fn append(nodes: &[Node], output: &mut Vec<Node>) {
+        for node in nodes {
+            output.push(node.clone());
+            match &node.op {
+                NodeOp::LazySelect {
+                    when_true,
+                    when_false,
+                    ..
+                } => {
+                    append(&when_true.nodes, output);
+                    append(&when_false.nodes, output);
+                }
+                NodeOp::BoundedLoop { body, .. } => append(&body.nodes, output),
+                NodeOp::RuntimeMatch { arms, .. } => {
+                    for arm in arms {
+                        append(&arm.region.nodes, output);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut nodes = Vec::new();
+    append(&graph.nodes, &mut nodes);
+    nodes
+}
+
 fn bytecode_stores(graph: &Graph) -> Vec<BytecodeStore> {
+    let nodes = all_graph_nodes(graph);
     graph
         .stores
         .iter()
@@ -702,20 +785,22 @@ fn bytecode_stores(graph: &Graph) -> Vec<BytecodeStore> {
                 .map(|(index, initial)| {
                     match store.leaf_types[index % store.leaves_per_element.max(1)] {
                         ValueType::Sig => FeedbackInitial::Audio(
-                            const_float_value(&graph.nodes, *initial)
-                                .expect("verified Store initial")
+                            const_float_value(&nodes, *initial).expect("verified Store initial")
                                 as f32,
                         ),
                         ValueType::Sig64 => FeedbackInitial::Wide(
-                            const_float_value(&graph.nodes, *initial)
-                                .expect("verified Store initial"),
+                            const_float_value(&nodes, *initial).expect("verified Store initial"),
                         ),
                         ValueType::U64 => FeedbackInitial::Word(
-                            const_u64_value(&graph.nodes, *initial)
-                                .expect("verified Store initial"),
+                            const_u64_value(&nodes, *initial).expect("verified Store initial"),
                         ),
                         ValueType::Bool => {
-                            let NodeOp::ConstBool(value) = graph.nodes[initial.index()].op else {
+                            let NodeOp::ConstBool(value) = nodes
+                                .iter()
+                                .find(|node| node.id == *initial)
+                                .expect("verified Bool Store initial belongs to graph")
+                                .op
+                            else {
                                 panic!("verified Bool Store initial")
                             };
                             FeedbackInitial::Predicate(value)
@@ -734,6 +819,22 @@ fn bytecode_stores(graph: &Graph) -> Vec<BytecodeStore> {
         .collect()
 }
 
+fn bytecode_sequences(graph: &Graph) -> Vec<BytecodeSequence> {
+    graph
+        .sequences
+        .iter()
+        .map(|sequence| BytecodeSequence {
+            capacity: sequence.capacity,
+            leaves_per_element: sequence.leaves_per_element,
+            leaf_types: sequence
+                .leaf_types
+                .iter()
+                .map(|ty| store_value_type(*ty))
+                .collect(),
+        })
+        .collect()
+}
+
 fn register_counts(codegen: &Codegen) -> RegisterCounts {
     RegisterCounts {
         scalar: codegen.scalar_register_count,
@@ -741,6 +842,7 @@ fn register_counts(codegen: &Codegen) -> RegisterCounts {
         wide: codegen.wide_register_count,
         word: codegen.word_register_count,
         predicate: codegen.predicate_register_count,
+        state: codegen.state_count,
     }
 }
 
@@ -750,6 +852,7 @@ fn apply_register_counts(codegen: &mut Codegen, bytecode: &Bytecode) {
     codegen.wide_register_count = bytecode.wide_register_count;
     codegen.word_register_count = bytecode.word_register_count;
     codegen.predicate_register_count = bytecode.predicate_register_count;
+    codegen.state_count = bytecode.state_count;
 }
 
 fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen) -> LazyBlock {
@@ -759,6 +862,7 @@ fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen
         output: region.output,
         render_samples: graph.render_samples,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     };
     let origin = region.nodes.last().map_or_else(
@@ -801,6 +905,268 @@ fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen
         origins,
         output,
     }
+}
+
+fn alloc_group(codegen: &mut Codegen, ty: ValueType) -> GroupOperand {
+    match ty {
+        ValueType::Sig => GroupOperand::Audio(alloc_audio(codegen)),
+        ValueType::Sig64 => GroupOperand::Wide(alloc_wide(codegen)),
+        ValueType::U64 => GroupOperand::Word(alloc_word(codegen)),
+        ValueType::Bool => GroupOperand::Predicate(alloc_predicate(codegen)),
+        _ => panic!("control values must have runtime scalar leaves"),
+    }
+}
+
+fn group_value(ty: ValueType, registers: ValueRegisters) -> GroupOperand {
+    match ty {
+        ValueType::Sig => match registers {
+            ValueRegisters::Audio(register) => GroupOperand::Audio(register),
+            ValueRegisters::Lift {
+                scalar,
+                audio: None,
+                ..
+            } => GroupOperand::Scalar(scalar),
+            ValueRegisters::Lift {
+                audio: Some(register),
+                ..
+            } => GroupOperand::Audio(register),
+            _ => panic!("verified audio control value"),
+        },
+        ValueType::Sig64 => GroupOperand::Wide(wide_input(registers)),
+        ValueType::U64 => GroupOperand::Word(word_input(registers)),
+        ValueType::Bool => GroupOperand::Predicate(predicate_input(registers)),
+        _ => panic!("control values must have runtime scalar leaves"),
+    }
+}
+
+fn region_node_type(graph: &Graph, region: &ControlRegion, id: NodeId) -> ValueType {
+    region
+        .nodes
+        .iter()
+        .chain(&graph.nodes)
+        .find(|node| node.id == id)
+        .expect("control output belongs to its region or parent graph")
+        .result_type
+}
+
+fn rebase_control_block(block: &mut ControlBlock, offset: usize) {
+    for source in &mut block.sources {
+        *source += offset;
+    }
+    for instruction in &mut block.instructions {
+        match instruction {
+            Instruction::BoundedLoop { body, .. } => rebase_control_block(body, offset),
+            Instruction::RuntimeMatch { arms, .. } => {
+                for arm in arms {
+                    rebase_control_block(&mut arm.body, offset);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn generate_control_block(
+    graph: &Graph,
+    region: &ControlRegion,
+    codegen: &mut Codegen,
+) -> ControlBlock {
+    let output = region
+        .outputs
+        .last()
+        .or_else(|| region.roots.last())
+        .copied()
+        .expect("control region must have an evaluation root");
+    let region_graph = Graph {
+        nodes: region.nodes.clone(),
+        roots: region.roots.clone(),
+        output,
+        render_samples: graph.render_samples,
+        stores: Vec::new(),
+        sequences: Vec::new(),
+        event_memory_bytes: 0,
+    };
+    let origin = region
+        .nodes
+        .last()
+        .map(|node| node.origin.clone())
+        .unwrap_or_else(|| {
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.id == graph.output)
+                .expect("graph output must have an origin")
+                .origin
+                .clone()
+        });
+    let base = register_counts(codegen);
+    let (bytecode, _, registers) = generate(
+        &region_graph,
+        origin,
+        CodegenOptions::none(),
+        base,
+        false,
+        codegen.registers.clone(),
+    );
+    let outputs = region
+        .outputs
+        .iter()
+        .map(|output| group_value(region_node_type(graph, region, *output), registers[output]))
+        .collect();
+    let mut instructions = bytecode.instructions.clone();
+    let origins = bytecode.debug_origins.clone().unwrap();
+    for instruction in &mut instructions {
+        if let Instruction::BoundedLoop { body, .. } = instruction {
+            rebase_control_block(body, codegen.control_origins.len());
+        } else if let Instruction::RuntimeMatch { arms, .. } = instruction {
+            for arm in arms {
+                rebase_control_block(&mut arm.body, codegen.control_origins.len());
+            }
+        }
+    }
+    codegen
+        .control_origins
+        .extend(bytecode.control_origins.clone());
+    let mut sources = Vec::with_capacity(origins.len());
+    for origin in origins.iter().cloned() {
+        sources.push(codegen.control_origins.len());
+        codegen.control_origins.push(origin);
+    }
+    apply_register_counts(codegen, &bytecode);
+    codegen.registers.extend(registers);
+    ControlBlock {
+        instructions,
+        origins,
+        sources,
+        outputs,
+    }
+}
+
+fn generate_bounded_loop(
+    graph: &Graph,
+    control: ControlId,
+    length: NodeId,
+    initial: &[NodeId],
+    body: &ControlRegion,
+    read_only: bool,
+    codegen: &mut Codegen,
+) -> (ValueRegisters, Instruction) {
+    let length = word_input(codegen.registers[&length]);
+    let index = alloc_word(codegen);
+    codegen.loop_indexes.insert(control, index);
+    let accumulators = initial
+        .iter()
+        .map(|initial| {
+            let ty = graph
+                .nodes
+                .iter()
+                .find(|node| node.id == *initial)
+                .expect("loop initial belongs to graph")
+                .result_type;
+            alloc_group(codegen, ty)
+        })
+        .collect::<Vec<_>>();
+    for (leaf, accumulator) in accumulators.iter().enumerate() {
+        codegen.control_results.insert(
+            (control, leaf),
+            match accumulator {
+                GroupOperand::Scalar(register) => ValueRegisters::Scalar(*register),
+                GroupOperand::Audio(register) => ValueRegisters::Audio(*register),
+                GroupOperand::Wide(register) => ValueRegisters::Wide(*register),
+                GroupOperand::Word(register) => ValueRegisters::Word(*register),
+                GroupOperand::Predicate(register) => ValueRegisters::Predicate(*register),
+            },
+        );
+    }
+    for node in &body.nodes {
+        match &node.op {
+            NodeOp::LoopIndex { .. } => {
+                codegen
+                    .registers
+                    .insert(node.id, ValueRegisters::Word(index));
+            }
+            NodeOp::LoopAccumulator { control, leaf } => {
+                let registers = codegen.control_results[&(*control, *leaf)];
+                codegen.registers.insert(node.id, registers);
+            }
+            _ => {}
+        }
+    }
+    let next = accumulators
+        .iter()
+        .map(|accumulator| match accumulator {
+            GroupOperand::Scalar(_) => GroupOperand::Scalar(alloc_scalar(codegen)),
+            GroupOperand::Audio(_) => alloc_group(codegen, ValueType::Sig),
+            GroupOperand::Wide(_) => alloc_group(codegen, ValueType::Sig64),
+            GroupOperand::Word(_) => alloc_group(codegen, ValueType::U64),
+            GroupOperand::Predicate(_) => alloc_group(codegen, ValueType::Bool),
+        })
+        .collect::<Vec<_>>();
+    let body = generate_control_block(graph, body, codegen);
+    let initial = initial
+        .iter()
+        .map(|initial| {
+            let ty = graph
+                .nodes
+                .iter()
+                .find(|node| node.id == *initial)
+                .expect("loop initial belongs to graph")
+                .result_type;
+            feedback_operand(ty, codegen.registers[initial])
+        })
+        .collect();
+    (
+        ValueRegisters::Unit,
+        Instruction::BoundedLoop {
+            length,
+            index,
+            initial,
+            accumulators,
+            next,
+            body,
+            read_only,
+        },
+    )
+}
+
+fn generate_runtime_match(
+    graph: &Graph,
+    control: ControlId,
+    arms: &[crate::ir::RuntimeMatchArm],
+    codegen: &mut Codegen,
+) -> (ValueRegisters, Instruction) {
+    let first = arms.first().expect("runtime match must have arms");
+    let results = first
+        .region
+        .outputs
+        .iter()
+        .map(|output| alloc_group(codegen, region_node_type(graph, &first.region, *output)))
+        .collect::<Vec<_>>();
+    for (leaf, result) in results.iter().enumerate() {
+        codegen.control_results.insert(
+            (control, leaf),
+            match result {
+                GroupOperand::Scalar(register) => ValueRegisters::Scalar(*register),
+                GroupOperand::Audio(register) => ValueRegisters::Audio(*register),
+                GroupOperand::Wide(register) => ValueRegisters::Wide(*register),
+                GroupOperand::Word(register) => ValueRegisters::Word(*register),
+                GroupOperand::Predicate(register) => ValueRegisters::Predicate(*register),
+            },
+        );
+    }
+    let arms = arms
+        .iter()
+        .map(|arm| BytecodeMatchArm {
+            condition: arm
+                .condition
+                .map(|condition| predicate_input(codegen.registers[&condition])),
+            body: generate_control_block(graph, &arm.region, codegen),
+        })
+        .collect();
+    (
+        ValueRegisters::Unit,
+        Instruction::RuntimeMatch { arms, results },
+    )
 }
 
 fn generate_stage7g_node(
@@ -1061,6 +1427,67 @@ fn generate_stage7g_node(
                 },
             )
         }
+        NodeOp::SeqWrite {
+            sequence,
+            element,
+            values,
+        } => {
+            let values = values
+                .iter()
+                .map(|value| {
+                    let ty = graph
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == *value)
+                        .expect("SeqWrite input belongs to graph")
+                        .result_type;
+                    feedback_operand(ty, codegen.registers[value])
+                })
+                .collect();
+            (
+                ValueRegisters::Unit,
+                Instruction::SeqWrite {
+                    sequence: *sequence,
+                    element: *element,
+                    values,
+                },
+            )
+        }
+        NodeOp::SeqGet {
+            sequence,
+            index,
+            leaf,
+        } => {
+            let index = word_input(codegen.registers[index]);
+            let (result, dst) = match node.result_type {
+                ValueType::Sig => {
+                    let dst = alloc_audio(codegen);
+                    (ValueRegisters::Audio(dst), GroupOperand::Audio(dst))
+                }
+                ValueType::Sig64 => {
+                    let dst = alloc_wide(codegen);
+                    (ValueRegisters::Wide(dst), GroupOperand::Wide(dst))
+                }
+                ValueType::U64 => {
+                    let dst = alloc_word(codegen);
+                    (ValueRegisters::Word(dst), GroupOperand::Word(dst))
+                }
+                ValueType::Bool => {
+                    let dst = alloc_predicate(codegen);
+                    (ValueRegisters::Predicate(dst), GroupOperand::Predicate(dst))
+                }
+                _ => panic!("SeqGet must return a runtime scalar"),
+            };
+            (
+                result,
+                Instruction::SeqGet {
+                    dst,
+                    sequence: *sequence,
+                    index,
+                    leaf: *leaf,
+                },
+            )
+        }
         NodeOp::StoreGet { store, index, leaf } => {
             let index = word_input(codegen.registers[index]);
             let (result, dst) = match node.result_type {
@@ -1101,7 +1528,12 @@ fn generate_stage7g_node(
             let values = values
                 .iter()
                 .map(|value| {
-                    let ty = graph.nodes[value.index()].result_type;
+                    let ty = graph
+                        .nodes
+                        .iter()
+                        .find(|node| node.id == *value)
+                        .expect("StoreSet input belongs to graph")
+                        .result_type;
                     feedback_operand(ty, codegen.registers[value])
                 })
                 .collect();
@@ -1362,7 +1794,13 @@ pub fn codegen_with_options(
     )
     .0;
     super::verify(&bytecode)?;
-    if options.buffer_reuse {
+    let has_control = graph.nodes.iter().any(|node| {
+        matches!(
+            node.op,
+            NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+        )
+    });
+    if options.buffer_reuse && !has_control {
         super::reuse::reuse_audio_registers(&mut bytecode)?;
     }
     super::verify(&bytecode)?;

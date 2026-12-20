@@ -52,6 +52,14 @@ struct Helpers {
     store_set64: FuncId,
     store_set_u64: FuncId,
     store_set_bool: FuncId,
+    seq_get32: FuncId,
+    seq_get64: FuncId,
+    seq_get_u64: FuncId,
+    seq_get_bool: FuncId,
+    seq_set32: FuncId,
+    seq_set64: FuncId,
+    seq_set_u64: FuncId,
+    seq_set_bool: FuncId,
     record_failure: FuncId,
 }
 
@@ -206,6 +214,19 @@ impl Helpers {
             store_set_bool: import(
                 module,
                 "linen_store_set_bool",
+                store_set_bool,
+                Some(types::I32),
+            )?,
+            seq_get32: import(module, "linen_seq_get32", store_get, Some(types::I32))?,
+            seq_get64: import(module, "linen_seq_get64", store_get, Some(types::I32))?,
+            seq_get_u64: import(module, "linen_seq_get_u64", store_get, Some(types::I32))?,
+            seq_get_bool: import(module, "linen_seq_get_bool", store_get, Some(types::I32))?,
+            seq_set32: import(module, "linen_seq_set32", store_set32, Some(types::I32))?,
+            seq_set64: import(module, "linen_seq_set64", store_set64, Some(types::I32))?,
+            seq_set_u64: import(module, "linen_seq_set_u64", store_set_u64, Some(types::I32))?,
+            seq_set_bool: import(
+                module,
+                "linen_seq_set_bool",
                 store_set_bool,
                 Some(types::I32),
             )?,
@@ -678,6 +699,195 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         }
     }
 
+    fn compile_seq_get(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        sequence: usize,
+        index: ValueId,
+        leaf: usize,
+    ) {
+        let descriptor = &self.ir.sequences[sequence];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let (helper, slot, ty) = match dst.ty() {
+            ScalarType::F32 => (self.helpers.seq_get32, self.f32_slot, types::F32),
+            ScalarType::F64 => (self.helpers.seq_get64, self.f64_slot, types::F64),
+            ScalarType::U64 => (self.helpers.seq_get_u64, self.u64_slot, types::I64),
+            ScalarType::Bool => (self.helpers.seq_get_bool, self.bool_slot, types::I8),
+        };
+        let output =
+            self.builder
+                .ins()
+                .stack_addr(self.module.target_config().pointer_type(), slot, 0);
+        let operation_value = self.operation(operation);
+        let store = self.word(sequence as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let capacity = self.word(capacity);
+        let leaves_per_element = self.word(leaves_per_element as u64);
+        let status = self
+            .call(
+                helper,
+                &[
+                    self.context,
+                    operation_value,
+                    store,
+                    index,
+                    leaf,
+                    capacity,
+                    leaves_per_element,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("SeqGet helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        let value =
+            self.builder
+                .ins()
+                .stack_load(self.module.target_config().pointer_type(), ty, slot, 0);
+        self.define(dst, value);
+    }
+
+    fn compile_seq_write(
+        &mut self,
+        operation: OperationId,
+        sequence: usize,
+        element: u64,
+        values: &[ValueId],
+    ) {
+        let descriptor = &self.ir.sequences[sequence];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let index = self.word(element);
+        self.compile_store_check(operation, u64::MAX, index, capacity);
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.seq_set32,
+                ScalarType::F64 => self.helpers.seq_set64,
+                ScalarType::U64 => self.helpers.seq_set_u64,
+                ScalarType::Bool => self.helpers.seq_set_bool,
+            };
+            let operation_value = self.operation(operation);
+            let store = self.word(sequence as u64);
+            let leaf = self.word(leaf as u64);
+            let capacity = self.word(capacity);
+            let leaves_per_element = self.word(leaves_per_element as u64);
+            let status = self
+                .call(
+                    helper,
+                    &[
+                        self.context,
+                        operation_value,
+                        store,
+                        index,
+                        leaf,
+                        capacity,
+                        leaves_per_element,
+                        source,
+                        self.sample_index,
+                    ],
+                )
+                .expect("SeqWrite helper returns status");
+            self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_bounded_loop(
+        &mut self,
+        _operation: OperationId,
+        length: ValueId,
+        index: ValueId,
+        initial: &[ValueId],
+        accumulators: &[ValueId],
+        next: &[ValueId],
+        body: BlockId,
+        body_outputs: &[ValueId],
+    ) {
+        let length = self.use_value(length);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.define(index, zero);
+        for (initial, accumulator) in initial.iter().zip(accumulators) {
+            let value = self.use_value(*initial);
+            self.define(*accumulator, value);
+        }
+        let header = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
+
+        self.builder.switch_to_block(header);
+        let current = self.use_value(index);
+        let condition = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, current, length);
+        self.builder
+            .ins()
+            .brif(condition, body_block, &[], exit, &[]);
+
+        self.builder.switch_to_block(body_block);
+        self.compile_block(body);
+        for (next, output) in next.iter().zip(body_outputs) {
+            let value = self.use_value(*output);
+            self.define(*next, value);
+        }
+        for (accumulator, next) in accumulators.iter().zip(next) {
+            let value = self.use_value(*next);
+            self.define(*accumulator, value);
+        }
+        let current = self.use_value(index);
+        let one = self.builder.ins().iconst(types::I64, 1);
+        let following = self.builder.ins().iadd(current, one);
+        self.define(index, following);
+        self.builder.ins().jump(header, &[]);
+        self.builder.switch_to_block(exit);
+    }
+
+    fn compile_runtime_match(
+        &mut self,
+        operation: OperationId,
+        arms: &[linen::kernel::KernelMatchArm],
+        results: &[ValueId],
+    ) {
+        let merge = self.builder.create_block();
+        for arm in arms {
+            let arm_block = self.builder.create_block();
+            let next = self.builder.create_block();
+            if let Some(condition) = arm.condition {
+                let condition = self.use_value(condition);
+                self.builder
+                    .ins()
+                    .brif(condition, arm_block, &[], next, &[]);
+            } else {
+                self.builder.ins().jump(arm_block, &[]);
+            }
+            self.builder.switch_to_block(arm_block);
+            self.compile_block(arm.body);
+            for (result, output) in results.iter().zip(&arm.outputs) {
+                let value = self.use_value(*output);
+                self.define(*result, value);
+            }
+            self.builder.ins().jump(merge, &[]);
+            self.builder.switch_to_block(next);
+        }
+        let code = self.code(6);
+        let operation_value = self.operation(operation);
+        let state = self.state(linen::bytecode::StateId::new(0));
+        self.builder.ins().jump(
+            self.error_block,
+            &[
+                BlockArg::Value(code),
+                BlockArg::Value(operation_value),
+                BlockArg::Value(state),
+            ],
+        );
+        self.builder.switch_to_block(merge);
+    }
+
     fn compile_operation(&mut self, operation: OperationId, kind: &KernelOp) {
         match kind {
             KernelOp::Const { dst, value } => self.compile_const(*dst, *value),
@@ -903,6 +1113,39 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 index,
                 values,
             } => self.compile_store_set(operation, *store, *index, values),
+            KernelOp::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => self.compile_seq_write(operation, *sequence, *element, values),
+            KernelOp::SeqGet {
+                dst,
+                sequence,
+                index,
+                leaf,
+            } => self.compile_seq_get(operation, *dst, *sequence, *index, *leaf),
+            KernelOp::BoundedLoop {
+                length,
+                index,
+                initial,
+                accumulators,
+                next,
+                body,
+                body_outputs,
+                ..
+            } => self.compile_bounded_loop(
+                operation,
+                *length,
+                *index,
+                initial,
+                accumulators,
+                next,
+                *body,
+                body_outputs,
+            ),
+            KernelOp::RuntimeMatch { arms, results } => {
+                self.compile_runtime_match(operation, arms, results)
+            }
             KernelOp::SetOutput { src } => {
                 self.compile_output(operation, *src, None);
             }

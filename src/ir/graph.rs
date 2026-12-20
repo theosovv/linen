@@ -29,6 +29,19 @@ impl StateGroupId {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ControlId(usize);
+
+impl ControlId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ValueType {
     Float,
@@ -98,6 +111,19 @@ pub enum WordOp {
 pub struct LazyRegion {
     pub nodes: Vec<Node>,
     pub output: NodeId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlRegion {
+    pub nodes: Vec<Node>,
+    pub roots: Vec<NodeId>,
+    pub outputs: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeMatchArm {
+    pub condition: Option<NodeId>,
+    pub region: ControlRegion,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,6 +218,42 @@ pub enum NodeOp {
         index: NodeId,
         values: Vec<NodeId>,
     },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<NodeId>,
+    },
+    SeqGet {
+        sequence: usize,
+        index: NodeId,
+        leaf: usize,
+    },
+    BoundedLoop {
+        control: ControlId,
+        length: NodeId,
+        initial: Vec<NodeId>,
+        body: ControlRegion,
+        read_only: bool,
+    },
+    LoopIndex {
+        control: ControlId,
+    },
+    LoopAccumulator {
+        control: ControlId,
+        leaf: usize,
+    },
+    LoopResult {
+        control: ControlId,
+        leaf: usize,
+    },
+    RuntimeMatch {
+        control: ControlId,
+        arms: Vec<RuntimeMatchArm>,
+    },
+    MatchResult {
+        control: ControlId,
+        leaf: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,14 +296,21 @@ impl NodeOp {
             | Self::PhaseStep(_)
             | Self::Ensure(_)
             | Self::BoundsCheck { .. } => OptimizationClass::Checked,
-            Self::Phase(_) | Self::StoreGet { .. } => OptimizationClass::Stateful,
+            Self::Phase(_) | Self::StoreGet { .. } | Self::SeqGet { .. } => {
+                OptimizationClass::Stateful
+            }
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
             }
+            Self::LoopIndex { .. } | Self::LoopAccumulator { .. } => OptimizationClass::Stateful,
+            Self::LoopResult { .. } | Self::MatchResult { .. } => OptimizationClass::Stateful,
             Self::FeedbackWrite { .. }
             | Self::FeedbackGroupWrite { .. }
             | Self::FeedbackGroupCommit { .. }
-            | Self::StoreSet { .. } => OptimizationClass::StateMutation,
+            | Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::BoundedLoop { .. }
+            | Self::RuntimeMatch { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -364,8 +433,13 @@ impl NodeOp {
                 for_result(1, state_bytes)
             }
             Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
-            Self::StoreGet { .. } => for_result(0, 0),
-            Self::StoreSet { .. } => for_result(0, 0),
+            Self::StoreGet { .. } | Self::SeqGet { .. } => for_result(0, 0),
+            Self::StoreSet { .. } | Self::SeqWrite { .. } => for_result(0, 0),
+            Self::BoundedLoop { .. } | Self::RuntimeMatch { .. } => for_result(0, 0),
+            Self::LoopIndex { .. }
+            | Self::LoopAccumulator { .. }
+            | Self::LoopResult { .. }
+            | Self::MatchResult { .. } => for_result(0, 0),
         };
         let capability = match self {
             Self::Stereo(..) => RuntimeCapability::Multichannel,
@@ -395,12 +469,20 @@ pub struct StoreDescriptor {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct SequenceDescriptor {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<ValueType>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub roots: Vec<NodeId>,
     pub output: NodeId,
     pub render_samples: u64,
     pub stores: Vec<StoreDescriptor>,
+    pub sequences: Vec<SequenceDescriptor>,
     pub event_memory_bytes: usize,
 }
 

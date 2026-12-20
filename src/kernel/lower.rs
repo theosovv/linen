@@ -2,16 +2,17 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     bytecode::{
-        self, BinaryOp, Bytecode, BytecodeVerifyError, FeedbackInitial, FeedbackOperand,
-        GroupOperand, Instruction, LazyBlock, Operand, OutputLayout, PredicateRegister, StateId,
+        self, BinaryOp, Bytecode, BytecodeVerifyError, ControlBlock, FeedbackInitial,
+        FeedbackOperand, GroupOperand, Instruction, LazyBlock, Operand, OutputLayout,
+        PredicateRegister, StateId,
     },
     ir::NodeOrigin,
 };
 
 use super::{
-    BlockId, ConversionOp, FrameKernelIr, KernelBlock, KernelGroupField, KernelOp, KernelOperation,
-    KernelOutput, KernelVerifyError, OperationId, ScalarType, ScalarValue, StateDescriptor,
-    ValueCounts, ValueId, verify,
+    BlockId, ConversionOp, FrameKernelIr, KernelBlock, KernelGroupField, KernelMatchArm, KernelOp,
+    KernelOperation, KernelOutput, KernelVerifyError, OperationId, ScalarType, ScalarValue,
+    StateDescriptor, ValueCounts, ValueId, verify,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +100,7 @@ struct Lower {
     value_counts: ValueCounts,
     source_instructions: Vec<usize>,
     origins: Option<Vec<NodeOrigin>>,
+    control_source_base: usize,
 }
 
 impl Lower {
@@ -237,6 +239,8 @@ impl Lower {
         self.lower_instructions(
             id,
             source_instruction,
+            0,
+            None,
             &lazy.instructions,
             origins,
             &mut registers,
@@ -246,16 +250,166 @@ impl Lower {
         Ok(id)
     }
 
+    fn lower_control_block(
+        &mut self,
+        source_instruction: usize,
+        outer: &Registers,
+        block: &ControlBlock,
+        keep_origins: bool,
+    ) -> Result<(BlockId, Vec<ValueId>), KernelLowerError> {
+        let id = BlockId::new(self.blocks.len());
+        self.blocks.push(KernelBlock {
+            operations: Vec::new(),
+            output: None,
+        });
+        let mut registers = outer.clone();
+        let origins = keep_origins.then_some(block.origins.as_slice());
+        self.lower_instructions(
+            id,
+            source_instruction,
+            self.control_source_base,
+            Some(&block.sources),
+            &block.instructions,
+            origins,
+            &mut registers,
+        )?;
+        let outputs = block
+            .outputs
+            .iter()
+            .map(|output| registers.get(*output))
+            .collect();
+        Ok((id, outputs))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_bounded_loop(
+        &mut self,
+        parent: BlockId,
+        source_instruction: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        length: crate::bytecode::WordRegister,
+        index: crate::bytecode::WordRegister,
+        initial: &[FeedbackOperand],
+        accumulators: &[GroupOperand],
+        next: &[GroupOperand],
+        body: &ControlBlock,
+        read_only: bool,
+    ) -> Result<(), KernelLowerError> {
+        let length = registers.word[&length.index()];
+        let index_value = self.alloc(ScalarType::U64);
+        registers.word.insert(index.index(), index_value);
+        let initial = initial
+            .iter()
+            .map(|value| {
+                self.feedback_operand(parent, source_instruction, origin, registers, *value)
+            })
+            .collect::<Vec<_>>();
+        let accumulators = accumulators
+            .iter()
+            .map(|accumulator| {
+                let value = self.alloc(group_operand_type(*accumulator));
+                registers.insert(*accumulator, value);
+                value
+            })
+            .collect::<Vec<_>>();
+        let next = next
+            .iter()
+            .map(|next| {
+                let value = self.alloc(group_operand_type(*next));
+                registers.insert(*next, value);
+                value
+            })
+            .collect::<Vec<_>>();
+        let operation = OperationId::new(self.source_instructions.len());
+        self.source_instructions.push(source_instruction);
+        if let Some(origins) = &mut self.origins {
+            origins.push(origin.expect("verified loop origin must exist").clone());
+        }
+        let keep_origins = self.origins.is_some();
+        let (body, body_outputs) =
+            self.lower_control_block(source_instruction, registers, body, keep_origins)?;
+        self.blocks[parent.index()]
+            .operations
+            .push(KernelOperation {
+                id: operation,
+                kind: KernelOp::BoundedLoop {
+                    length,
+                    index: index_value,
+                    initial,
+                    accumulators,
+                    next,
+                    body,
+                    body_outputs,
+                    read_only,
+                },
+            });
+        Ok(())
+    }
+
+    fn lower_runtime_match(
+        &mut self,
+        parent: BlockId,
+        source_instruction: usize,
+        origin: Option<&NodeOrigin>,
+        registers: &mut Registers,
+        arms: &[crate::bytecode::BytecodeMatchArm],
+        results: &[GroupOperand],
+    ) -> Result<(), KernelLowerError> {
+        let results = results
+            .iter()
+            .map(|result| {
+                let value = self.alloc(group_operand_type(*result));
+                registers.insert(*result, value);
+                value
+            })
+            .collect::<Vec<_>>();
+        let operation = OperationId::new(self.source_instructions.len());
+        self.source_instructions.push(source_instruction);
+        if let Some(origins) = &mut self.origins {
+            origins.push(origin.expect("verified match origin must exist").clone());
+        }
+        let keep_origins = self.origins.is_some();
+        let mut lowered_arms = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let condition = arm
+                .condition
+                .map(|condition| registers.predicate[&condition.index()]);
+            let (body, outputs) =
+                self.lower_control_block(source_instruction, registers, &arm.body, keep_origins)?;
+            lowered_arms.push(KernelMatchArm {
+                condition,
+                body,
+                outputs,
+            });
+        }
+        self.blocks[parent.index()]
+            .operations
+            .push(KernelOperation {
+                id: operation,
+                kind: KernelOp::RuntimeMatch {
+                    arms: lowered_arms,
+                    results,
+                },
+            });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn lower_instructions(
         &mut self,
         block: BlockId,
         source_root: usize,
+        source_base: usize,
+        sources: Option<&[usize]>,
         instructions: &[Instruction],
         origins: Option<&[NodeOrigin]>,
         registers: &mut Registers,
     ) -> Result<(), KernelLowerError> {
         for (nested_index, instruction) in instructions.iter().enumerate() {
-            let source_instruction = if source_root == usize::MAX {
+            let source_instruction = if let Some(sources) = sources {
+                source_base + sources[nested_index]
+            } else if source_root == usize::MAX {
                 nested_index
             } else {
                 source_root
@@ -967,6 +1121,88 @@ impl Lower {
                         },
                     );
                 }
+                Instruction::SeqWrite {
+                    sequence,
+                    element,
+                    values,
+                } => {
+                    let values = values
+                        .iter()
+                        .map(|value| {
+                            self.feedback_operand(
+                                block,
+                                source_instruction,
+                                origin,
+                                registers,
+                                *value,
+                            )
+                        })
+                        .collect();
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::SeqWrite {
+                            sequence: *sequence,
+                            element: *element,
+                            values,
+                        },
+                    );
+                }
+                Instruction::SeqGet {
+                    dst,
+                    sequence,
+                    index,
+                    leaf,
+                } => {
+                    let index = registers.word[&index.index()];
+                    let destination = self.alloc(group_operand_type(*dst));
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::SeqGet {
+                            dst: destination,
+                            sequence: *sequence,
+                            index,
+                            leaf: *leaf,
+                        },
+                    );
+                    registers.insert(*dst, destination);
+                }
+                Instruction::BoundedLoop {
+                    length,
+                    index,
+                    initial,
+                    accumulators,
+                    next,
+                    body,
+                    read_only,
+                } => {
+                    self.lower_bounded_loop(
+                        block,
+                        source_instruction,
+                        origin,
+                        registers,
+                        *length,
+                        *index,
+                        initial,
+                        accumulators,
+                        next,
+                        body,
+                        *read_only,
+                    )?;
+                }
+                Instruction::RuntimeMatch { arms, results } => {
+                    self.lower_runtime_match(
+                        block,
+                        source_instruction,
+                        origin,
+                        registers,
+                        arms,
+                        results,
+                    )?;
+                }
                 Instruction::LazySelect {
                     condition,
                     dst,
@@ -1216,11 +1452,14 @@ impl FrameKernelIr {
             value_counts: ValueCounts::default(),
             source_instructions: Vec::new(),
             origins: bytecode.debug_origins.as_ref().map(|_| Vec::new()),
+            control_source_base: bytecode.instructions.len(),
         };
         let mut registers = Registers::default();
         lower.lower_instructions(
             BlockId::new(0),
             usize::MAX,
+            0,
+            None,
             &bytecode.instructions,
             bytecode.debug_origins.as_deref(),
             &mut registers,
@@ -1241,9 +1480,10 @@ impl FrameKernelIr {
             blocks: lower.blocks,
             states,
             stores: bytecode.stores.clone(),
+            sequences: bytecode.sequences.clone(),
             event_memory_bytes: bytecode.event_memory_bytes,
             output,
-            source_instruction_count: bytecode.instructions.len(),
+            source_instruction_count: bytecode.instructions.len() + bytecode.control_source_count,
             source_instructions: lower.source_instructions,
             origins: lower.origins,
         };

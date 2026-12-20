@@ -51,7 +51,7 @@ fn source_for(kind: OscillatorKind, frequency: &str) -> String {
 
 #[test]
 fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
-    assert_eq!(BUILTINS.len(), 33);
+    assert_eq!(BUILTINS.len(), 37);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);
@@ -62,11 +62,29 @@ fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
             descriptor.generic,
             matches!(
                 descriptor.name,
-                "seq_get" | "store_from_seq" | "store_get" | "store_set" | "at"
+                "seq_get"
+                    | "store_from_seq"
+                    | "store_get"
+                    | "store_set"
+                    | "at"
+                    | "fold_seq"
+                    | "fold_events"
+                    | "each_seq"
+                    | "each_events"
             )
         );
     }
-    for bounded in ["seq_get", "store_from_seq", "store_get", "store_set", "at"] {
+    for bounded in [
+        "seq_get",
+        "store_from_seq",
+        "store_get",
+        "store_set",
+        "at",
+        "fold_seq",
+        "fold_events",
+        "each_seq",
+        "each_events",
+    ] {
         assert!(
             names.contains(bounded),
             "missing bounded primitive {bounded}"
@@ -388,6 +406,7 @@ fn adr_0013_general_phase_ir_codegen_verifiers_and_resources_are_explicit() {
         output: NodeId::new(3),
         render_samples: 8,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     };
     verify_ir(&graph, &sources).unwrap();

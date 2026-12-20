@@ -637,6 +637,7 @@ fn spec_5_6_and_5_7_origin_verifiers_reject_invalid_inline_spans() {
         output: linen::ir::NodeId::new(2),
         render_samples: 1,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     };
     graph.nodes[0].origin.inlined_from.push(CallOrigin {

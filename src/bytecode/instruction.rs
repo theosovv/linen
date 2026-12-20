@@ -94,6 +94,20 @@ pub struct LazyBlock {
     pub output: GroupOperand,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlBlock {
+    pub instructions: Vec<Instruction>,
+    pub origins: Vec<NodeOrigin>,
+    pub sources: Vec<usize>,
+    pub outputs: Vec<GroupOperand>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeMatchArm {
+    pub condition: Option<PredicateRegister>,
+    pub body: ControlBlock,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FeedbackOperand {
     Audio(Operand),
@@ -124,6 +138,13 @@ pub struct BytecodeStore {
     pub leaves_per_element: usize,
     pub leaf_types: Vec<StoreValueType>,
     pub initial: Vec<FeedbackInitial>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeSequence {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<StoreValueType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -443,6 +464,30 @@ pub enum Instruction {
         index: WordRegister,
         values: Vec<FeedbackOperand>,
     },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<FeedbackOperand>,
+    },
+    SeqGet {
+        dst: GroupOperand,
+        sequence: usize,
+        index: WordRegister,
+        leaf: usize,
+    },
+    BoundedLoop {
+        length: WordRegister,
+        index: WordRegister,
+        initial: Vec<FeedbackOperand>,
+        accumulators: Vec<GroupOperand>,
+        next: Vec<GroupOperand>,
+        body: ControlBlock,
+        read_only: bool,
+    },
+    RuntimeMatch {
+        arms: Vec<BytecodeMatchArm>,
+        results: Vec<GroupOperand>,
+    },
     SetOutput {
         src: AudioRegister,
     },
@@ -466,13 +511,29 @@ pub struct Bytecode {
     pub predicate_register_count: usize,
     pub state_count: usize,
     pub stores: Vec<BytecodeStore>,
+    pub sequences: Vec<BytecodeSequence>,
     pub event_memory_bytes: usize,
     pub output: OutputLayout,
     pub debug_origins: Option<Vec<NodeOrigin>>,
+    pub control_source_count: usize,
+    pub control_origins: Vec<NodeOrigin>,
 }
 
 impl Bytecode {
     pub fn strip_debug_info(&mut self) {
         self.debug_origins = None;
+        self.control_origins.clear();
+    }
+
+    pub fn origin(&self, instruction: usize) -> Option<&NodeOrigin> {
+        if let Some(origin) = self
+            .debug_origins
+            .as_ref()
+            .and_then(|origins| origins.get(instruction))
+        {
+            return Some(origin);
+        }
+        let nested = instruction.checked_sub(self.instructions.len())?;
+        self.control_origins.get(nested)
     }
 }

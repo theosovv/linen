@@ -100,6 +100,37 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
                 visit(*value);
             }
         }
+        NodeOp::SeqWrite { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::SeqGet { index, .. } => visit(*index),
+        NodeOp::BoundedLoop {
+            length,
+            initial,
+            body,
+            ..
+        } => {
+            visit(*length);
+            for input in initial.iter().chain(&body.roots).chain(&body.outputs) {
+                visit(*input);
+            }
+        }
+        NodeOp::RuntimeMatch { arms, .. } => {
+            for arm in arms {
+                if let Some(condition) = arm.condition {
+                    visit(condition);
+                }
+                for input in arm.region.roots.iter().chain(&arm.region.outputs) {
+                    visit(*input);
+                }
+            }
+        }
+        NodeOp::LoopIndex { .. }
+        | NodeOp::LoopAccumulator { .. }
+        | NodeOp::LoopResult { .. }
+        | NodeOp::MatchResult { .. } => {}
         NodeOp::FeedbackGroupCommit {
             fields, outputs, ..
         } => {
@@ -130,6 +161,34 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(*seconds);
         }
     }
+}
+
+fn remap_control_region(
+    region: &super::ControlRegion,
+    remap: &mut dyn FnMut(NodeId) -> Result<NodeId, IrVerifyError>,
+) -> Result<super::ControlRegion, IrVerifyError> {
+    let mut nodes = Vec::with_capacity(region.nodes.len());
+    for node in &region.nodes {
+        nodes.push(Node {
+            id: remap(node.id)?,
+            op: remap_op(&node.op, &mut *remap)?,
+            result_type: node.result_type,
+            origin: node.origin.clone(),
+        });
+    }
+    Ok(super::ControlRegion {
+        nodes,
+        roots: region
+            .roots
+            .iter()
+            .map(|root| remap(*root))
+            .collect::<Result<_, _>>()?,
+        outputs: region
+            .outputs
+            .iter()
+            .map(|output| remap(*output))
+            .collect::<Result<_, _>>()?,
+    })
 }
 
 pub(crate) fn remap_op(
@@ -263,6 +322,68 @@ pub(crate) fn remap_op(
                 .map(|value| remap(*value))
                 .collect::<Result<_, _>>()?,
         },
+        NodeOp::SeqWrite {
+            sequence,
+            element,
+            values,
+        } => NodeOp::SeqWrite {
+            sequence: *sequence,
+            element: *element,
+            values: values
+                .iter()
+                .map(|value| remap(*value))
+                .collect::<Result<_, _>>()?,
+        },
+        NodeOp::SeqGet {
+            sequence,
+            index,
+            leaf,
+        } => NodeOp::SeqGet {
+            sequence: *sequence,
+            index: remap(*index)?,
+            leaf: *leaf,
+        },
+        NodeOp::BoundedLoop {
+            control,
+            length,
+            initial,
+            body,
+            read_only,
+        } => NodeOp::BoundedLoop {
+            control: *control,
+            length: remap(*length)?,
+            initial: initial
+                .iter()
+                .map(|initial| remap(*initial))
+                .collect::<Result<_, _>>()?,
+            body: remap_control_region(body, &mut remap)?,
+            read_only: *read_only,
+        },
+        NodeOp::LoopIndex { control } => NodeOp::LoopIndex { control: *control },
+        NodeOp::LoopAccumulator { control, leaf } => NodeOp::LoopAccumulator {
+            control: *control,
+            leaf: *leaf,
+        },
+        NodeOp::LoopResult { control, leaf } => NodeOp::LoopResult {
+            control: *control,
+            leaf: *leaf,
+        },
+        NodeOp::RuntimeMatch { control, arms } => NodeOp::RuntimeMatch {
+            control: *control,
+            arms: arms
+                .iter()
+                .map(|arm| {
+                    Ok(super::RuntimeMatchArm {
+                        condition: arm.condition.map(&mut remap).transpose()?,
+                        region: remap_control_region(&arm.region, &mut remap)?,
+                    })
+                })
+                .collect::<Result<_, IrVerifyError>>()?,
+        },
+        NodeOp::MatchResult { control, leaf } => NodeOp::MatchResult {
+            control: *control,
+            leaf: *leaf,
+        },
         NodeOp::FeedbackGroupCommit {
             group,
             fields,
@@ -356,6 +477,7 @@ fn compact(graph: Graph) -> Result<Graph, IrVerifyError> {
         output,
         render_samples: graph.render_samples,
         stores,
+        sequences: graph.sequences,
         event_memory_bytes: graph.event_memory_bytes,
     })
 }
@@ -455,6 +577,7 @@ fn eliminate_common_subexpressions(graph: Graph) -> Result<Graph, IrVerifyError>
         output,
         render_samples: graph.render_samples,
         stores,
+        sequences: graph.sequences,
         event_memory_bytes: graph.event_memory_bytes,
     })
 }
@@ -465,7 +588,9 @@ pub fn optimize(
     config: IrOptimizationConfig,
 ) -> Result<Graph, IrVerifyError> {
     super::verify(graph, sources)?;
-    if super::verify::graph_has_lazy_select(graph) {
+    if super::verify::graph_has_lazy_select(graph)
+        || super::verify::graph_has_bounded_control(graph)
+    {
         return Ok(graph.clone());
     }
     let mut optimized = graph.clone();

@@ -1,6 +1,6 @@
 # Этап 8C — Typed offline events, scheduler и source sequencer
 
-- Статус: **8C.1 semantics/ADR/oracle и production 8C.2 завершены** по `SPEC.md` 0.33.0 и ADR 0046–0047. Следующий production подэтап — **8C.3** по отдельной задаче и allowlist.
+- Статус: **8C.1 semantics/ADR/oracle и production 8C.2–8C.3 завершены** по `SPEC.md` 0.34.0 и ADR 0046–0048. Следующий production подэтап — **8C.4** по отдельной задаче и allowlist.
 - Источник требований: `SPEC.md` §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §9 (8C), §10.
 - Связанные ADR: 0018–0020, 0030, 0037–0041, 0045, 0046.
 - Точный umbrella task/allowlist: `docs/development/tasks/stage-08c-events-scheduler-sequencer.md`.
@@ -65,7 +65,7 @@ Slice включает:
 
 1. **8C.1 — semantics/ADR/oracle (завершён).** Independent reference и fixed/generated vectors готовы до production APIs; [acceptance report](stage-08c1-semantics-oracle.md).
 2. **8C.2 — generics и bounded values (следующий production подэтап).** Structured layouts, containers, Timed и event declarations.
-3. **8C.3 — bounded CFG.** Folds/each, inline reducers и runtime match на всех execution paths.
+3. **8C.3 — bounded CFG (завершён).** Folds/each, inline reducers и runtime match на всех execution paths; [acceptance report](stage-08c3-bounded-cfg.md).
 4. **8C.4 — current events.** Input/output, emit, policies, rollback, report/trace.
 5. **8C.5 — full scheduler.** Pending lifecycle, все operations, clear и generated acceptance.
 6. **8C.6 — stdlib algorithms.** Events/notes/automation и trigger APIs на Linen.

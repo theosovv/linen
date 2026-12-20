@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use crate::source::SourceSpan;
 
 use super::{
-    BindingId, ConstParameterId, ContainerType, ContainerTypeId, ExportedSymbol, FieldId,
-    FunctionId, OptionType, OptionTypeId, StreamId, TimedType, TimedTypeId, Type, TypeId,
-    TypeParameterId, TypedFieldDecl, TypedGenericParameter, TypedTypeDecl, TypedVariantDecl,
-    VariantId,
+    BindingId, ConstParameterId, ContainerType, ContainerTypeId, EventType, EventTypeId,
+    ExportedSymbol, FieldId, FunctionId, OptionType, OptionTypeId, StreamId, TimedType,
+    TimedTypeId, Type, TypeId, TypeParameterId, TypedFieldDecl, TypedGenericParameter,
+    TypedTypeDecl, TypedVariantDecl, VariantId,
 };
 
 #[derive(Clone, Debug)]
@@ -191,6 +191,7 @@ pub struct SymbolStorage {
     stores: Vec<ContainerType>,
     event_batches: Vec<ContainerType>,
     timed: Vec<TimedType>,
+    event_types: Vec<EventType>,
     options: Vec<OptionType>,
     type_parameter_count: usize,
     const_parameter_count: usize,
@@ -224,6 +225,7 @@ impl SymbolStorage {
             stores: Vec::new(),
             event_batches: Vec::new(),
             timed: Vec::new(),
+            event_types: Vec::new(),
             options: Vec::new(),
             type_parameter_count: 0,
             const_parameter_count: 0,
@@ -281,6 +283,7 @@ impl SymbolStorage {
             && self.stores.is_empty()
             && self.event_batches.is_empty()
             && self.timed.is_empty()
+            && self.event_types.is_empty()
             && self.options.is_empty()
     }
 
@@ -294,6 +297,7 @@ impl SymbolStorage {
         self.stores.clear();
         self.event_batches.clear();
         self.timed.clear();
+        self.event_types.clear();
         self.options.clear();
         self.type_parameter_count = 0;
         self.const_parameter_count = 0;
@@ -343,6 +347,19 @@ impl SymbolStorage {
         id
     }
 
+    pub fn intern_event(&mut self, definition: EventType) -> EventTypeId {
+        if let Some(index) = self
+            .event_types
+            .iter()
+            .position(|candidate| *candidate == definition)
+        {
+            return EventTypeId::new(index);
+        }
+        let id = EventTypeId::new(self.event_types.len());
+        self.event_types.push(definition);
+        id
+    }
+
     pub fn intern_option(&mut self, definition: OptionType) -> OptionTypeId {
         if let Some(index) = self
             .options
@@ -367,6 +384,10 @@ impl SymbolStorage {
 
     pub fn timed(&self, id: TimedTypeId) -> Option<TimedType> {
         self.timed.get(id.index()).copied()
+    }
+
+    pub fn event(&self, id: EventTypeId) -> Option<EventType> {
+        self.event_types.get(id.index()).copied()
     }
 
     pub fn option(&self, id: OptionTypeId) -> Option<OptionType> {

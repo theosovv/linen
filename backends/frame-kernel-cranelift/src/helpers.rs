@@ -544,6 +544,146 @@ unsafe extern "C" fn store_set_bool(
     }
 }
 
+macro_rules! seq_helpers {
+    ($get:ident, $set:ident, $ty:ty, $variant:ident) => {
+        unsafe extern "C" fn $get(
+            pointer: *mut c_void,
+            operation: u64,
+            store: u64,
+            index: u64,
+            leaf: u64,
+            capacity: u64,
+            leaves_per_element: u64,
+            sample_index: u64,
+            output: *mut $ty,
+        ) -> u32 {
+            let result = unsafe { state(pointer) }.seq_get(
+                StoreOperation {
+                    operation: OperationId::new(operation as usize),
+                    store: store as usize,
+                    index,
+                    capacity,
+                    leaves_per_element: leaves_per_element as usize,
+                    sample_index,
+                },
+                leaf as usize,
+            );
+            match result {
+                Ok(ScalarValue::$variant(value)) => {
+                    unsafe { *output = value };
+                    0
+                }
+                Ok(_) => panic!("verified SeqGet type must match"),
+                Err(_) => {
+                    unsafe { record_bounds_failure(pointer, operation, u64::MAX, capacity, index) };
+                    7
+                }
+            }
+        }
+
+        unsafe extern "C" fn $set(
+            pointer: *mut c_void,
+            operation: u64,
+            store: u64,
+            index: u64,
+            leaf: u64,
+            capacity: u64,
+            leaves_per_element: u64,
+            value: $ty,
+            sample_index: u64,
+        ) -> u32 {
+            let result = unsafe { state(pointer) }.seq_set(
+                StoreOperation {
+                    operation: OperationId::new(operation as usize),
+                    store: store as usize,
+                    index,
+                    capacity,
+                    leaves_per_element: leaves_per_element as usize,
+                    sample_index,
+                },
+                leaf as usize,
+                ScalarValue::$variant(value),
+            );
+            if result.is_err() {
+                unsafe { record_bounds_failure(pointer, operation, u64::MAX, capacity, index) };
+                7
+            } else {
+                0
+            }
+        }
+    };
+}
+
+seq_helpers!(seq_get32, seq_set32, f32, F32);
+seq_helpers!(seq_get64, seq_set64, f64, F64);
+seq_helpers!(seq_get_u64, seq_set_u64, u64, U64);
+
+unsafe extern "C" fn seq_get_bool(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    index: u64,
+    leaf: u64,
+    capacity: u64,
+    leaves_per_element: u64,
+    sample_index: u64,
+    output: *mut u8,
+) -> u32 {
+    let result = unsafe { state(pointer) }.seq_get(
+        StoreOperation {
+            operation: OperationId::new(operation as usize),
+            store: store as usize,
+            index,
+            capacity,
+            leaves_per_element: leaves_per_element as usize,
+            sample_index,
+        },
+        leaf as usize,
+    );
+    match result {
+        Ok(ScalarValue::Bool(value)) => {
+            unsafe { *output = u8::from(value) };
+            0
+        }
+        Ok(_) => panic!("verified SeqGet type must match"),
+        Err(_) => {
+            unsafe { record_bounds_failure(pointer, operation, u64::MAX, capacity, index) };
+            7
+        }
+    }
+}
+
+unsafe extern "C" fn seq_set_bool(
+    pointer: *mut c_void,
+    operation: u64,
+    store: u64,
+    index: u64,
+    leaf: u64,
+    capacity: u64,
+    leaves_per_element: u64,
+    value: u8,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.seq_set(
+        StoreOperation {
+            operation: OperationId::new(operation as usize),
+            store: store as usize,
+            index,
+            capacity,
+            leaves_per_element: leaves_per_element as usize,
+            sample_index,
+        },
+        leaf as usize,
+        ScalarValue::Bool(value != 0),
+    );
+    if result.is_err() {
+        unsafe { record_bounds_failure(pointer, operation, u64::MAX, capacity, index) };
+        7
+    } else {
+        0
+    }
+}
+
 pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
     builder
         .symbol("linen_sin32", sin32 as *const u8)
@@ -579,5 +719,13 @@ pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
         .symbol("linen_store_set64", store_set64 as *const u8)
         .symbol("linen_store_set_u64", store_set_u64 as *const u8)
         .symbol("linen_store_set_bool", store_set_bool as *const u8)
+        .symbol("linen_seq_get32", seq_get32 as *const u8)
+        .symbol("linen_seq_get64", seq_get64 as *const u8)
+        .symbol("linen_seq_get_u64", seq_get_u64 as *const u8)
+        .symbol("linen_seq_get_bool", seq_get_bool as *const u8)
+        .symbol("linen_seq_set32", seq_set32 as *const u8)
+        .symbol("linen_seq_set64", seq_set64 as *const u8)
+        .symbol("linen_seq_set_u64", seq_set_u64 as *const u8)
+        .symbol("linen_seq_set_bool", seq_set_bool as *const u8)
         .symbol("linen_record_failure", record_failure as *const u8);
 }

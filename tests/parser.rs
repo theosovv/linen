@@ -87,6 +87,12 @@ fn assert_expression_source(expression: &Expr, source: SourceId) {
                 assert_expression_source(argument, source);
             }
         }
+        ExprKind::InlineFunction { parameters, body } => {
+            for parameter in parameters {
+                assert_eq!(parameter.span.source(), source);
+            }
+            assert_expression_source(body, source);
+        }
         ExprKind::Sequence(elements) => {
             for element in elements {
                 assert_expression_source(element, source);
@@ -140,6 +146,7 @@ fn assert_pattern_source(pattern: &linen::syntax::Pattern, source: SourceId) {
         linen::syntax::PatternKind::Binding(identifier) => {
             assert_eq!(identifier.span.source(), source);
         }
+        linen::syntax::PatternKind::OptionSome(pattern) => assert_pattern_source(pattern, source),
         linen::syntax::PatternKind::Constructor { path, fields } => {
             assert_eq!(path.span.source(), source);
             for field in fields.as_deref().unwrap_or(&[]) {

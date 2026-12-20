@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
-    ir::{Node, NodeOp, StateGroupId},
+    ir::{ControlId, Node, NodeOp, StateGroupId},
 };
 
 use super::{Graph, LazyRegion, NodeId, ValueType, graph::const_float_value};
@@ -62,6 +62,14 @@ pub enum IrVerifyError {
     InvalidStore {
         node: NodeId,
         store: usize,
+    },
+    InvalidSequence {
+        node: NodeId,
+        sequence: usize,
+    },
+    InvalidControl {
+        node: NodeId,
+        control: ControlId,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -242,6 +250,37 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
                 visit(*value);
             }
         }
+        NodeOp::SeqWrite { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::SeqGet { index, .. } => visit(*index),
+        NodeOp::BoundedLoop {
+            length,
+            initial,
+            body,
+            ..
+        } => {
+            visit(*length);
+            for input in initial.iter().chain(&body.roots).chain(&body.outputs) {
+                visit(*input);
+            }
+        }
+        NodeOp::RuntimeMatch { arms, .. } => {
+            for arm in arms {
+                if let Some(condition) = arm.condition {
+                    visit(condition);
+                }
+                for input in arm.region.roots.iter().chain(&arm.region.outputs) {
+                    visit(*input);
+                }
+            }
+        }
+        NodeOp::LoopIndex { .. }
+        | NodeOp::LoopAccumulator { .. }
+        | NodeOp::LoopResult { .. }
+        | NodeOp::MatchResult { .. } => {}
         NodeOp::FeedbackGroupCommit {
             fields, outputs, ..
         } => {
@@ -281,18 +320,44 @@ fn flatten_region(
     seen: &mut std::collections::BTreeSet<NodeId>,
 ) {
     for node in &region.nodes {
-        if let NodeOp::LazySelect {
+        flatten_node_regions(node, nodes, seen);
+    }
+}
+
+fn flatten_control_region(
+    region: &super::ControlRegion,
+    nodes: &mut Vec<super::Node>,
+    seen: &mut std::collections::BTreeSet<NodeId>,
+) {
+    for node in &region.nodes {
+        flatten_node_regions(node, nodes, seen);
+    }
+}
+
+fn flatten_node_regions(
+    node: &super::Node,
+    nodes: &mut Vec<super::Node>,
+    seen: &mut std::collections::BTreeSet<NodeId>,
+) {
+    match &node.op {
+        NodeOp::LazySelect {
             when_true,
             when_false,
             ..
-        } = &node.op
-        {
+        } => {
             flatten_region(when_true, nodes, seen);
             flatten_region(when_false, nodes, seen);
         }
-        if seen.insert(node.id) {
-            nodes.push(node.clone());
+        NodeOp::BoundedLoop { body, .. } => flatten_control_region(body, nodes, seen),
+        NodeOp::RuntimeMatch { arms, .. } => {
+            for arm in arms {
+                flatten_control_region(&arm.region, nodes, seen);
+            }
         }
+        _ => {}
+    }
+    if seen.insert(node.id) {
+        nodes.push(node.clone());
     }
 }
 
@@ -300,15 +365,7 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
     let mut nodes = graph.nodes.clone();
     let mut seen = nodes.iter().map(|node| node.id).collect();
     for node in &graph.nodes {
-        if let NodeOp::LazySelect {
-            when_true,
-            when_false,
-            ..
-        } = &node.op
-        {
-            flatten_region(when_true, &mut nodes, &mut seen);
-            flatten_region(when_false, &mut nodes, &mut seen);
-        }
+        flatten_node_regions(node, &mut nodes, &mut seen);
     }
     if nodes.len() == graph.nodes.len() {
         return Ok(graph.clone());
@@ -384,6 +441,7 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
         output,
         render_samples: graph.render_samples,
         stores,
+        sequences: graph.sequences.clone(),
         event_memory_bytes: graph.event_memory_bytes,
     })
 }
@@ -401,6 +459,39 @@ pub(crate) fn graph_has_lazy_select(graph: &Graph) -> bool {
         .nodes
         .iter()
         .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
+}
+
+pub(crate) fn graph_has_bounded_control(graph: &Graph) -> bool {
+    graph.nodes.iter().any(|node| {
+        matches!(
+            node.op,
+            NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ControlKind {
+    Loop(usize),
+    Match(usize),
+}
+
+fn read_only_region(region: &super::ControlRegion) -> bool {
+    region.nodes.iter().all(|node| match &node.op {
+        NodeOp::Phase(_)
+        | NodeOp::Delay { .. }
+        | NodeOp::FeedbackRead { .. }
+        | NodeOp::FeedbackWrite { .. }
+        | NodeOp::FeedbackGroupRead { .. }
+        | NodeOp::FeedbackGroupWrite { .. }
+        | NodeOp::FeedbackGroupCommit { .. }
+        | NodeOp::StoreSet { .. } => false,
+        NodeOp::BoundedLoop {
+            body, read_only, ..
+        } => *read_only && read_only_region(body),
+        NodeOp::RuntimeMatch { arms, .. } => arms.iter().all(|arm| read_only_region(&arm.region)),
+        _ => true,
+    })
 }
 
 pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
@@ -442,6 +533,58 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 });
             }
         }
+    }
+    for (sequence_index, sequence) in graph.sequences.iter().enumerate() {
+        if sequence.leaves_per_element != sequence.leaf_types.len()
+            || sequence.leaf_types.iter().any(|ty| {
+                !matches!(
+                    ty,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                )
+            })
+        {
+            return Err(IrVerifyError::InvalidSequence {
+                node: graph.output,
+                sequence: sequence_index,
+            });
+        }
+    }
+    let mut controls = BTreeMap::new();
+    for node in &graph.nodes {
+        let (control, kind) = match &node.op {
+            NodeOp::BoundedLoop {
+                control, initial, ..
+            } => (*control, ControlKind::Loop(initial.len())),
+            NodeOp::RuntimeMatch { control, arms } => (
+                *control,
+                ControlKind::Match(arms.first().map_or(0, |arm| arm.region.outputs.len())),
+            ),
+            _ => continue,
+        };
+        if controls.insert(control, kind).is_some() {
+            return Err(IrVerifyError::InvalidControl {
+                node: node.id,
+                control,
+            });
+        }
+    }
+    if controls
+        .keys()
+        .enumerate()
+        .any(|(index, control)| control.index() != index)
+    {
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    node.op,
+                    NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+                )
+            })
+            .map_or(graph.output, |node| node.id);
+        let control = controls.keys().next().copied().unwrap_or(ControlId::new(0));
+        return Err(IrVerifyError::InvalidControl { node, control });
     }
     let mut feedback_writes = Vec::new();
     let mut groups: BTreeMap<StateGroupId, GroupProtocol> = BTreeMap::new();
@@ -694,6 +837,146 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     expect_input(graph, node, *value, *expected)?;
                 }
             }
+            NodeOp::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => {
+                let Some(descriptor) = graph.sequences.get(*sequence) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_result(node, ValueType::Unit)?;
+                if *element >= descriptor.capacity
+                    || values.len() != descriptor.leaf_types.len()
+                    || descriptor.leaves_per_element != descriptor.leaf_types.len()
+                {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    expect_input(graph, node, *value, *expected)?;
+                }
+            }
+            NodeOp::SeqGet {
+                sequence,
+                index,
+                leaf,
+            } => {
+                let Some(descriptor) = graph.sequences.get(*sequence) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_result(node, *expected)?;
+            }
+            NodeOp::BoundedLoop {
+                control,
+                length,
+                initial,
+                body,
+                read_only,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *length, ValueType::U64)?;
+                if initial.len() != body.outputs.len()
+                    || (*read_only && !read_only_region(body))
+                    || !matches!(controls.get(control), Some(ControlKind::Loop(_)))
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+                for (initial, output) in initial.iter().zip(&body.outputs) {
+                    let ty = input_type(graph, node, *initial)?;
+                    expect_input(graph, node, *output, ty)?;
+                }
+                for root in &body.roots {
+                    input_type(graph, node, *root)?;
+                }
+            }
+            NodeOp::LoopIndex { control } => {
+                expect_result(node, ValueType::U64)?;
+                if !matches!(controls.get(control), Some(ControlKind::Loop(_))) {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+            }
+            NodeOp::LoopAccumulator { control, leaf } | NodeOp::LoopResult { control, leaf } => {
+                if !matches!(
+                    node.result_type,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) || !matches!(controls.get(control), Some(ControlKind::Loop(count)) if leaf < count)
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+            }
+            NodeOp::RuntimeMatch { control, arms } => {
+                expect_result(node, ValueType::Unit)?;
+                let Some(first) = arms.first() else {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                };
+                if !matches!(controls.get(control), Some(ControlKind::Match(_))) {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+                let mut result_types = Vec::new();
+                for output in &first.region.outputs {
+                    result_types.push(input_type(graph, node, *output)?);
+                }
+                for arm in arms {
+                    if let Some(condition) = arm.condition {
+                        expect_input(graph, node, condition, ValueType::Bool)?;
+                    }
+                    if arm.region.outputs.len() != result_types.len() {
+                        return Err(IrVerifyError::InvalidControl {
+                            node: node.id,
+                            control: *control,
+                        });
+                    }
+                    for (output, expected) in arm.region.outputs.iter().zip(&result_types) {
+                        expect_input(graph, node, *output, *expected)?;
+                    }
+                    for root in &arm.region.roots {
+                        input_type(graph, node, *root)?;
+                    }
+                }
+            }
+            NodeOp::MatchResult { control, leaf } => {
+                if !matches!(
+                    node.result_type,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) || !matches!(controls.get(control), Some(ControlKind::Match(count)) if leaf < count)
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+            }
             NodeOp::FeedbackRead { initial } => {
                 expect_feedback_initial(graph, node, *initial)?;
             }
@@ -936,32 +1219,49 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
 }
 
 pub fn verify_delay_budget(graph: &Graph, limit: usize) -> Result<(), Diagnostic> {
-    let mut remaining = limit;
+    fn visit(nodes: &[Node], remaining: &mut usize, limit: usize) -> Result<(), Diagnostic> {
+        for node in nodes {
+            if let NodeOp::Delay {
+                frames,
+                seconds_span,
+                ..
+            } = &node.op
+            {
+                let Some(bytes) = frames.checked_mul(size_of::<f32>()) else {
+                    let diagnostic = delay_buffer_overflow(*seconds_span);
+                    return Err(with_delay_origins(diagnostic, node));
+                };
 
-    for node in &graph.nodes {
-        let NodeOp::Delay {
-            frames,
-            seconds_span,
-            ..
-        } = &node.op
-        else {
-            continue;
-        };
+                if bytes > *remaining {
+                    let diagnostic = delay_budget_exceeded(*seconds_span, bytes, *remaining, limit);
+                    return Err(with_delay_origins(diagnostic, node));
+                }
 
-        let Some(bytes) = frames.checked_mul(size_of::<f32>()) else {
-            let diagnostic = delay_buffer_overflow(*seconds_span);
-            return Err(with_delay_origins(diagnostic, node));
-        };
-
-        if bytes > remaining {
-            let diagnostic = delay_budget_exceeded(*seconds_span, bytes, remaining, limit);
-            return Err(with_delay_origins(diagnostic, node));
+                *remaining -= bytes;
+            }
+            match &node.op {
+                NodeOp::LazySelect {
+                    when_true,
+                    when_false,
+                    ..
+                } => {
+                    visit(&when_true.nodes, remaining, limit)?;
+                    visit(&when_false.nodes, remaining, limit)?;
+                }
+                NodeOp::BoundedLoop { body, .. } => visit(&body.nodes, remaining, limit)?,
+                NodeOp::RuntimeMatch { arms, .. } => {
+                    for arm in arms {
+                        visit(&arm.region.nodes, remaining, limit)?;
+                    }
+                }
+                _ => {}
+            }
         }
-
-        remaining -= bytes;
+        Ok(())
     }
 
-    Ok(())
+    let mut remaining = limit;
+    visit(&graph.nodes, &mut remaining, limit)
 }
 
 fn delay_buffer_overflow(span: SourceSpan) -> Diagnostic {

@@ -1,5 +1,5 @@
 use crate::{
-    bytecode::{BinaryOp, BytecodeStore, MinMaxOp, StateId, UnaryMathOp},
+    bytecode::{BinaryOp, BytecodeSequence, BytecodeStore, MinMaxOp, StateId, UnaryMathOp},
     ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
 };
 
@@ -166,6 +166,13 @@ pub struct KernelGroupField {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct KernelMatchArm {
+    pub condition: Option<ValueId>,
+    pub body: BlockId,
+    pub outputs: Vec<ValueId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum KernelOp {
     Const {
         dst: ValueId,
@@ -286,6 +293,31 @@ pub enum KernelOp {
         index: ValueId,
         values: Vec<ValueId>,
     },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<ValueId>,
+    },
+    SeqGet {
+        dst: ValueId,
+        sequence: usize,
+        index: ValueId,
+        leaf: usize,
+    },
+    BoundedLoop {
+        length: ValueId,
+        index: ValueId,
+        initial: Vec<ValueId>,
+        accumulators: Vec<ValueId>,
+        next: Vec<ValueId>,
+        body: BlockId,
+        body_outputs: Vec<ValueId>,
+        read_only: bool,
+    },
+    RuntimeMatch {
+        arms: Vec<KernelMatchArm>,
+        results: Vec<ValueId>,
+    },
     SetOutput {
         src: ValueId,
     },
@@ -340,9 +372,13 @@ impl KernelOp {
             | Self::Ensure { dst, .. }
             | Self::BoundsCheck { dst, .. }
             | Self::StoreGet { dst, .. }
+            | Self::SeqGet { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
             | Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::BoundedLoop { .. }
+            | Self::RuntimeMatch { .. }
             | Self::SetOutput { .. }
             | Self::SetStereoOutput { .. } => None,
         }
@@ -368,6 +404,7 @@ pub struct FrameKernelIr {
     pub blocks: Vec<KernelBlock>,
     pub states: Vec<StateDescriptor>,
     pub stores: Vec<BytecodeStore>,
+    pub sequences: Vec<BytecodeSequence>,
     pub event_memory_bytes: usize,
     pub output: KernelOutput,
     pub source_instruction_count: usize,

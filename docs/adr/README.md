@@ -68,7 +68,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0045 — source `pm_sine` с `f64` phase и явной PM-семантикой](0045-source-phase-modulation-pm-sine.md); реализован и принят в 8B с полным functional/backend/resource/performance acceptance.
 - [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура и production 8C.2 завершены.
 - [0047 — compile-time generics, bounded values и fixed logical layout](0047-compile-time-generics-and-bounded-values.md); реализован и принят для production 8C.2.
-- [0048 — bounded CFG folds/each и selected-arm runtime match](0048-bounded-cfg-and-runtime-match.md); назначен 8C.3, production implementation не начата.
+- [0048 — bounded CFG folds/each и selected-arm runtime match](0048-bounded-cfg-and-runtime-match.md); реализован и принят для production 8C.3.
 - [0049 — bounded scheduler, zero-based identity и first-touch rollback](0049-scheduler-identity-and-rollback.md); Store rollback реализован в 8C.2, scheduler назначен 8C.5.
 - [0050 — host input policies, bounded report и deterministic EventTrace](0050-event-policies-and-observability.md); назначен 8C.4, production implementation не начата.
 - [0051 — source notes, position automation, trigger APIs и reset](0051-source-notes-automation-and-reset.md); назначен 8C.6–8C.7, production implementation не начата.

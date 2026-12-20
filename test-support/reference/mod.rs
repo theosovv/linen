@@ -409,10 +409,15 @@ fn lower_expr(
         TypedExprKind::RecordFeedback { .. } | TypedExprKind::Step { .. } => {
             panic!("stage 7G.3 record feedback uses the dedicated atomic state oracle")
         }
-        TypedExprKind::Record { .. }
+        TypedExprKind::FoldSeq { .. }
+        | TypedExprKind::FoldEvents { .. }
+        | TypedExprKind::EachSeq { .. }
+        | TypedExprKind::EachEvents { .. }
+        | TypedExprKind::Record { .. }
         | TypedExprKind::Variant { .. }
         | TypedExprKind::FieldAccess { .. }
         | TypedExprKind::TimedFieldAccess { .. }
+        | TypedExprKind::EventFieldAccess { .. }
         | TypedExprKind::Sequence(_)
         | TypedExprKind::At { .. }
         | TypedExprKind::OptionSome(_)

@@ -165,7 +165,9 @@ fn layout_inner(
         | Type::Float
         | Type::Stereo
         | Type::EventId
-        | Type::Timed(_) => Err(LayoutError::Unsupported),
+        | Type::Event(_)
+        | Type::Timed(_)
+        | Type::Unit => Err(LayoutError::Unsupported),
     }
 }
 

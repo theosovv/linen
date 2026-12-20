@@ -1,6 +1,6 @@
 # 0048. Bounded CFG folds/each и selected-arm runtime match
 
-- Статус: принят; production 8C.2 завершён, реализация bounded CFG/runtime match не начата и назначена 8C.3.
+- Статус: принят и реализован для production 8C.3; следующий production подэтап — 8C.4.
 - Дата: 2026-12-18.
 - Связанные документы: `SPEC.md` 0.32.0 §4.11, §5.13, §7.12, §9 (8C); ADR 0023, 0030, 0035, 0038, 0046, 0047, 0049.
 
@@ -77,3 +77,5 @@ Event/store mutations, mutation-dependent reads, checked operations и effectful
 - Wrong-arm nonfinite/error/mutation и scrutinee evaluated once.
 - Stateful call site при zero/multiple iterations, late error origin и rollback.
 - Generated reducers против naive ascending loops; production VM/safe/Cranelift, verifier и allocation parity в 8C.3+.
+
+Production 8C.3 подтверждает эти проверки: root debug/release по **707 tests**, adapter по **37 tests**, serial allocations **17/17**, 0 failed/ignored. Inline reducers, indexed `Seq`, structured accumulators, Option/nested patterns, selected-arm errors, rollback, exact/over resources и capacity-independent loop body sizes проходят на всех execution paths. Host event population и nonempty host snapshots назначены 8C.4.

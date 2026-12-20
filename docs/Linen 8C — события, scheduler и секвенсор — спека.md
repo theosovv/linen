@@ -2,13 +2,13 @@
 
 > Детальный architectural contract расширенного 8C. Единый нормативный источник правды для языка, diagnostics, execution и roadmap — корневой `SPEC.md`. Этот документ фиксирует согласованную с пользователем целевую архитектуру и декомпозицию; перенос деталей в `SPEC.md` и detailed ADR выполняется при старте соответствующего 8C.x. До отдельной задачи и точного allowlist документ не разрешает production-изменения.
 
-- Версия документа: 0.4.
-- Дата: 2026-12-19.
+- Версия документа: 0.5.
+- Дата: 2026-12-20.
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
-- Текущая нормативная редакция: `SPEC.md` 0.33.0 и ADR 0046–0047.
-- Baseline implementation: 8A, 8B и production 8C.2 завершены; host events и scheduler отсутствуют.
-- Статус: 8C.1 semantics/oracle и production 8C.2 завершены. Следующий production подэтап — 8C.3.
+- Текущая нормативная редакция: `SPEC.md` 0.34.0 и ADR 0046–0048.
+- Baseline implementation: 8A, 8B и production 8C.2–8C.3 завершены; host events и scheduler отсутствуют.
+- Статус: 8C.1 semantics/oracle и production 8C.2–8C.3 завершены. Следующий production подэтап — 8C.4.
 
 ## 1. Зафиксированные решения
 
@@ -1148,6 +1148,8 @@ DoD:
 - Полный существующий corpus остаётся зелёным.
 
 ### 8C.3 — Bounded CFG folds, effect iteration и runtime match
+
+**Статус: завершён 2026-12-20.** Root debug/release по **707 tests**, adapter по **37 tests**, serial allocations **17/17**, 0 failed/ignored; fmt/Clippy/doctest/rustdoc зелёные. Task/report: `docs/development/tasks/stage-08c3-bounded-cfg.md` и `docs/development/stages/stage-08c3-bounded-cfg.md`.
 
 **Результат:** общая bounded iteration machinery и selected-arm runtime match работают в VM/safe/Cranelift без runtime closures.
 

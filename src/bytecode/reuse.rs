@@ -154,8 +154,15 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWideWrite { .. }
             | Instruction::FeedbackWordRead { .. }
             | Instruction::FeedbackWordWrite { .. } => {}
-            Instruction::FeedbackGroupRead { dst, .. } | Instruction::StoreGet { dst, .. } => {
+            Instruction::FeedbackGroupRead { dst, .. }
+            | Instruction::StoreGet { dst, .. }
+            | Instruction::SeqGet { dst, .. } => {
                 define_group_dst(&mut lifetimes, *dst, index);
+            }
+            Instruction::SeqWrite { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
             }
             Instruction::StoreSet { values, .. } => {
                 for value in values {
@@ -176,7 +183,9 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
                     read_feedback_operand(&mut lifetimes, field.value, index);
                 }
             }
-            Instruction::LazySelect { .. } => {}
+            Instruction::LazySelect { .. }
+            | Instruction::BoundedLoop { .. }
+            | Instruction::RuntimeMatch { .. } => {}
             Instruction::SetOutput { src } => {
                 read_register(&mut lifetimes, *src, index);
             }
@@ -401,6 +410,29 @@ fn remap_instruction(
                 .iter()
                 .map(|value| feedback_operand(*value))
                 .collect(),
+        },
+        Instruction::SeqWrite {
+            sequence,
+            element,
+            values,
+        } => Instruction::SeqWrite {
+            sequence: *sequence,
+            element: *element,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::SeqGet {
+            dst,
+            sequence,
+            index,
+            leaf,
+        } => Instruction::SeqGet {
+            dst: group_dst(*dst),
+            sequence: *sequence,
+            index: *index,
+            leaf: *leaf,
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),

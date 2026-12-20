@@ -38,6 +38,7 @@ fn valid_graph(span: SourceSpan) -> Graph {
         output: NodeId::new(2),
         render_samples: 48,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     }
 }
@@ -183,6 +184,7 @@ fn spec_5_6_verifier_rejects_unknown_and_non_topological_inputs() {
         output: NodeId::new(0),
         render_samples: 1,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     };
     assert_eq!(
@@ -421,6 +423,7 @@ fn spec_4_8_7_ensure_ir_checks_bool_types_origins_and_resources() {
         output: NodeId::new(3),
         render_samples: 1,
         stores: Vec::new(),
+        sequences: Vec::new(),
         event_memory_bytes: 0,
     };
     verify(&graph, &sources).unwrap();
