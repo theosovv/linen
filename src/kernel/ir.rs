@@ -134,6 +134,7 @@ pub enum ConversionOp {
     Copy,
     F64ToF32,
     F32ToF64,
+    U64ToF64,
     F64ToU64,
     U64ToF32,
 }
@@ -238,6 +239,12 @@ pub enum KernelOp {
     },
     Phase {
         dst: ValueId,
+        frequency: ValueId,
+        state: StateId,
+    },
+    PhaseWithReset {
+        dst: ValueId,
+        reset: ValueId,
         frequency: ValueId,
         state: StateId,
     },
@@ -418,6 +425,7 @@ impl KernelOp {
             | Self::Select { dst, .. }
             | Self::LazySelect { dst, .. }
             | Self::Phase { dst, .. }
+            | Self::PhaseWithReset { dst, .. }
             | Self::PhaseStep { dst, .. }
             | Self::Delay { dst, .. }
             | Self::FeedbackRead { dst, .. }

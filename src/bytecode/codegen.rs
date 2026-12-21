@@ -150,6 +150,18 @@ fn audio_operand(registers: ValueRegisters) -> Operand {
     }
 }
 
+fn value_register_type(registers: ValueRegisters) -> ValueType {
+    match registers {
+        ValueRegisters::Scalar(_) => ValueType::Float,
+        ValueRegisters::Lift { .. } | ValueRegisters::Audio(_) => ValueType::Sig,
+        ValueRegisters::Wide(_) => ValueType::Sig64,
+        ValueRegisters::Word(_) => ValueType::U64,
+        ValueRegisters::Predicate(_) => ValueType::Bool,
+        ValueRegisters::Stereo { .. } => ValueType::Stereo,
+        ValueRegisters::Unit => ValueType::Unit,
+    }
+}
+
 fn feedback_operand(ty: ValueType, registers: ValueRegisters) -> FeedbackOperand {
     match ty {
         ValueType::Sig => FeedbackOperand::Audio(audio_operand(registers)),
@@ -656,13 +668,9 @@ fn generate(
                 let values = values
                     .iter()
                     .map(|value| {
-                        let ty = graph
-                            .nodes
-                            .iter()
-                            .find(|candidate| candidate.id == *value)
-                            .expect("emit input belongs to graph")
-                            .result_type;
-                        feedback_operand(ty, codegen.registers[value])
+                        let registers = codegen.registers[value];
+                        let ty = value_register_type(registers);
+                        feedback_operand(ty, registers)
                     })
                     .collect();
                 (
@@ -695,13 +703,9 @@ fn generate(
                 let values = values
                     .iter()
                     .map(|value| {
-                        let ty = graph
-                            .nodes
-                            .iter()
-                            .find(|candidate| candidate.id == *value)
-                            .expect("schedule input belongs to graph")
-                            .result_type;
-                        feedback_operand(ty, codegen.registers[value])
+                        let registers = codegen.registers[value];
+                        let ty = value_register_type(registers);
+                        feedback_operand(ty, registers)
                     })
                     .collect();
                 (
@@ -1497,6 +1501,14 @@ fn generate_stage7g_node(
                 Instruction::WideFromAudio { dst, src },
             )
         }
+        NodeOp::WideU64(input) => {
+            let src = word_input(codegen.registers[input]);
+            let dst = alloc_wide(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::WideFromWord { dst, src },
+            )
+        }
         NodeOp::Narrow(input) => {
             let src = wide_input(codegen.registers[input]);
             let dst = alloc_audio(codegen);
@@ -1621,6 +1633,21 @@ fn generate_stage7g_node(
             (
                 ValueRegisters::Wide(dst),
                 Instruction::Phase { dst, freq, state },
+            )
+        }
+        NodeOp::PhaseWithReset { reset, frequency } => {
+            let reset = predicate_input(codegen.registers[reset]);
+            let freq = audio_operand(codegen.registers[frequency]);
+            let dst = alloc_wide(codegen);
+            let state = alloc_state(codegen);
+            (
+                ValueRegisters::Wide(dst),
+                Instruction::PhaseWithReset {
+                    dst,
+                    reset,
+                    freq,
+                    state,
+                },
             )
         }
         NodeOp::PhaseStep(frequency) => {
@@ -1820,13 +1847,9 @@ fn generate_stage7g_node(
             let values = values
                 .iter()
                 .map(|value| {
-                    let ty = graph
-                        .nodes
-                        .iter()
-                        .find(|node| node.id == *value)
-                        .expect("StoreSet input belongs to graph")
-                        .result_type;
-                    feedback_operand(ty, codegen.registers[value])
+                    let registers = codegen.registers[value];
+                    let ty = value_register_type(registers);
+                    feedback_operand(ty, registers)
                 })
                 .collect();
             (

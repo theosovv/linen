@@ -210,6 +210,10 @@ pub enum TypeName {
     EventId,
     Stereo,
     Named(Identifier),
+    InlineFunction {
+        parameters: Vec<TypeAnnotation>,
+        result: Box<TypeAnnotation>,
+    },
     Applied {
         name: Identifier,
         arguments: Vec<TypeArgument>,

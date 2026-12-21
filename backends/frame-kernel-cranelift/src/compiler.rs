@@ -30,6 +30,7 @@ struct Helpers {
     min64: FuncId,
     max64: FuncId,
     phase: FuncId,
+    phase_with_reset: FuncId,
     delay: FuncId,
     feedback_read32: FuncId,
     feedback_read64: FuncId,
@@ -116,6 +117,15 @@ impl Helpers {
             pointer,
             types::I64,
             types::I64,
+            types::F32,
+            types::I64,
+            pointer,
+        ];
+        let phase_with_reset = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I32,
             types::F32,
             types::I64,
             pointer,
@@ -237,6 +247,12 @@ impl Helpers {
             min64: import(module, "linen_min64", binary64, Some(types::F64))?,
             max64: import(module, "linen_max64", binary64, Some(types::F64))?,
             phase: import(module, "linen_phase", phase, Some(types::I32))?,
+            phase_with_reset: import(
+                module,
+                "linen_phase_with_reset",
+                phase_with_reset,
+                Some(types::I32),
+            )?,
             delay: import(module, "linen_delay", phase, Some(types::I32))?,
             feedback_read32: import(module, "linen_feedback_read32", read, Some(types::F32))?,
             feedback_read64: import(module, "linen_feedback_read64", read, Some(types::F64))?,
@@ -1289,6 +1305,7 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                     ConversionOp::Copy => source,
                     ConversionOp::F64ToF32 => self.builder.ins().fdemote(types::F32, source),
                     ConversionOp::F32ToF64 => self.builder.ins().fpromote(types::F64, source),
+                    ConversionOp::U64ToF64 => self.builder.ins().fcvt_from_uint(types::F64, source),
                     ConversionOp::F64ToU64 => self.builder.ins().fcvt_to_uint(types::I64, source),
                     ConversionOp::U64ToF32 => self.builder.ins().fcvt_from_uint(types::F32, source),
                 };
@@ -1391,6 +1408,45 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                         ],
                     )
                     .expect("phase helper returns status");
+                self.branch_status(status, 2, operation, *state);
+                let value = self.builder.ins().stack_load(
+                    self.module.target_config().pointer_type(),
+                    types::F64,
+                    self.f64_slot,
+                    0,
+                );
+                self.define(*dst, value);
+            }
+            KernelOp::PhaseWithReset {
+                dst,
+                reset,
+                frequency,
+                state,
+            } => {
+                let reset = self.use_value(*reset);
+                let reset = self.builder.ins().uextend(types::I32, reset);
+                let frequency = self.use_value(*frequency);
+                let operation_value = self.operation(operation);
+                let state_value = self.state(*state);
+                let output = self.builder.ins().stack_addr(
+                    self.module.target_config().pointer_type(),
+                    self.f64_slot,
+                    0,
+                );
+                let status = self
+                    .call(
+                        self.helpers.phase_with_reset,
+                        &[
+                            self.context,
+                            operation_value,
+                            state_value,
+                            reset,
+                            frequency,
+                            self.sample_index,
+                            output,
+                        ],
+                    )
+                    .expect("phase-with-reset helper returns status");
                 self.branch_status(status, 2, operation, *state);
                 let value = self.builder.ins().stack_load(
                     self.module.target_config().pointer_type(),

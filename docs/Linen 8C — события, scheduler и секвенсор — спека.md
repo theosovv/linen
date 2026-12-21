@@ -6,9 +6,9 @@
 - Дата: 2026-12-21.
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
-- Текущая нормативная редакция: `SPEC.md` 0.35.0 и ADR 0046–0050/0052.
-- Baseline implementation: 8A, 8B и production 8C.2–8C.5 завершены; full scheduler реализован и принят.
-- Статус: 8C.1 semantics/oracle и production 8C.2–8C.5 завершены. Следующий production подэтап — 8C.6.
+- Текущая нормативная редакция: `SPEC.md` 0.37.0 и ADR 0046–0051/0054.
+- Baseline implementation: 8A, 8B и production 8C.2–8C.6 завершены; stdlib events/notes/automation и trigger APIs реализованы и приняты.
+- Статус: 8C.1 semantics/oracle и production 8C.2–8C.6 завершены. Следующий production подэтап — 8C.7.
 
 ## 1. Зафиксированные решения
 
@@ -751,7 +751,7 @@ Stdlib обязан продемонстрировать поверх primitives
 
 - read-only `fold_seq`/`fold_events`;
 - effectful `each_seq`/`each_events`;
-- map payload без изменения `at`, EventId и per-store sequence;
+- map payload, сохраняя исходные `at`, EventId и per-store sequence неизменными; materialized derived output использует обычный `emit` и получает новые EventId/output sequence по ADR 0054;
 - filter с сохранением порядка;
 - deterministic merge двух bounded streams с явным source priority;
 - latch event → persistent source state;
@@ -1216,6 +1216,8 @@ DoD:
 
 ### 8C.6 — Stdlib events, notes, automation и trigger APIs
 
+**Статус: завершён 2026-12-21.** Root debug/release по **766 tests**, adapter по **57 tests**, serial allocations **20/20**, 0 failed/ignored; fmt/Clippy/doctest/rustdoc зелёные. Task/report: `docs/development/tasks/stage-08c6-stdlib-algorithms.md` и `docs/development/stages/stage-08c6-stdlib-algorithms.md`. Следующий production подэтап — **8C.7**.
+
 **Результат:** первые полезные event algorithms реализованы на Linen без musical builtins в Kernel.
 
 Production scope:
@@ -1235,6 +1237,8 @@ DoD:
 - Source repeat работает поверх single scheduler events.
 - VM/safe/Cranelift, partitions/reset/resources/allocations зелёные.
 - Отсутствие stdlib module не маскируется host implementation того же алгоритма.
+
+**Приёмка 8C.6:** ADR 0054 и `SPEC.md` 0.37.0 реализованы. Canonical events/notes/automation, source repeat и trigger APIs работают на VM/safe/Cranelift; materialized transforms используют derived IDs по согласованному contract. Root debug/release по **766/766**, adapter по **57/57**, serial allocations **20/20**, 0 failed/ignored; static/doctest/rustdoc зелёные. Исправлены generic self-binding, nested inline type environments, nested node typing/codegen и repeat/automation lifecycle. Существующая allocation нестабильность задокументирована. Следующий production подэтап — **8C.7**.
 
 ### 8C.7 — Source pattern+automation sequencer
 

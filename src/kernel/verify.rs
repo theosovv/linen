@@ -188,6 +188,7 @@ impl<'a> Verifier<'a> {
             .iter()
             .all(|operation| match &operation.kind {
                 KernelOp::Phase { .. }
+                | KernelOp::PhaseWithReset { .. }
                 | KernelOp::Delay { .. }
                 | KernelOp::FeedbackRead { .. }
                 | KernelOp::FeedbackWrite { .. }
@@ -480,6 +481,9 @@ impl<'a> Verifier<'a> {
                     ConversionOp::F32ToF64 => {
                         src.ty() == ScalarType::F32 && dst.ty() == ScalarType::F64
                     }
+                    ConversionOp::U64ToF64 => {
+                        src.ty() == ScalarType::U64 && dst.ty() == ScalarType::F64
+                    }
                     ConversionOp::F64ToU64 => {
                         src.ty() == ScalarType::F64 && dst.ty() == ScalarType::U64
                     }
@@ -658,6 +662,25 @@ impl<'a> Verifier<'a> {
                 frequency,
                 state,
             } => {
+                self.check_value(scope, operation, *frequency, Some(ScalarType::F32))?;
+                if dst.ty() != ScalarType::F64
+                    || !matches!(self.descriptor(operation, *state)?, StateDescriptor::Phase)
+                {
+                    return Err(KernelVerifyError::InvalidFeedback {
+                        operation,
+                        state: *state,
+                    });
+                }
+                self.use_unique_state(operation, *state)?;
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::PhaseWithReset {
+                dst,
+                reset,
+                frequency,
+                state,
+            } => {
+                self.check_value(scope, operation, *reset, Some(ScalarType::Bool))?;
                 self.check_value(scope, operation, *frequency, Some(ScalarType::F32))?;
                 if dst.ty() != ScalarType::F64
                     || !matches!(self.descriptor(operation, *state)?, StateDescriptor::Phase)

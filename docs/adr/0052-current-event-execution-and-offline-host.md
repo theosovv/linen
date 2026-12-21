@@ -1,6 +1,6 @@
 # 0052. Current-event execution, emit results и offline host boundary
 
-- Статус: принят и реализован в production 8C.4; full scheduler завершён в 8C.5, следующий production подэтап — 8C.6.
+- Статус: принят и реализован в production 8C.4; full scheduler завершён в 8C.5, stdlib algorithms — в 8C.6, следующий production подэтап — 8C.7.
 - Дата: 2026-12-20.
 - Связанные документы: `SPEC.md` 0.35.0 §4.11, §5.10, §6.2, §7.12, §9 (8C), §10; ADR 0020, 0046–0050.
 

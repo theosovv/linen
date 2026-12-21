@@ -607,6 +607,18 @@ impl Lower {
                     );
                     registers.wide.insert(dst.index(), value);
                 }
+                Instruction::WideFromWord { dst, src } => {
+                    let src = registers.word[&src.index()];
+                    let value = self.convert(
+                        block,
+                        source_instruction,
+                        origin,
+                        ConversionOp::U64ToF64,
+                        src,
+                        ScalarType::F64,
+                    );
+                    registers.wide.insert(dst.index(), value);
+                }
                 Instruction::NarrowToAudio { dst, src } => {
                     let src = registers.wide[&src.index()];
                     let value = self.convert(
@@ -732,6 +744,30 @@ impl Lower {
                         origin,
                         KernelOp::Phase {
                             dst: value,
+                            frequency,
+                            state: *state,
+                        },
+                    );
+                    registers.wide.insert(dst.index(), value);
+                }
+                Instruction::PhaseWithReset {
+                    dst,
+                    reset,
+                    freq,
+                    state,
+                } => {
+                    let reset = registers.predicate[&reset.index()];
+                    let frequency =
+                        self.audio_operand(block, source_instruction, origin, registers, *freq);
+                    let value = self.alloc(ScalarType::F64);
+                    self.set_state(*state, StateDescriptor::Phase);
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::PhaseWithReset {
+                            dst: value,
+                            reset,
                             frequency,
                             state: *state,
                         },

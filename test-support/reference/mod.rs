@@ -410,6 +410,8 @@ fn lower_expr(
             panic!("stage 7G.3 record feedback uses the dedicated atomic state oracle")
         }
         TypedExprKind::FoldSeq { .. }
+        | TypedExprKind::InlineFunction(_)
+        | TypedExprKind::InlineFunctionCall { .. }
         | TypedExprKind::FoldEvents { .. }
         | TypedExprKind::EachSeq { .. }
         | TypedExprKind::EachEvents { .. }

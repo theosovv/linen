@@ -135,6 +135,7 @@ pub enum NodeOp {
     LiftFloatToSig(NodeId),
     LiftFloatToSig64(NodeId),
     Wide(NodeId),
+    WideU64(NodeId),
     Narrow(NodeId),
     NarrowU64(NodeId),
     U64FromFloat(NodeId),
@@ -147,6 +148,10 @@ pub enum NodeOp {
     Min(NodeId, NodeId),
     Max(NodeId, NodeId),
     Phase(NodeId),
+    PhaseWithReset {
+        reset: NodeId,
+        frequency: NodeId,
+    },
     PhaseStep(NodeId),
     Select {
         condition: NodeId,
@@ -318,6 +323,7 @@ impl NodeOp {
             | Self::LiftFloatToSig(_)
             | Self::LiftFloatToSig64(_)
             | Self::Wide(_)
+            | Self::WideU64(_)
             | Self::Narrow(_)
             | Self::NarrowU64(_)
             | Self::U64FromFloat(_)
@@ -343,6 +349,7 @@ impl NodeOp {
             | Self::Ensure(_)
             | Self::BoundsCheck { .. } => OptimizationClass::Checked,
             Self::Phase(_)
+            | Self::PhaseWithReset { .. }
             | Self::StoreGet { .. }
             | Self::SeqGet { .. }
             | Self::EventLength { .. }
@@ -436,9 +443,11 @@ impl NodeOp {
             Self::ConstFloat(_) => scalar,
             Self::ConstBool(_) | Self::ConstU64(_) => for_result(0, 0),
             Self::LiftFloatToSig(_) => audio,
-            Self::LiftFloatToSig64(_) | Self::Wide(_) | Self::PhaseStep(_) | Self::SampleRate => {
-                wide
-            }
+            Self::LiftFloatToSig64(_)
+            | Self::Wide(_)
+            | Self::WideU64(_)
+            | Self::PhaseStep(_)
+            | Self::SampleRate => wide,
             Self::Narrow(_) | Self::NarrowU64(_) => audio,
             Self::U64FromFloat(_) | Self::WordBinary { .. } | Self::BoundsCheck { .. } => word,
             Self::EnsureFinite(_)
@@ -452,7 +461,7 @@ impl NodeOp {
             | Self::LazySelect { .. }
             | Self::Ensure { .. } => for_result(0, 0),
             Self::Compare { .. } => predicate,
-            Self::Phase(_) => ResourceModel {
+            Self::Phase(_) | Self::PhaseWithReset { .. } => ResourceModel {
                 state_slots: 1,
                 state_bytes: size_of::<f64>(),
                 ..wide

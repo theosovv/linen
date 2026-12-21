@@ -122,7 +122,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             Instruction::WideFromAudio { src, .. } | Instruction::PhaseStep { freq: src, .. } => {
                 read_operand(&mut lifetimes, *src, index);
             }
-            Instruction::Phase { freq, .. } => {
+            Instruction::Phase { freq, .. } | Instruction::PhaseWithReset { freq, .. } => {
                 read_operand(&mut lifetimes, *freq, index);
             }
             Instruction::CompareAudio { lhs, rhs, .. } => {
@@ -133,6 +133,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::ConstWord { .. }
             | Instruction::ConstPredicate { .. }
             | Instruction::LiftWide { .. }
+            | Instruction::WideFromWord { .. }
             | Instruction::WordFromScalar { .. }
             | Instruction::SampleRate { .. }
             | Instruction::EnsureFiniteWide { .. }
@@ -342,8 +343,23 @@ fn remap_instruction(
             dst: *dst,
             src: operand(*src),
         },
+        Instruction::WideFromWord { dst, src } => Instruction::WideFromWord {
+            dst: *dst,
+            src: *src,
+        },
         Instruction::Phase { dst, freq, state } => Instruction::Phase {
             dst: *dst,
+            freq: operand(*freq),
+            state: *state,
+        },
+        Instruction::PhaseWithReset {
+            dst,
+            reset,
+            freq,
+            state,
+        } => Instruction::PhaseWithReset {
+            dst: *dst,
+            reset: *reset,
             freq: operand(*freq),
             state: *state,
         },

@@ -34,6 +34,13 @@ struct ModuleLowering<'a> {
 }
 
 #[derive(Clone, Debug)]
+struct LoweredInlineFunction {
+    reducer: TypedInlineReducer,
+    type_arguments: BTreeMap<TypeParameterId, Type>,
+    const_arguments: BTreeMap<ConstParameterId, ConstArgument>,
+}
+
+#[derive(Clone, Debug)]
 enum LoweredValue {
     Node(NodeId),
     Record {
@@ -70,6 +77,7 @@ enum LoweredValue {
         payload: Box<LoweredValue>,
     },
     Store(usize),
+    InlineFunction(LoweredInlineFunction),
 }
 
 impl LoweredValue {
@@ -83,6 +91,7 @@ impl LoweredValue {
 
 struct Lowering<'a> {
     nodes: Vec<Node>,
+    node_types: BTreeMap<NodeId, ValueType>,
     next_id: usize,
     roots: Vec<NodeId>,
     bindings: BTreeMap<BindingId, LoweredValue>,
@@ -114,6 +123,7 @@ fn push_node(
 ) -> NodeId {
     let id = NodeId::new(lowering.next_id);
     lowering.next_id += 1;
+    lowering.node_types.insert(id, result_type);
     let origin = NodeOrigin {
         primary,
         inlined_from: lowering.call_stack.iter().rev().copied().collect(),
@@ -176,7 +186,7 @@ fn push_roots(value: &LoweredValue, lowering: &mut Lowering) {
             lowering.roots.push(*at);
             push_roots(payload, lowering);
         }
-        LoweredValue::Store(_) => {}
+        LoweredValue::Store(_) | LoweredValue::InlineFunction(_) => {}
     }
 }
 
@@ -222,6 +232,7 @@ fn event_payload_leaves(ty: Type, symbols: &SymbolStorage, leaves: &mut Vec<Even
         | Type::Stereo
         | Type::Unit
         | Type::Parameter(_)
+        | Type::InlineFunction(_)
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
@@ -451,11 +462,36 @@ fn instantiate_type(
                 instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
             Type::Timed(symbols.intern_timed(TimedType { payload }))
         }
+        Type::Event(id) => {
+            let definition = symbols.event(id).expect("interned Event");
+            let payload =
+                instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
+            Type::Event(symbols.intern_event(crate::sema::EventType { payload }))
+        }
         Type::Option(id) => {
             let definition = symbols.option(id).expect("interned Option");
             let payload =
                 instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
             Type::Option(symbols.intern_option(OptionType { payload }))
+        }
+        Type::InlineFunction(id) => {
+            let definition = symbols
+                .inline_function(id)
+                .expect("interned inline function")
+                .clone();
+            let parameters = definition
+                .parameters
+                .into_iter()
+                .map(|parameter| {
+                    instantiate_type(parameter, type_arguments, const_arguments, symbols)
+                })
+                .collect();
+            let result =
+                instantiate_type(definition.result, type_arguments, const_arguments, symbols);
+            Type::InlineFunction(
+                symbols
+                    .intern_inline_function(crate::sema::InlineFunctionType { parameters, result }),
+            )
         }
         _ => ty,
     }
@@ -742,12 +778,7 @@ fn lower_record_feedback(
 }
 
 fn node_result_type(lowering: &Lowering, id: NodeId) -> ValueType {
-    lowering
-        .nodes
-        .iter()
-        .find(|node| node.id == id)
-        .expect("lowered node must have a result type")
-        .result_type
+    lowering.node_types[&id]
 }
 
 fn zero_value(ty: Type, span: SourceSpan, lowering: &mut Lowering) -> LoweredValue {
@@ -855,6 +886,7 @@ fn zero_value(ty: Type, span: SourceSpan, lowering: &mut Lowering) -> LoweredVal
             }
         }
         Type::Parameter(_)
+        | Type::InlineFunction(_)
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
@@ -1032,7 +1064,8 @@ fn flatten_leaves(value: &LoweredValue, leaves: &mut Vec<NodeId>) {
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
-        | LoweredValue::Event { .. } => {
+        | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_) => {
             panic!("nested containers cannot be Store elements")
         }
     }
@@ -1075,9 +1108,141 @@ fn flatten_initial_leaves(value: &LoweredValue, lowering: &Lowering, leaves: &mu
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
-        | LoweredValue::Event { .. } => {
+        | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_) => {
             panic!("nested containers cannot be Store elements")
         }
+    }
+}
+
+fn select_runtime_value(
+    condition: NodeId,
+    left: LoweredValue,
+    right: LoweredValue,
+    span: SourceSpan,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let left = runtime_variant(left, span, lowering);
+    let right = runtime_variant(right, span, lowering);
+    match (left, right) {
+        (LoweredValue::Node(left), LoweredValue::Node(right)) => {
+            let result_type = node_result_type(lowering, left);
+            assert_eq!(result_type, node_result_type(lowering, right));
+            LoweredValue::Node(push_node(
+                lowering,
+                NodeOp::Select {
+                    condition,
+                    when_true: left,
+                    when_false: right,
+                },
+                result_type,
+                span,
+            ))
+        }
+        (
+            LoweredValue::Record {
+                record: left_record,
+                fields: left_fields,
+            },
+            LoweredValue::Record {
+                record: right_record,
+                fields: right_fields,
+            },
+        ) => {
+            assert_eq!(left_record, right_record);
+            assert_eq!(left_fields.len(), right_fields.len());
+            let fields = left_fields
+                .into_iter()
+                .zip(right_fields)
+                .map(|((left_id, left), (right_id, right))| {
+                    assert_eq!(left_id, right_id);
+                    (
+                        left_id,
+                        select_runtime_value(condition, left, right, span, lowering),
+                    )
+                })
+                .collect();
+            LoweredValue::Record {
+                record: left_record,
+                fields,
+            }
+        }
+        (
+            LoweredValue::RuntimeVariant {
+                parent: left_parent,
+                tag: left_tag,
+                constructors: left_constructors,
+            },
+            LoweredValue::RuntimeVariant {
+                parent: right_parent,
+                tag: right_tag,
+                constructors: right_constructors,
+            },
+        ) => {
+            assert_eq!(left_parent, right_parent);
+            assert_eq!(left_constructors.len(), right_constructors.len());
+            let tag = select_runtime_value(
+                condition,
+                LoweredValue::Node(left_tag),
+                LoweredValue::Node(right_tag),
+                span,
+                lowering,
+            )
+            .into_node();
+            let constructors = left_constructors
+                .into_iter()
+                .zip(right_constructors)
+                .map(
+                    |((left_variant, left_fields), (right_variant, right_fields))| {
+                        assert_eq!(left_variant, right_variant);
+                        assert_eq!(left_fields.len(), right_fields.len());
+                        let fields = left_fields
+                            .into_iter()
+                            .zip(right_fields)
+                            .map(|((left_id, left), (right_id, right))| {
+                                assert_eq!(left_id, right_id);
+                                (
+                                    left_id,
+                                    select_runtime_value(condition, left, right, span, lowering),
+                                )
+                            })
+                            .collect();
+                        (left_variant, fields)
+                    },
+                )
+                .collect();
+            LoweredValue::RuntimeVariant {
+                parent: left_parent,
+                tag,
+                constructors,
+            }
+        }
+        (
+            LoweredValue::Option {
+                tag: left_tag,
+                payload: left_payload,
+            },
+            LoweredValue::Option {
+                tag: right_tag,
+                payload: right_payload,
+            },
+        ) => {
+            let tag = select_runtime_value(
+                condition,
+                LoweredValue::Node(left_tag),
+                LoweredValue::Node(right_tag),
+                span,
+                lowering,
+            )
+            .into_node();
+            let payload =
+                select_runtime_value(condition, *left_payload, *right_payload, span, lowering);
+            LoweredValue::Option {
+                tag,
+                payload: Box::new(payload),
+            }
+        }
+        _ => panic!("checked select_value branches must have identical runtime layouts"),
     }
 }
 
@@ -1093,6 +1258,17 @@ fn lower_bounded_builtin(
         unreachable!()
     };
     match *builtin {
+        BuiltinId::SELECT_VALUE => {
+            let condition = lower_primitive_expr(&arguments[0], program, lowering);
+            let left = lower_expr(&arguments[1], program, lowering);
+            let right = lower_expr(&arguments[2], program, lowering);
+            lowering.roots.push(condition);
+            push_roots(&left, lowering);
+            push_roots(&right, lowering);
+            let left = store_compatible(left, value.span, lowering);
+            let right = store_compatible(right, value.span, lowering);
+            select_runtime_value(condition, left, right, value.span, lowering)
+        }
         BuiltinId::SEQ_GET => {
             let sequence = lower_expr(&arguments[0], program, lowering);
             let index = lower_primitive_expr(&arguments[1], program, lowering);
@@ -1308,7 +1484,8 @@ fn replace_store_leaves(
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
-        | LoweredValue::Event { .. } => {
+        | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_) => {
             panic!("Store template must contain only runtime-compatible leaves")
         }
     }
@@ -1421,7 +1598,8 @@ fn replace_sequence_leaves(
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
-        | LoweredValue::Event { .. } => {
+        | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_) => {
             panic!("Seq template must contain only runtime-compatible leaves")
         }
     }
@@ -1506,6 +1684,7 @@ fn lower_lazy_region(
 ) -> (LazyRegion, Vec<NodeId>, usize, bool) {
     let mut nested = Lowering {
         nodes: Vec::new(),
+        node_types: lowering.node_types.clone(),
         next_id: start,
         roots: Vec::new(),
         bindings: lowering.bindings.clone(),
@@ -1658,6 +1837,7 @@ fn lower_stage7g_builtin(
     };
     match builtin {
         BuiltinId::WIDE => unary(NodeOp::Wide, lowering),
+        BuiltinId::WIDE_U64 => unary(NodeOp::WideU64, lowering),
         BuiltinId::NARROW => unary(NodeOp::Narrow, lowering),
         BuiltinId::NARROW_U64 => unary(NodeOp::NarrowU64, lowering),
         BuiltinId::U64 => unary(NodeOp::U64FromFloat, lowering),
@@ -1685,6 +1865,16 @@ fn lower_stage7g_builtin(
                 NodeOp::Phase(frequency),
                 result_type,
                 arguments[0].span,
+            )
+        }
+        BuiltinId::PHASE_WITH_RESET => {
+            let reset = input(0, lowering);
+            let frequency = input(1, lowering);
+            push_node(
+                lowering,
+                NodeOp::PhaseWithReset { reset, frequency },
+                result_type,
+                arguments[1].span,
             )
         }
         BuiltinId::PHASE_STEP => {
@@ -1719,6 +1909,7 @@ fn lower_stage7g_builtin(
 fn nested_control_lowering<'a>(lowering: &Lowering<'a>) -> Lowering<'a> {
     Lowering {
         nodes: Vec::new(),
+        node_types: lowering.node_types.clone(),
         next_id: lowering.next_id,
         roots: Vec::new(),
         bindings: lowering.bindings.clone(),
@@ -1758,6 +1949,7 @@ fn merge_control_lowering<'a>(
     nested: Lowering<'a>,
 ) -> (Vec<Node>, Vec<NodeId>) {
     lowering.next_id = nested.next_id;
+    lowering.node_types = nested.node_types;
     lowering.next_feedback_group = nested.next_feedback_group;
     lowering.next_control = nested.next_control;
     lowering.modules = nested.modules;
@@ -1864,7 +2056,8 @@ fn replace_leaves_with_nodes(
         LoweredValue::Sequence { .. }
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
-        | LoweredValue::Scheduler(_) => value,
+        | LoweredValue::Scheduler(_)
+        | LoweredValue::InlineFunction(_) => value,
     }
 }
 
@@ -1993,6 +2186,7 @@ fn replace_event_payload_leaves(
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_)
         | LoweredValue::Store(_) => {
             panic!("event payload cannot contain nested control or container values")
         }
@@ -2057,7 +2251,8 @@ fn lower_inline_loop(
         let template = nested.sequence_templates[sequence].clone();
         replace_sequence_leaves(template, sequence, index, &mut 0, reducer.span, &mut nested)
     } else {
-        let Type::Event(id) = reducer.parameters[usize::from(initial.is_some())].ty else {
+        let parameter = reducer.parameters[usize::from(initial.is_some())].ty;
+        let Type::Event(id) = current_type(parameter, &mut nested) else {
             panic!("event reducer parameter must have Event type")
         };
         let payload = nested.symbols.event(id).expect("interned Event").payload;
@@ -2791,7 +2986,8 @@ fn replace_find_leaves(
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
         | LoweredValue::Scheduler(_)
-        | LoweredValue::Event { .. } => {
+        | LoweredValue::Event { .. }
+        | LoweredValue::InlineFunction(_) => {
             panic!("find payload must contain only runtime-compatible leaves")
         }
     }
@@ -3160,6 +3356,7 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
             if matches!(
                 *builtin,
                 BuiltinId::SEQ_GET
+                    | BuiltinId::SELECT_VALUE
                     | BuiltinId::STORE_FROM_SEQ
                     | BuiltinId::STORE_GET
                     | BuiltinId::STORE_SET
@@ -3168,6 +3365,42 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
         return lower_bounded_builtin(value, program, lowering);
     }
     match &value.kind {
+        TypedExprKind::InlineFunction(reducer) => {
+            LoweredValue::InlineFunction(LoweredInlineFunction {
+                reducer: reducer.clone(),
+                type_arguments: lowering.type_arguments.clone(),
+                const_arguments: lowering.const_arguments.clone(),
+            })
+        }
+        TypedExprKind::InlineFunctionCall {
+            function,
+            arguments,
+            ..
+        } => {
+            let inline = match lowering.bindings.get(function).cloned() {
+                Some(LoweredValue::InlineFunction(inline)) => inline,
+                _ => panic!("checked inline parameter call must have a substituted body"),
+            };
+            let mut type_arguments = lowering.type_arguments.clone();
+            type_arguments.extend(inline.type_arguments);
+            let mut const_arguments = lowering.const_arguments.clone();
+            const_arguments.extend(inline.const_arguments);
+            let saved_types = std::mem::replace(&mut lowering.type_arguments, type_arguments);
+            let saved_consts = std::mem::replace(&mut lowering.const_arguments, const_arguments);
+            let reducer = inline.reducer;
+            let mut saved = Vec::with_capacity(arguments.len());
+            for (argument, parameter) in arguments.iter().zip(&reducer.parameters) {
+                let argument = lower_expr(argument, program, lowering);
+                push_roots(&argument, lowering);
+                let previous = lowering.bindings.insert(parameter.id, argument);
+                saved.push((parameter.id, previous));
+            }
+            let result = lower_expr(&reducer.body, program, lowering);
+            restore_bindings(lowering, saved);
+            lowering.type_arguments = saved_types;
+            lowering.const_arguments = saved_consts;
+            result
+        }
         TypedExprKind::FoldSeq {
             sequence,
             initial,
@@ -3253,6 +3486,9 @@ fn lower_primitive_expr(
     program: &TypedProgram,
     lowering: &mut Lowering,
 ) -> NodeId {
+    if matches!(value.kind, TypedExprKind::InlineFunctionCall { .. }) {
+        return lower_expr(value, program, lowering).into_node();
+    }
     if matches!(value.kind, TypedExprKind::RecordFeedback { .. }) {
         return lower_record_feedback(value, program, lowering).into_node();
     }
@@ -3266,6 +3502,7 @@ fn lower_primitive_expr(
         Type::Unit => ValueType::Unit,
         Type::Record(_)
         | Type::Variant(_)
+        | Type::InlineFunction(_)
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
@@ -3279,6 +3516,10 @@ fn lower_primitive_expr(
     };
 
     match &value.kind {
+        crate::sema::TypedExprKind::InlineFunction(_)
+        | crate::sema::TypedExprKind::InlineFunctionCall { .. } => {
+            panic!("inline-only values must be handled by structured lowering")
+        }
         crate::sema::TypedExprKind::Bool(literal) => push_node(
             lowering,
             NodeOp::ConstBool(*literal),
@@ -3543,6 +3784,7 @@ pub fn lower_modules(
 
     let mut lowering = Lowering {
         nodes: Vec::new(),
+        node_types: BTreeMap::new(),
         next_id: 0,
         roots: Vec::new(),
         bindings: BTreeMap::new(),
@@ -3600,6 +3842,7 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
     let functions = program.functions().collect();
     let mut lowering = Lowering {
         nodes: Vec::new(),
+        node_types: BTreeMap::new(),
         next_id: 0,
         roots: Vec::new(),
         bindings: BTreeMap::new(),

@@ -1110,6 +1110,7 @@ fn initialize_group(initialization: &mut RegisterInitialization, operand: GroupO
 fn read_only_instruction(instruction: &Instruction) -> bool {
     match instruction {
         Instruction::Phase { .. }
+        | Instruction::PhaseWithReset { .. }
         | Instruction::Delay { .. }
         | Instruction::FeedbackRead { .. }
         | Instruction::FeedbackWrite { .. }
@@ -1262,7 +1263,8 @@ fn collect_state_uses(instructions: &[Instruction], states: &mut BTreeSet<usize>
             | Instruction::FeedbackWideRead { state, .. }
             | Instruction::FeedbackWordRead { state, .. }
             | Instruction::FeedbackGroupRead { state, .. }
-            | Instruction::Phase { state, .. } => {
+            | Instruction::Phase { state, .. }
+            | Instruction::PhaseWithReset { state, .. } => {
                 states.insert(state.index());
             }
             Instruction::LazySelect {
@@ -1506,6 +1508,11 @@ fn verify_with_initializers(
                 )?;
                 wide_initialized.insert(dst.index());
             }
+            Instruction::WideFromWord { dst, src } => {
+                check_wide_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *src)?;
+                wide_initialized.insert(dst.index());
+            }
             Instruction::NarrowToAudio { dst, src } => {
                 check_audio_dst(bytecode, instruction_index, *dst)?;
                 check_wide(bytecode, &wide_initialized, instruction_index, *src)?;
@@ -1606,6 +1613,24 @@ fn verify_with_initializers(
             }
             Instruction::Phase { dst, freq, state } => {
                 check_wide_dst(bytecode, instruction_index, *dst)?;
+                check_operand(
+                    bytecode,
+                    &scalar_initialized,
+                    &audio_initialized,
+                    instruction_index,
+                    *freq,
+                )?;
+                check_state(bytecode, &mut state_used, instruction_index, *state)?;
+                wide_initialized.insert(dst.index());
+            }
+            Instruction::PhaseWithReset {
+                dst,
+                reset,
+                freq,
+                state,
+            } => {
+                check_wide_dst(bytecode, instruction_index, *dst)?;
+                check_predicate(bytecode, &predicate_initialized, instruction_index, *reset)?;
                 check_operand(
                     bytecode,
                     &scalar_initialized,

@@ -227,6 +227,7 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         NodeOp::LiftFloatToSig(input)
         | NodeOp::LiftFloatToSig64(input)
         | NodeOp::Wide(input)
+        | NodeOp::WideU64(input)
         | NodeOp::Narrow(input)
         | NodeOp::NarrowU64(input)
         | NodeOp::U64FromFloat(input)
@@ -242,6 +243,10 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::BoundsCheck { index: input, .. }
         | NodeOp::StoreGet { index: input, .. }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
+        NodeOp::PhaseWithReset { reset, frequency } => {
+            visit(*reset);
+            visit(*frequency);
+        }
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
         | NodeOp::Compare { left, right, .. }
@@ -677,6 +682,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 expect_input(graph, node, *input, ValueType::Sig)?;
                 expect_result(node, ValueType::Sig64)?;
             }
+            NodeOp::WideU64(input) => {
+                expect_input(graph, node, *input, ValueType::U64)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
             NodeOp::Narrow(input) => {
                 expect_input(graph, node, *input, ValueType::Sig64)?;
                 expect_result(node, ValueType::Sig)?;
@@ -727,6 +736,11 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 expect_result(node, left_type)?;
             }
             NodeOp::Phase(frequency) | NodeOp::PhaseStep(frequency) => {
+                expect_input(graph, node, *frequency, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::PhaseWithReset { reset, frequency } => {
+                expect_input(graph, node, *reset, ValueType::Bool)?;
                 expect_input(graph, node, *frequency, ValueType::Sig)?;
                 expect_result(node, ValueType::Sig64)?;
             }

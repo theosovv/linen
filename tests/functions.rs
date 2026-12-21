@@ -285,13 +285,13 @@ fn spec_5_5_typed_ast_resolves_function_ids_parameters_and_pipeline_args() {
     let source = include_str!("../fixtures/valid/stage-04-mix.ln");
     let outcome = compile(source, RenderConfig::default()).expect("the render config is valid");
     let program = outcome.result.as_ref().expect("mix should compile");
-    assert_eq!(outcome.symbols.function_len(), 10);
+    assert_eq!(outcome.symbols.function_len(), 11);
     let function = program
         .typed
         .functions()
         .next()
         .expect("one function exists");
-    assert_eq!(function.id, FunctionId::new(9));
+    assert_eq!(function.id, FunctionId::new(10));
     assert_eq!(function.parameters.len(), 3);
     assert_eq!(
         outcome.symbols.get_function(function.id).unwrap().name,
@@ -583,8 +583,8 @@ fn adr_0007_nested_origins_keep_function_ids_and_inner_to_outer_call_spans() {
     assert_eq!(phase.origin.primary.source().index(), 1);
     assert_eq!(phase.origin.inlined_from.len(), 3);
     assert_eq!(phase.origin.inlined_from[0].function, FunctionId::new(1));
-    assert_eq!(phase.origin.inlined_from[1].function, FunctionId::new(9));
-    assert_eq!(phase.origin.inlined_from[2].function, FunctionId::new(10));
+    assert_eq!(phase.origin.inlined_from[1].function, FunctionId::new(10));
+    assert_eq!(phase.origin.inlined_from[2].function, FunctionId::new(11));
     assert_eq!(
         span_text(source, phase.origin.inlined_from[0].call_span),
         "oscillators.sine(x)"

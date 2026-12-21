@@ -1048,15 +1048,26 @@ impl<'tokens> Parser<'tokens> {
             return false;
         }
         cursor += 1;
+        let mut depth = 1_usize;
         loop {
             match self.tokens.get(cursor).map(|token| &token.kind) {
-                Some(TokenKind::RightParen) => break,
+                Some(TokenKind::LeftParen) => {
+                    depth += 1;
+                    cursor += 1;
+                }
+                Some(TokenKind::RightParen) => {
+                    depth -= 1;
+                    cursor += 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
                 Some(TokenKind::Semicolon | TokenKind::Eof) | None => return false,
                 Some(_) => cursor += 1,
             }
         }
         if !matches!(
-            self.tokens.get(cursor + 1).map(|token| &token.kind),
+            self.tokens.get(cursor).map(|token| &token.kind),
             Some(TokenKind::Colon)
         ) {
             return false;
@@ -1239,6 +1250,12 @@ impl<'tokens> Parser<'tokens> {
     }
 
     fn parse_type_annotation(&mut self) -> Result<TypeAnnotation, Diagnostic> {
+        if matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::LeftParen)
+        ) {
+            return self.parse_inline_function_type_annotation();
+        }
         let token = self.peek().ok_or_else(|| {
             self.unexpected_token(None, Some("Float, Sig, Stereo or a named type"))
         })?;
@@ -1297,6 +1314,35 @@ impl<'tokens> Parser<'tokens> {
             kind = TypeName::Applied { name, arguments };
         }
         Ok(TypeAnnotation { kind, span })
+    }
+
+    fn parse_inline_function_type_annotation(&mut self) -> Result<TypeAnnotation, Diagnostic> {
+        let opening = self.expect(TokenKind::LeftParen)?;
+        let mut parameters = Vec::new();
+        if !matches!(
+            self.peek().map(|token| &token.kind),
+            Some(TokenKind::RightParen)
+        ) {
+            loop {
+                parameters.push(self.parse_type_annotation()?);
+                if matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Comma)) {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RightParen)?;
+        self.expect(TokenKind::FatArrow)?;
+        let result = self.parse_type_annotation()?;
+        let span = self.span_between(opening.span, result.span)?;
+        Ok(TypeAnnotation {
+            kind: TypeName::InlineFunction {
+                parameters,
+                result: Box::new(result),
+            },
+            span,
+        })
     }
 
     fn parse_type_argument(&mut self) -> Result<TypeArgument, Diagnostic> {

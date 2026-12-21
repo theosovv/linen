@@ -283,6 +283,10 @@ pub enum Instruction {
         dst: WideRegister,
         src: Operand,
     },
+    WideFromWord {
+        dst: WideRegister,
+        src: WordRegister,
+    },
     NarrowToAudio {
         dst: AudioRegister,
         src: WideRegister,
@@ -330,6 +334,12 @@ pub enum Instruction {
     },
     Phase {
         dst: WideRegister,
+        freq: Operand,
+        state: StateId,
+    },
+    PhaseWithReset {
+        dst: WideRegister,
+        reset: PredicateRegister,
         freq: Operand,
         state: StateId,
     },

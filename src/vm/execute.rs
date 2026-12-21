@@ -718,7 +718,7 @@ impl<'program> Vm<'program> {
                 Instruction::FeedbackRead { initial, state, .. } => {
                     states[state.index()] = Some(NodeState::Feedback(Feedback::new(*initial)));
                 }
-                Instruction::Phase { state, .. } => {
+                Instruction::Phase { state, .. } | Instruction::PhaseWithReset { state, .. } => {
                     states[state.index()] = Some(NodeState::Phase(Phase::new()));
                 }
                 Instruction::FeedbackWideRead { initial, state, .. } => {
@@ -941,6 +941,10 @@ impl<'program> Vm<'program> {
                     runtime.scalar_registers,
                     runtime.audio_registers,
                 ));
+            }
+            Instruction::WideFromWord { dst, src } => {
+                runtime.wide_registers[dst.index()][sample_offset] =
+                    runtime.word_registers[src.index()][sample_offset] as f64;
             }
             Instruction::NarrowToAudio { dst, src } => {
                 runtime.audio_registers[dst.index()][sample_offset] =
@@ -1284,6 +1288,10 @@ impl<'program> Vm<'program> {
                     &*runtime.audio_registers,
                 ));
             }
+            Instruction::WideFromWord { dst, src } => {
+                runtime.wide_registers[dst.index()][sample_offset] =
+                    runtime.word_registers[src.index()][sample_offset] as f64;
+            }
             Instruction::NarrowToAudio { dst, src } => {
                 runtime.audio_registers[dst.index()][sample_offset] =
                     runtime.wide_registers[src.index()][sample_offset] as f32;
@@ -1385,6 +1393,34 @@ impl<'program> Vm<'program> {
                 };
                 let sample = phase
                     .next_sample(f64::from(frequency), runtime.config.sample_rate)
+                    .map_err(|_| VmRuntimeError::NonFiniteFrequency {
+                        instruction: instruction_index,
+                        state: *state,
+                        sample_index,
+                    })?;
+                runtime.wide_registers[dst.index()][sample_offset] = sample;
+            }
+            Instruction::PhaseWithReset {
+                dst,
+                reset,
+                freq,
+                state,
+            } => {
+                let frequency = operand_at(
+                    *freq,
+                    sample_offset,
+                    &*runtime.scalar_registers,
+                    &*runtime.audio_registers,
+                );
+                let reset = runtime.predicate_registers[reset.index()][sample_offset];
+                let node_state = runtime.states[state.index()]
+                    .as_mut()
+                    .expect("verified state slot must be initialized");
+                let NodeState::Phase(phase) = node_state else {
+                    panic!("verified phase instruction must match its state");
+                };
+                let sample = phase
+                    .next_sample_with_reset(reset, f64::from(frequency), runtime.config.sample_rate)
                     .map_err(|_| VmRuntimeError::NonFiniteFrequency {
                         instruction: instruction_index,
                         state: *state,

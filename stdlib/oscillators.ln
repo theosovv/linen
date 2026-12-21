@@ -66,3 +66,18 @@ export let pm_sine = (frequency: Sig, index: Sig, modulation: Sig): Sig => {
   let angle = constants.TAU * current_phase + phase_deviation;
   narrow(sin64(angle))
 };
+
+export let pm_sine_with_trigger = (
+  trigger: Bool,
+  frequency: Sig,
+  index: Sig,
+  modulation: Sig
+): Sig => {
+  let checked_frequency = ensure_finite32(frequency);
+  let checked_index = ensure_finite32(index);
+  let checked_modulation = ensure_finite32(modulation);
+  let current_phase = phase_with_reset(trigger, checked_frequency);
+  let phase_deviation = wide(checked_index) * wide(checked_modulation);
+  let angle = constants.TAU * current_phase + phase_deviation;
+  narrow(sin64(angle))
+};

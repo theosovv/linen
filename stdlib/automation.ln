@@ -1,0 +1,178 @@
+export type ParameterId = {
+  value: U64,
+};
+
+export type ParameterEvent =
+  | Set { parameter: ParameterId, value: Sig64 }
+  | LinearTo { parameter: ParameterId, target: Sig64, duration: U64 }
+  | ParameterReset { parameter: ParameterId };
+
+export type ParameterState = {
+  parameter: ParameterId,
+  initial: Sig64,
+  output: Sig64,
+  current: Sig64,
+  start: Sig64,
+  target: Sig64,
+  position: U64,
+  duration: U64,
+  active: U64,
+};
+
+type Lookup = {
+  next: U64,
+  index: U64,
+  matches: U64,
+};
+
+let both = (left: Bool, right: Bool): Bool =>
+  select_u64(left, select_u64(right, u64(1), u64(0)), u64(0)) == u64(1);
+
+export let parameter = (parameter: ParameterId, initial: Sig64): ParameterState =>
+  ParameterState {
+    parameter: parameter,
+    initial: initial,
+    output: initial,
+    current: initial,
+    start: initial,
+    target: initial,
+    position: u64(0),
+    duration: u64(0),
+    active: u64(0),
+  };
+
+export let parameter_bank = <const N: U64>(
+  initial: Seq<ParameterState, N>
+): Store<ParameterState, N> => store_from_seq(initial);
+
+let set_value = (state: ParameterState, value: Sig64): ParameterState => {
+  let checked = ensure_finite64(value);
+  ParameterState {
+    parameter: state.parameter,
+    initial: state.initial,
+    output: state.output,
+    current: checked,
+    start: checked,
+    target: checked,
+    position: u64(0),
+    duration: u64(0),
+    active: u64(0),
+  }
+};
+
+let transition = (state: ParameterState, occurrence: ParameterEvent): ParameterState =>
+  match occurrence {
+    | Set { parameter: _, value } => set_value(state, value),
+    | LinearTo { parameter: _, target, duration } => {
+      let checked_current = ensure_finite64(state.current);
+      let checked_target = ensure_finite64(target);
+      let immediate = duration == u64(0);
+      ParameterState {
+        parameter: state.parameter,
+        initial: state.initial,
+        output: state.output,
+        current: select64(immediate, checked_target, checked_current),
+        start: select64(immediate, checked_target, checked_current),
+        target: checked_target,
+        position: u64(0),
+        duration: select_u64(immediate, u64(0), duration),
+        active: select_u64(immediate, u64(0), u64(1)),
+      }
+    },
+    | ParameterReset { parameter: _ } => set_value(state, state.initial),
+  };
+
+let requested_id = (occurrence: ParameterEvent): U64 => match occurrence {
+  | Set { parameter, value: _ } => parameter.value,
+  | LinearTo { parameter, target: _, duration: _ } => parameter.value,
+  | ParameterReset { parameter } => parameter.value,
+};
+
+let lookup_step = (state: Lookup, candidate: ParameterState, requested: U64): Lookup => {
+  let parameter = candidate.parameter;
+  let matching = parameter.value == requested;
+  Lookup {
+    next: state.next + u64(1),
+    index: select_u64(matching, state.next, state.index),
+    matches: select_u64(matching, state.matches + u64(1), state.matches),
+  }
+};
+
+let lookup = <const N: U64>(initial: Seq<ParameterState, N>, requested: U64): Lookup =>
+  fold_seq(
+    initial,
+    Lookup { next: u64(0), index: u64(0), matches: u64(0) },
+    (state, candidate) => lookup_step(state, candidate, requested)
+  );
+
+export let apply = <const N: U64, const M: U64>(
+  bank: Store<ParameterState, N>,
+  initial: Seq<ParameterState, N>,
+  input: Events<ParameterEvent, M>
+): Store<ParameterState, N> => {
+  let applied = each_events(input, (occurrence) => {
+    let requested = requested_id(occurrence.payload);
+    let found = lookup(initial, requested);
+    let known = ensure(found.matches == u64(1));
+    let state = store_get(bank, found.index);
+    store_set(bank, found.index, transition(state, occurrence.payload))
+  });
+
+  let cursor: Store<U64, 1> = store_from_seq([u64(0)]);
+  let reset_cursor = store_set(cursor, u64(0), u64(0));
+  let advanced = each_seq(initial, (candidate) => {
+    let index = store_get(cursor, u64(0));
+    let advanced_cursor = store_set(cursor, u64(0), index + u64(1));
+    let state = store_get(bank, index);
+    let checked_current = ensure_finite64(state.current);
+    let active = state.active != u64(0);
+    let next_position = state.position + u64(1);
+    let reached = both(active, next_position >= state.duration);
+    let safe_duration = select_u64(active, state.duration, u64(1));
+    let ratio = wide_u64(next_position) / wide_u64(safe_duration);
+    let interpolated = state.start + (state.target - state.start) * ratio;
+    let moving = select64(reached, state.target, interpolated);
+    let next_current = select64(active, moving, checked_current);
+    let next_start = select64(reached, next_current, state.start);
+    let next_target = select64(reached, next_current, state.target);
+    let next_ramp_position = select_u64(
+      active,
+      select_u64(reached, u64(0), next_position),
+      state.position
+    );
+    let next_duration = select_u64(
+      active,
+      select_u64(reached, u64(0), state.duration),
+      state.duration
+    );
+    let next_active = select_u64(active, select_u64(reached, u64(0), u64(1)), u64(0));
+    let checked_initial = ensure_finite64(state.initial);
+    let checked_output = ensure_finite64(checked_current);
+    let checked_next = ensure_finite64(next_current);
+    let checked_start = ensure_finite64(next_start);
+    let checked_target = ensure_finite64(next_target);
+    store_set(bank, index, ParameterState {
+      parameter: state.parameter,
+      initial: checked_initial,
+      output: checked_output,
+      current: checked_next,
+      start: checked_start,
+      target: checked_target,
+      position: next_ramp_position,
+      duration: next_duration,
+      active: next_active,
+    })
+  });
+  bank
+};
+
+export let value = <const N: U64>(
+  bank: Store<ParameterState, N>,
+  initial: Seq<ParameterState, N>,
+  parameter: ParameterId
+): Sig64 => {
+  let found = lookup(initial, parameter.value);
+  let known = ensure(found.matches == u64(1));
+  let state = store_get(bank, found.index);
+  state.output
+};

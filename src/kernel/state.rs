@@ -532,6 +532,26 @@ impl KernelState {
             })
     }
 
+    pub fn phase_next_with_reset(
+        &mut self,
+        operation: OperationId,
+        state: StateId,
+        reset: bool,
+        frequency: f32,
+        sample_index: u64,
+    ) -> Result<f64, KernelRuntimeError> {
+        let KernelNodeState::Phase(phase) = &mut self.states[state.index()] else {
+            panic!("verified phase state must match")
+        };
+        phase
+            .next_sample_with_reset(reset, f64::from(frequency), self.config.sample_rate)
+            .map_err(|_| KernelRuntimeError::NonFiniteFrequency {
+                operation,
+                state,
+                sample_index,
+            })
+    }
+
     pub fn phase_step(
         &self,
         operation: OperationId,

@@ -159,6 +159,31 @@ unsafe extern "C" fn phase(
     }
 }
 
+unsafe extern "C" fn phase_with_reset(
+    pointer: *mut c_void,
+    operation: u64,
+    state_id: u64,
+    reset: u32,
+    frequency: f32,
+    sample_index: u64,
+    output: *mut f64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.phase_next_with_reset(
+        OperationId::new(operation as usize),
+        StateId::new(state_id as usize),
+        reset != 0,
+        frequency,
+        sample_index,
+    );
+    match result {
+        Ok(value) => {
+            unsafe { output.write(value) };
+            0
+        }
+        Err(_) => 2,
+    }
+}
+
 unsafe extern "C" fn delay(
     pointer: *mut c_void,
     operation: u64,
@@ -946,6 +971,7 @@ pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
         .symbol("linen_min64", min64 as *const u8)
         .symbol("linen_max64", max64 as *const u8)
         .symbol("linen_phase", phase as *const u8)
+        .symbol("linen_phase_with_reset", phase_with_reset as *const u8)
         .symbol("linen_delay", delay as *const u8)
         .symbol("linen_feedback_read32", feedback_read32 as *const u8)
         .symbol("linen_feedback_read64", feedback_read64 as *const u8)

@@ -314,6 +314,7 @@ fn execute_operation(
                 (ConversionOp::F32ToF64, ScalarValue::F32(value)) => {
                     ScalarValue::F64(f64::from(value))
                 }
+                (ConversionOp::U64ToF64, ScalarValue::U64(value)) => ScalarValue::F64(value as f64),
                 (ConversionOp::F64ToU64, ScalarValue::F64(value)) => ScalarValue::U64(value as u64),
                 (ConversionOp::U64ToF32, ScalarValue::U64(value)) => ScalarValue::F32(value as f32),
                 _ => panic!("verified conversion types must match"),
@@ -455,6 +456,23 @@ fn execute_operation(
         } => {
             let frequency = read_f32(state, *frequency);
             let value = state.phase_next(operation, *state_id, frequency, sample_index)?;
+            state.write_value(*dst, ScalarValue::F64(value));
+        }
+        KernelOp::PhaseWithReset {
+            dst,
+            reset,
+            frequency,
+            state: state_id,
+        } => {
+            let reset = read_bool(state, *reset);
+            let frequency = read_f32(state, *frequency);
+            let value = state.phase_next_with_reset(
+                operation,
+                *state_id,
+                reset,
+                frequency,
+                sample_index,
+            )?;
             state.write_value(*dst, ScalarValue::F64(value));
         }
         KernelOp::PhaseStep { dst, frequency } => {

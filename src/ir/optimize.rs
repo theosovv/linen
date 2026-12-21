@@ -58,6 +58,7 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         NodeOp::LiftFloatToSig(input)
         | NodeOp::LiftFloatToSig64(input)
         | NodeOp::Wide(input)
+        | NodeOp::WideU64(input)
         | NodeOp::Narrow(input)
         | NodeOp::NarrowU64(input)
         | NodeOp::U64FromFloat(input)
@@ -74,6 +75,10 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::BoundsCheck { index: input, .. }
         | NodeOp::StoreGet { index: input, .. }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
+        NodeOp::PhaseWithReset { reset, frequency } => {
+            visit(*reset);
+            visit(*frequency);
+        }
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
         | NodeOp::Compare { left, right, .. }
@@ -223,6 +228,7 @@ pub(crate) fn remap_op(
         NodeOp::LiftFloatToSig(input) => NodeOp::LiftFloatToSig(remap(*input)?),
         NodeOp::LiftFloatToSig64(input) => NodeOp::LiftFloatToSig64(remap(*input)?),
         NodeOp::Wide(input) => NodeOp::Wide(remap(*input)?),
+        NodeOp::WideU64(input) => NodeOp::WideU64(remap(*input)?),
         NodeOp::Narrow(input) => NodeOp::Narrow(remap(*input)?),
         NodeOp::NarrowU64(input) => NodeOp::NarrowU64(remap(*input)?),
         NodeOp::U64FromFloat(input) => NodeOp::U64FromFloat(remap(*input)?),
@@ -236,6 +242,10 @@ pub(crate) fn remap_op(
         NodeOp::Min(left, right) => NodeOp::Min(remap(*left)?, remap(*right)?),
         NodeOp::Max(left, right) => NodeOp::Max(remap(*left)?, remap(*right)?),
         NodeOp::Phase(input) => NodeOp::Phase(remap(*input)?),
+        NodeOp::PhaseWithReset { reset, frequency } => NodeOp::PhaseWithReset {
+            reset: remap(*reset)?,
+            frequency: remap(*frequency)?,
+        },
         NodeOp::PhaseStep(input) => NodeOp::PhaseStep(remap(*input)?),
         NodeOp::Select {
             condition,

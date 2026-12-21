@@ -7,9 +7,10 @@ use crate::{
 
 use super::{
     BindingId, ConstParameterId, ContainerType, ContainerTypeId, EventIntrinsicTypes, EventType,
-    EventTypeId, ExportedSymbol, FieldId, FunctionId, OptionType, OptionTypeId, StreamId,
-    TimedType, TimedTypeId, Type, TypeId, TypeParameterId, TypedFieldDecl, TypedGenericParameter,
-    TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId,
+    EventTypeId, ExportedSymbol, FieldId, FunctionId, InlineFunctionType, InlineFunctionTypeId,
+    OptionType, OptionTypeId, StreamId, TimedType, TimedTypeId, Type, TypeId, TypeParameterId,
+    TypedFieldDecl, TypedGenericParameter, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl,
+    VariantId,
 };
 
 #[derive(Clone, Debug)]
@@ -197,6 +198,7 @@ pub struct SymbolStorage {
     timed: Vec<TimedType>,
     event_types: Vec<EventType>,
     options: Vec<OptionType>,
+    inline_functions: Vec<InlineFunctionType>,
     type_parameter_count: usize,
     const_parameter_count: usize,
     stream_count: usize,
@@ -234,6 +236,7 @@ impl SymbolStorage {
             timed: Vec::new(),
             event_types: Vec::new(),
             options: Vec::new(),
+            inline_functions: Vec::new(),
             type_parameter_count: 0,
             const_parameter_count: 0,
             stream_count: 0,
@@ -711,6 +714,26 @@ impl SymbolStorage {
         let id = OptionTypeId::new(self.options.len());
         self.options.push(definition);
         id
+    }
+
+    pub fn intern_inline_function(
+        &mut self,
+        definition: InlineFunctionType,
+    ) -> InlineFunctionTypeId {
+        if let Some(index) = self
+            .inline_functions
+            .iter()
+            .position(|candidate| *candidate == definition)
+        {
+            return InlineFunctionTypeId::new(index);
+        }
+        let id = InlineFunctionTypeId::new(self.inline_functions.len());
+        self.inline_functions.push(definition);
+        id
+    }
+
+    pub fn inline_function(&self, id: InlineFunctionTypeId) -> Option<&InlineFunctionType> {
+        self.inline_functions.get(id.index())
     }
 
     pub fn container(&self, ty: Type) -> Option<ContainerType> {

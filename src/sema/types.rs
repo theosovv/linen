@@ -77,6 +77,7 @@ pub enum Type {
     Record(TypeId),
     Variant(TypeId),
     Parameter(TypeParameterId),
+    InlineFunction(InlineFunctionTypeId),
     Seq(ContainerTypeId),
     Store(ContainerTypeId),
     Events(ContainerTypeId),
@@ -97,6 +98,25 @@ impl TypeParameterId {
     pub const fn index(self) -> usize {
         self.0
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct InlineFunctionTypeId(usize);
+
+impl InlineFunctionTypeId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InlineFunctionType {
+    pub parameters: Vec<Type>,
+    pub result: Type,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -376,6 +396,9 @@ impl BuiltinId {
     pub const FIND: Self = Self(42);
     pub const CLEAR: Self = Self(43);
     pub const EVENTS: Self = Self(44);
+    pub const WIDE_U64: Self = Self(45);
+    pub const PHASE_WITH_RESET: Self = Self(46);
+    pub const SELECT_VALUE: Self = Self(47);
 
     pub const fn index(self) -> usize {
         self.0
@@ -692,6 +715,12 @@ pub enum TypedExprKind {
         function: FunctionId,
         callee: Identifier,
         generic_arguments: Vec<GenericArgument>,
+        arguments: Vec<TypedExpr>,
+    },
+    InlineFunction(TypedInlineReducer),
+    InlineFunctionCall {
+        function: BindingId,
+        callee: Identifier,
         arguments: Vec<TypedExpr>,
     },
     FoldSeq {

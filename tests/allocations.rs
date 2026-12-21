@@ -1055,3 +1055,85 @@ fn spec_4_11_scheduler_render_and_reset_have_zero_steady_state_allocations() {
     });
     assert_zero_allocations("scheduler safe reset", measurement);
 }
+
+#[test]
+fn spec_4_11_stdlib_algorithms_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "use \"stdlib/events.ln\" as events;\nuse \"stdlib/notes.ln\" as notes;\nuse \"stdlib/automation.ln\" as automation;\nlet note_pending = scheduler<notes.NoteEvent, 1>();\nlet note = notes.NoteOn { note_id: notes.NoteId { value: u64(1) }, frequency_hz: 440.0, velocity: 0.8 };\nlet note_events = events.repeat(note_pending, u64(0), u64(2), note);\nlet state = notes.latch_mono(note_events, notes.mono_idle(notes.A4));\nlet cutoff = automation.ParameterId { value: u64(1) };\nlet parameter_pending = scheduler<automation.ParameterEvent, 1>();\nlet ramp = automation.LinearTo { parameter: cutoff, target: 3000.0, duration: u64(2) };\nlet parameter_events = events.repeat(parameter_pending, u64(0), u64(2), ramp);\nlet initial: Seq<automation.ParameterState, 1> = [automation.parameter(cutoff, 1000.0)];\nlet bank = automation.parameter_bank(initial);\nlet updated = automation.apply(bank, initial, parameter_events);\nlet out = select32(state.trigger, 1.0, 0.0) + narrow(automation.value(bank, initial, cutoff));\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("stdlib allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(16),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        engine
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms safe reset", measurement);
+}

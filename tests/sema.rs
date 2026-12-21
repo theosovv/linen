@@ -74,6 +74,20 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
                 assert_expression_spans(argument, sources);
             }
         }
+        TypedExprKind::InlineFunction(reducer) => {
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
+        }
+        TypedExprKind::InlineFunctionCall {
+            callee, arguments, ..
+        } => {
+            assert_valid_span(callee.span, sources);
+            for argument in arguments {
+                assert_expression_spans(argument, sources);
+            }
+        }
         TypedExprKind::FoldSeq {
             sequence,
             initial,
@@ -255,7 +269,7 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 45);
+    assert_eq!(BUILTINS.len(), 48);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);

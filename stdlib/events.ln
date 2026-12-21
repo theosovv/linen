@@ -1,0 +1,94 @@
+type RepeatState =
+  | Unstarted
+  | Started { period: U64 };
+
+export let map = <T, U, const N: U64, const M: U64>(
+  input: Events<T, N>,
+  output: Events<U, M>,
+  mapper: (T) => U
+): Events<U, M> => {
+  let applied = each_events(input, (occurrence) =>
+    emit(output, mapper(occurrence.payload))
+  );
+  output
+};
+
+export let filter_map = <T, U, const N: U64, const M: U64>(
+  input: Events<T, N>,
+  output: Events<U, M>,
+  mapper: (T) => Option<U>
+): Events<U, M> => {
+  let selected = each_events(input, (occurrence) => {
+    let result: Option<ScheduleResult> = match mapper(occurrence.payload) {
+      | Some(value) => Some(emit(output, value)),
+      | None => None,
+    };
+    result
+  });
+  output
+};
+
+export let filter = <T, const N: U64, const M: U64>(
+  input: Events<T, N>,
+  output: Events<T, M>,
+  predicate: (T) => Bool
+): Events<T, M> => filter_map(input, output, (value) =>
+  select_value(predicate(value), Some(value), None)
+);
+
+export let merge = <T, const N: U64, const M: U64, const P: U64>(
+  first: Events<T, N>,
+  second: Events<T, M>,
+  output: Events<T, P>
+): Events<T, P> => {
+  let first_copies = each_events(first, (occurrence) =>
+    emit(output, occurrence.payload)
+  );
+  let second_copies = each_events(second, (occurrence) =>
+    emit(output, occurrence.payload)
+  );
+  output
+};
+
+export let latch = <S, T, const N: U64>(
+  input: Events<T, N>,
+  initial: S,
+  reducer: (S, T) => S
+): S => {
+  let persistent: Store<S, 1> = store_from_seq([initial]);
+  let updated = each_events(input, (occurrence) =>
+    store_set(
+      persistent,
+      u64(0),
+      reducer(store_get(persistent, u64(0)), occurrence.payload)
+    )
+  );
+  store_get(persistent, u64(0))
+};
+
+export let repeat = <T, const N: U64>(
+  scheduler: Scheduler<T, N>,
+  start: U64,
+  period: U64,
+  payload: T
+): Events<T, N> => {
+  let registration: Store<RepeatState, 1> = store_from_seq([Unstarted]);
+  let attempted = match store_get(registration, u64(0)) {
+    | Unstarted => {
+      let positive_period = ensure(period > u64(0));
+      let scheduled = schedule(scheduler, start, payload);
+      let started = store_set(registration, u64(0), Started { period: period });
+      let repeated = each_events(events(scheduler), (occurrence) =>
+        schedule(scheduler, occurrence.at + period, occurrence.payload)
+      );
+      u64(1)
+    },
+    | Started { period } => {
+      let repeated = each_events(events(scheduler), (occurrence) =>
+        schedule(scheduler, occurrence.at + period, occurrence.payload)
+      );
+      u64(0)
+    },
+  };
+  events(scheduler)
+};

@@ -22,11 +22,11 @@ pub use resolve::{BindingSymbol, FunctionSymbol, Scopes, SymbolStorage};
 pub use types::{
     BindingId, BuiltinId, ConstArgument, ConstParameterId, ContainerType, ContainerTypeId,
     EvalScalar, EvalValue, EventField, EventIntrinsicTypes, EventType, EventTypeId, ExportedSymbol,
-    FieldId, FunctionId, FunctionLimits, GenericArgument, OptionType, OptionTypeId, PatternLimits,
-    StreamId, TimedField, TimedType, TimedTypeId, Type, TypeId, TypeParameterId, TypedBinding,
-    TypedEventDecl, TypedExpr, TypedExprKind, TypedFieldDecl, TypedFieldPattern, TypedFieldValue,
-    TypedFunction, TypedGenericParameter, TypedInlineParameter, TypedInlineReducer, TypedMatchArm,
-    TypedModule, TypedModuleGraph, TypedModuleTopDecl, TypedParameter, TypedPattern,
-    TypedPatternKind, TypedProgram, TypedRender, TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind,
-    TypedVariantDecl, VariantId,
+    FieldId, FunctionId, FunctionLimits, GenericArgument, InlineFunctionType, InlineFunctionTypeId,
+    OptionType, OptionTypeId, PatternLimits, StreamId, TimedField, TimedType, TimedTypeId, Type,
+    TypeId, TypeParameterId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind,
+    TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction, TypedGenericParameter,
+    TypedInlineParameter, TypedInlineReducer, TypedMatchArm, TypedModule, TypedModuleGraph,
+    TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind, TypedProgram, TypedRender,
+    TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId,
 };

@@ -23,13 +23,22 @@ impl Phase {
         frequency: f64,
         sample_rate: u32,
     ) -> Result<f64, NonFiniteFrequency> {
+        self.next_sample_with_reset(false, frequency, sample_rate)
+    }
+
+    pub fn next_sample_with_reset(
+        &mut self,
+        reset: bool,
+        frequency: f64,
+        sample_rate: u32,
+    ) -> Result<f64, NonFiniteFrequency> {
         if !frequency.is_finite() {
             return Err(NonFiniteFrequency);
         }
 
-        let output = self.phase;
+        let output = if reset { 0.0 } else { self.phase };
         let phase_step = frequency / f64::from(sample_rate);
-        self.phase = (self.phase + phase_step).rem_euclid(1.0);
+        self.phase = (output + phase_step).rem_euclid(1.0);
         Ok(output)
     }
 }

@@ -147,7 +147,7 @@ const fn stage7g_builtin(
     }
 }
 
-pub static BUILTINS: [BuiltinDescriptor; 45] = [
+pub static BUILTINS: [BuiltinDescriptor; 48] = [
     BuiltinDescriptor {
         id: BuiltinId::STEREO,
         name: "stereo",
@@ -403,6 +403,23 @@ pub static BUILTINS: [BuiltinDescriptor; 45] = [
     bounded_builtin(BuiltinId::FIND, "find"),
     bounded_builtin(BuiltinId::CLEAR, "clear"),
     bounded_builtin(BuiltinId::EVENTS, "events"),
+    stage7g_builtin(
+        BuiltinId::WIDE_U64,
+        "wide_u64",
+        &[Type::U64],
+        Type::Sig64,
+        Statefulness::Stateless,
+        WIDE_RESOURCE,
+    ),
+    stage7g_builtin(
+        BuiltinId::PHASE_WITH_RESET,
+        "phase_with_reset",
+        &[Type::Bool, Type::Sig],
+        Type::Sig64,
+        Statefulness::Stateful,
+        PHASE_STATE_RESOURCE,
+    ),
+    bounded_builtin(BuiltinId::SELECT_VALUE, "select_value"),
 ];
 
 pub fn builtin_descriptor(id: BuiltinId) -> Option<&'static BuiltinDescriptor> {

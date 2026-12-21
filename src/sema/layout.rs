@@ -170,6 +170,7 @@ fn layout_inner(
         }
         Type::Parameter(_) => Err(LayoutError::Unresolved),
         Type::Seq(_)
+        | Type::InlineFunction(_)
         | Type::Store(_)
         | Type::Events(_)
         | Type::Scheduler(_)
