@@ -1861,6 +1861,72 @@ impl<'program> Vm<'program> {
                 runtime.word_registers[dst.index()][sample_offset] =
                     runtime.events.emit_result(*call, *leaf);
             }
+            Instruction::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => {
+                for (leaf, value) in values.iter().enumerate() {
+                    let value = execution_feedback_read(runtime, *value, sample_offset);
+                    runtime
+                        .events
+                        .stage_emit_payload(*call, leaf, group_event_value(value));
+                }
+                let at = runtime.word_registers[at.index()][sample_offset];
+                runtime
+                    .events
+                    .schedule(*call, *scheduler, at, instruction_index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::Cancel { dst, scheduler, id } => {
+                let id = runtime.word_registers[id.index()][sample_offset];
+                runtime.predicate_registers[dst.index()][sample_offset] = runtime
+                    .events
+                    .cancel(*scheduler, id, instruction_index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => {
+                let id = runtime.word_registers[id.index()][sample_offset];
+                let new_at = runtime.word_registers[new_at.index()][sample_offset];
+                runtime
+                    .events
+                    .reschedule(
+                        *call,
+                        *scheduler,
+                        id,
+                        new_at,
+                        instruction_index,
+                        sample_index,
+                    )
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::Find {
+                call,
+                scheduler,
+                id,
+            } => {
+                let id = runtime.word_registers[id.index()][sample_offset];
+                runtime
+                    .events
+                    .find(*call, *scheduler, id, instruction_index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::Clear { dst, scheduler } => {
+                runtime.word_registers[dst.index()][sample_offset] = runtime
+                    .events
+                    .clear(*scheduler, instruction_index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::EventResultPayload { dst, call, leaf } => {
+                let value = runtime.events.result_payload(*call, *leaf);
+                execution_group_write(runtime, *dst, sample_offset, event_group_value(value));
+            }
             Instruction::BoundedLoop {
                 control,
                 length,

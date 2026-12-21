@@ -664,6 +664,72 @@ fn execute_operation(
             let value = state.events.emit_result(*call, *leaf);
             state.write_value(*dst, ScalarValue::U64(value));
         }
+        KernelOp::Schedule {
+            call,
+            scheduler,
+            at,
+            values,
+        } => {
+            for (leaf, value) in values.iter().enumerate() {
+                let value = scalar_to_event(state.read_value(*value));
+                state.events.stage_emit_payload(*call, leaf, value);
+            }
+            let at = read_u64(state, *at);
+            state
+                .events
+                .schedule(*call, *scheduler, at, operation.index(), sample_index)
+                .map_err(KernelRuntimeError::Event)?;
+        }
+        KernelOp::Cancel { dst, scheduler, id } => {
+            let id = read_u64(state, *id);
+            let value = state
+                .events
+                .cancel(*scheduler, id, operation.index(), sample_index)
+                .map_err(KernelRuntimeError::Event)?;
+            state.write_value(*dst, ScalarValue::Bool(value));
+        }
+        KernelOp::Reschedule {
+            call,
+            scheduler,
+            id,
+            new_at,
+        } => {
+            let id = read_u64(state, *id);
+            let new_at = read_u64(state, *new_at);
+            state
+                .events
+                .reschedule(
+                    *call,
+                    *scheduler,
+                    id,
+                    new_at,
+                    operation.index(),
+                    sample_index,
+                )
+                .map_err(KernelRuntimeError::Event)?;
+        }
+        KernelOp::Find {
+            call,
+            scheduler,
+            id,
+        } => {
+            let id = read_u64(state, *id);
+            state
+                .events
+                .find(*call, *scheduler, id, operation.index(), sample_index)
+                .map_err(KernelRuntimeError::Event)?;
+        }
+        KernelOp::Clear { dst, scheduler } => {
+            let value = state
+                .events
+                .clear(*scheduler, operation.index(), sample_index)
+                .map_err(KernelRuntimeError::Event)?;
+            state.write_value(*dst, ScalarValue::U64(value));
+        }
+        KernelOp::EventResultPayload { dst, call, leaf } => {
+            let value = state.events.result_payload(*call, *leaf);
+            state.write_value(*dst, event_to_scalar(value));
+        }
         KernelOp::BoundedLoop {
             control,
             length,

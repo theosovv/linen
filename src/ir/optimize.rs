@@ -111,7 +111,22 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
                 visit(*value);
             }
         }
-        NodeOp::EventLength { .. } | NodeOp::EventRead { .. } | NodeOp::EmitResult { .. } => {}
+        NodeOp::Schedule { at, values, .. } => {
+            visit(*at);
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::Cancel { id, .. } | NodeOp::Find { id, .. } => visit(*id),
+        NodeOp::Reschedule { id, new_at, .. } => {
+            visit(*id);
+            visit(*new_at);
+        }
+        NodeOp::EventLength { .. }
+        | NodeOp::EventRead { .. }
+        | NodeOp::EmitResult { .. }
+        | NodeOp::Clear { .. }
+        | NodeOp::EventResultPayload { .. } => {}
         NodeOp::BoundedLoop {
             length,
             initial,
@@ -385,6 +400,51 @@ pub(crate) fn remap_op(
                 .collect::<Result<_, _>>()?,
         },
         NodeOp::EmitResult { call, leaf } => NodeOp::EmitResult {
+            call: *call,
+            leaf: *leaf,
+        },
+        NodeOp::Schedule {
+            call,
+            scheduler,
+            at,
+            values,
+        } => NodeOp::Schedule {
+            call: *call,
+            scheduler: *scheduler,
+            at: remap(*at)?,
+            values: values
+                .iter()
+                .map(|value| remap(*value))
+                .collect::<Result<_, _>>()?,
+        },
+        NodeOp::Cancel { scheduler, id } => NodeOp::Cancel {
+            scheduler: *scheduler,
+            id: remap(*id)?,
+        },
+        NodeOp::Reschedule {
+            call,
+            scheduler,
+            id,
+            new_at,
+        } => NodeOp::Reschedule {
+            call: *call,
+            scheduler: *scheduler,
+            id: remap(*id)?,
+            new_at: remap(*new_at)?,
+        },
+        NodeOp::Find {
+            call,
+            scheduler,
+            id,
+        } => NodeOp::Find {
+            call: *call,
+            scheduler: *scheduler,
+            id: remap(*id)?,
+        },
+        NodeOp::Clear { scheduler } => NodeOp::Clear {
+            scheduler: *scheduler,
+        },
+        NodeOp::EventResultPayload { call, leaf } => NodeOp::EventResultPayload {
             call: *call,
             leaf: *leaf,
         },

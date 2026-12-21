@@ -8,6 +8,7 @@ pub const DISPOSITION_PENDING: u64 = 0;
 pub const DISPOSITION_CURRENT: u64 = 1;
 pub const DISPOSITION_CLAMPED: u64 = 2;
 pub const DISPOSITION_DROPPED: u64 = 3;
+pub const DISPOSITION_MISSING: u64 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct QueueId(u32);
@@ -27,6 +28,7 @@ pub enum EventDirection {
     Input,
     Output,
     Internal,
+    Scheduler,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -690,6 +692,8 @@ struct EventBatch {
     len: usize,
     sequence: EventCursor,
     values: Vec<EventScalar>,
+    pending_len: usize,
+    pending_values: Vec<EventScalar>,
 }
 
 #[derive(Clone, Debug)]
@@ -697,6 +701,8 @@ struct EventBatchCheckpoint {
     len: usize,
     sequence: EventCursor,
     values: Vec<EventScalar>,
+    pending_len: usize,
+    pending_values: Vec<EventScalar>,
 }
 
 #[derive(Clone, Debug)]
@@ -725,6 +731,7 @@ pub struct EventState {
     trace_checkpoint: (usize, TraceCursor),
     emit_payloads: Vec<Vec<EventScalar>>,
     emit_results: Vec<[u64; EVENT_RESULT_LEAVES]>,
+    dispatch_payload: Vec<EventScalar>,
     loops: Vec<Option<EventLoop>>,
     mutation_limit: u64,
     mutation_used: u64,
@@ -807,10 +814,17 @@ impl EventState {
                 for _ in 0..capacity {
                     values.extend(descriptor.leaf_types().map(EventScalar::zero));
                 }
+                let pending_values = if descriptor.direction == EventDirection::Scheduler {
+                    values.clone()
+                } else {
+                    Vec::new()
+                };
                 Ok(EventBatch {
                     len: 0,
                     sequence: EventCursor::default(),
                     values,
+                    pending_len: 0,
+                    pending_values,
                 })
             })
             .collect::<Result<Vec<_>, EventConfigError>>()?;
@@ -820,6 +834,8 @@ impl EventState {
                 len: 0,
                 sequence: EventCursor::default(),
                 values: stream.values.clone(),
+                pending_len: 0,
+                pending_values: stream.pending_values.clone(),
             })
             .collect();
         let emit_payloads = emit_payloads
@@ -881,6 +897,18 @@ impl EventState {
             trace_checkpoint: (0, TraceCursor::default()),
             emit_payloads,
             emit_results: vec![[0; EVENT_RESULT_LEAVES]; emit_count],
+            dispatch_payload: descriptors
+                .iter()
+                .max_by_key(|descriptor| descriptor.payload_leaves.len())
+                .map(|descriptor| {
+                    descriptor
+                        .payload_leaves
+                        .iter()
+                        .copied()
+                        .map(EventScalar::zero)
+                        .collect()
+                })
+                .unwrap_or_default(),
             loops,
             mutation_limit: config.max_event_mutations_per_frame,
             mutation_used: 0,
@@ -892,9 +920,12 @@ impl EventState {
     }
 
     pub fn manifest(&self) -> impl Iterator<Item = &EventStreamDescriptor> {
-        self.descriptors
-            .iter()
-            .filter(|descriptor| descriptor.direction != EventDirection::Internal)
+        self.descriptors.iter().filter(|descriptor| {
+            matches!(
+                descriptor.direction,
+                EventDirection::Input | EventDirection::Output
+            )
+        })
     }
 
     pub const fn mutation_used(&self) -> u64 {
@@ -917,6 +948,16 @@ impl EventState {
 
     pub fn current_len(&self, stream: usize) -> usize {
         self.streams[stream].len
+    }
+
+    pub fn scheduler_pending_values(&self, scheduler: usize) -> &[EventScalar] {
+        let batch = &self.streams[scheduler];
+        let leaves = self.descriptors[scheduler].leaves_per_event();
+        &batch.pending_values[..batch.pending_len * leaves]
+    }
+
+    pub fn scheduler_pending_len(&self, scheduler: usize) -> usize {
+        self.streams[scheduler].pending_len
     }
 
     fn queue_slot(&self, queue: QueueId) -> Option<usize> {
@@ -1002,6 +1043,10 @@ impl EventState {
         checkpoint
             .values
             .clone_from_slice(&self.streams[stream].values);
+        checkpoint.pending_len = self.streams[stream].pending_len;
+        checkpoint
+            .pending_values
+            .clone_from_slice(&self.streams[stream].pending_values);
         self.stream_touched[stream] = true;
     }
 
@@ -1021,6 +1066,10 @@ impl EventState {
                 self.streams[stream]
                     .values
                     .clone_from_slice(&self.checkpoints[stream].values);
+                self.streams[stream].pending_len = self.checkpoints[stream].pending_len;
+                self.streams[stream]
+                    .pending_values
+                    .clone_from_slice(&self.checkpoints[stream].pending_values);
             }
         }
         self.stream_touched.fill(false);
@@ -1039,10 +1088,12 @@ impl EventState {
         for stream in &mut self.streams {
             stream.len = 0;
             stream.sequence = EventCursor::default();
+            stream.pending_len = 0;
         }
         for checkpoint in &mut self.checkpoints {
             checkpoint.len = 0;
             checkpoint.sequence = EventCursor::default();
+            checkpoint.pending_len = 0;
         }
         self.stream_touched.fill(false);
         self.event_cursor = EventCursor::default();
@@ -1069,11 +1120,15 @@ impl EventState {
         if let Some(input) = input {
             self.stage_inputs(input, sample_index)?;
             self.checkpoint_global();
-            self.apply_staged_inputs(input, sample_index)
+            self.apply_staged_inputs(input, sample_index)?;
         } else {
             self.begin_empty_frame();
-            Ok(())
         }
+        self.dispatch_due(sample_index)
+            .map_err(|error| EventFrameError {
+                error,
+                pre_dispatch: false,
+            })
     }
 
     fn begin_empty_frame(&mut self) {
@@ -1350,6 +1405,135 @@ impl EventState {
         Ok(())
     }
 
+    fn dispatch_due(&mut self, sample_index: u64) -> Result<(), EventError> {
+        for stream in 0..self.descriptors.len() {
+            if self.descriptors[stream].direction != EventDirection::Scheduler {
+                continue;
+            }
+            while let Some((id, at, sequence)) = self.pending_metadata(stream, 0) {
+                if at > sample_index {
+                    break;
+                }
+                let queue = self.descriptors[stream].id;
+                self.consume_mutation(None, Some(queue), at, sample_index)?;
+                self.checkpoint_stream(stream);
+                let payload_len = self.descriptors[stream].payload_leaves.len();
+                let leaves = self.descriptors[stream].leaves_per_event();
+                self.dispatch_payload[..payload_len].copy_from_slice(
+                    &self.streams[stream].pending_values
+                        [EVENT_METADATA_LEAVES..EVENT_METADATA_LEAVES + payload_len],
+                );
+                Self::remove_pending(&mut self.streams[stream], 0, leaves);
+                let Self {
+                    streams,
+                    trace,
+                    dispatch_payload,
+                    ..
+                } = self;
+                Self::insert_current(
+                    &mut streams[stream],
+                    trace,
+                    queue,
+                    leaves,
+                    id,
+                    at,
+                    sequence,
+                    &dispatch_payload[..payload_len],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn pending_metadata(&self, stream: usize, index: usize) -> Option<(u64, u64, u64)> {
+        let batch = &self.streams[stream];
+        if index >= batch.pending_len {
+            return None;
+        }
+        let leaves = self.descriptors[stream].leaves_per_event();
+        let base = index * leaves;
+        let EventScalar::U64(id) = batch.pending_values[base] else {
+            panic!("event id must be U64")
+        };
+        let EventScalar::U64(at) = batch.pending_values[base + 1] else {
+            panic!("event at must be U64")
+        };
+        let EventScalar::U64(sequence) = batch.pending_values[base + 2] else {
+            panic!("event sequence must be U64")
+        };
+        Some((id, at, sequence))
+    }
+
+    fn pending_position(&self, stream: usize, id: u64) -> Option<usize> {
+        (0..self.streams[stream].pending_len).find(|index| {
+            self.pending_metadata(stream, *index)
+                .is_some_and(|event| event.0 == id)
+        })
+    }
+
+    fn remove_pending(batch: &mut EventBatch, index: usize, leaves: usize) {
+        let from = (index + 1) * leaves;
+        let to = index * leaves;
+        let count = (batch.pending_len - index - 1) * leaves;
+        batch.pending_values.copy_within(from..from + count, to);
+        batch.pending_len -= 1;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_pending(
+        batch: &mut EventBatch,
+        leaves: usize,
+        id: u64,
+        at: u64,
+        sequence: u64,
+        payload: &[EventScalar],
+    ) {
+        let len = batch.pending_len;
+        let mut position = 0;
+        while position < len {
+            let base = position * leaves;
+            let EventScalar::U64(other_at) = batch.pending_values[base + 1] else {
+                panic!("event at must be U64")
+            };
+            let EventScalar::U64(other_sequence) = batch.pending_values[base + 2] else {
+                panic!("event sequence must be U64")
+            };
+            if (other_at, other_sequence) > (at, sequence) {
+                break;
+            }
+            position += 1;
+        }
+        if position < len {
+            let from = position * leaves;
+            let to = from + leaves;
+            let count = (len - position) * leaves;
+            batch.pending_values.copy_within(from..from + count, to);
+        }
+        let base = position * leaves;
+        batch.pending_values[base] = EventScalar::U64(id);
+        batch.pending_values[base + 1] = EventScalar::U64(at);
+        batch.pending_values[base + 2] = EventScalar::U64(sequence);
+        batch.pending_values[base + EVENT_METADATA_LEAVES..base + leaves].copy_from_slice(payload);
+        batch.pending_len += 1;
+    }
+
+    fn scheduler_queue(
+        &self,
+        scheduler: usize,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<QueueId, EventError> {
+        let descriptor = &self.descriptors[scheduler];
+        if descriptor.direction != EventDirection::Scheduler {
+            return Err(EventError::Direction {
+                operation: Some(operation),
+                queue: descriptor.id,
+                sample_index,
+            });
+        }
+        Ok(descriptor.id)
+    }
+
     fn allocate_event_id(
         &mut self,
         operation: Option<usize>,
@@ -1442,7 +1626,10 @@ impl EventState {
         sample_index: u64,
     ) -> Result<(), EventError> {
         let queue = self.descriptors[stream].id;
-        if self.descriptors[stream].direction == EventDirection::Input {
+        if !matches!(
+            self.descriptors[stream].direction,
+            EventDirection::Output | EventDirection::Internal
+        ) {
             return Err(EventError::Direction {
                 operation: Some(operation),
                 queue,
@@ -1503,8 +1690,310 @@ impl EventState {
         Ok(())
     }
 
+    pub fn schedule(
+        &mut self,
+        call: usize,
+        scheduler: usize,
+        at: u64,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<(), EventError> {
+        let queue = self.scheduler_queue(scheduler, operation, sample_index)?;
+        self.consume_mutation(Some(operation), Some(queue), at, sample_index)?;
+        self.checkpoint_stream(scheduler);
+        let id = self.allocate_event_id(Some(operation), queue, at, sample_index)?;
+        let mut actual_at = at;
+        let mut clamped = None;
+        if at < sample_index {
+            let reason = EventPolicyReason::Late;
+            match self.policy(queue, reason) {
+                EventPolicy::Reject => {
+                    return Err(Self::reject(
+                        Some(operation),
+                        queue,
+                        reason,
+                        EventPolicy::Reject,
+                        at,
+                        Some(id),
+                        None,
+                        sample_index,
+                    ));
+                }
+                EventPolicy::Clamp => {
+                    actual_at = sample_index;
+                    clamped = Some((reason, at));
+                    self.report
+                        .record(queue, reason, EventPolicy::Clamp, sample_index);
+                }
+                EventPolicy::Drop => {
+                    self.report
+                        .record(queue, reason, EventPolicy::Drop, sample_index);
+                    self.emit_results[call] = [id, DISPOSITION_DROPPED, 0, at, reason.tag()];
+                    return Ok(());
+                }
+            }
+        }
+        let capacity = self.descriptors[scheduler].capacity;
+        if actual_at == sample_index && self.streams[scheduler].len as u64 >= capacity {
+            let reason = EventPolicyReason::CurrentOverflow;
+            let policy = self.policy(queue, reason);
+            if policy == EventPolicy::Drop {
+                self.report
+                    .record(queue, reason, EventPolicy::Drop, sample_index);
+                self.emit_results[call] = [id, DISPOSITION_DROPPED, 0, at, reason.tag()];
+                return Ok(());
+            }
+            return Err(Self::reject(
+                Some(operation),
+                queue,
+                reason,
+                policy,
+                at,
+                Some(id),
+                Some(capacity),
+                sample_index,
+            ));
+        }
+        if actual_at > sample_index && self.streams[scheduler].pending_len as u64 >= capacity {
+            let reason = EventPolicyReason::PendingOverflow;
+            let policy = self.policy(queue, reason);
+            if policy == EventPolicy::Drop {
+                self.report
+                    .record(queue, reason, EventPolicy::Drop, sample_index);
+                self.emit_results[call] = [id, DISPOSITION_DROPPED, 0, at, reason.tag()];
+                return Ok(());
+            }
+            return Err(Self::reject(
+                Some(operation),
+                queue,
+                reason,
+                policy,
+                at,
+                Some(id),
+                Some(capacity),
+                sample_index,
+            ));
+        }
+        let sequence =
+            self.allocate_sequence(scheduler, Some(operation), queue, at, id, sample_index)?;
+        let payload = &self.emit_payloads[call];
+        if actual_at == sample_index {
+            let leaves = self.descriptors[scheduler].leaves_per_event();
+            Self::insert_current(
+                &mut self.streams[scheduler],
+                &mut self.trace,
+                queue,
+                leaves,
+                id,
+                actual_at,
+                sequence,
+                payload,
+            );
+        } else {
+            Self::insert_pending(
+                &mut self.streams[scheduler],
+                self.descriptors[scheduler].leaves_per_event(),
+                id,
+                actual_at,
+                sequence,
+                payload,
+            );
+        }
+        self.emit_results[call] = if let Some((reason, original_at)) = clamped {
+            [id, DISPOSITION_CLAMPED, reason.tag(), original_at, 0]
+        } else if actual_at == sample_index {
+            [id, DISPOSITION_CURRENT, 0, at, 0]
+        } else {
+            [id, DISPOSITION_PENDING, 0, at, 0]
+        };
+        Ok(())
+    }
+
+    pub fn cancel(
+        &mut self,
+        scheduler: usize,
+        id: u64,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<bool, EventError> {
+        let queue = self.scheduler_queue(scheduler, operation, sample_index)?;
+        self.consume_mutation(Some(operation), Some(queue), sample_index, sample_index)?;
+        self.checkpoint_stream(scheduler);
+        let Some(index) = self.pending_position(scheduler, id) else {
+            return Ok(false);
+        };
+        let leaves = self.descriptors[scheduler].leaves_per_event();
+        Self::remove_pending(&mut self.streams[scheduler], index, leaves);
+        Ok(true)
+    }
+
+    pub fn reschedule(
+        &mut self,
+        call: usize,
+        scheduler: usize,
+        id: u64,
+        new_at: u64,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<(), EventError> {
+        let queue = self.scheduler_queue(scheduler, operation, sample_index)?;
+        self.consume_mutation(Some(operation), Some(queue), new_at, sample_index)?;
+        self.checkpoint_stream(scheduler);
+        let Some(index) = self.pending_position(scheduler, id) else {
+            self.emit_results[call] = [id, DISPOSITION_MISSING, 0, new_at, 0];
+            return Ok(());
+        };
+        let mut actual_at = new_at;
+        let mut clamped = None;
+        if new_at < sample_index {
+            let reason = EventPolicyReason::Late;
+            match self.policy(queue, reason) {
+                EventPolicy::Reject => {
+                    return Err(Self::reject(
+                        Some(operation),
+                        queue,
+                        reason,
+                        EventPolicy::Reject,
+                        new_at,
+                        Some(id),
+                        None,
+                        sample_index,
+                    ));
+                }
+                EventPolicy::Clamp => {
+                    actual_at = sample_index;
+                    clamped = Some((reason, new_at));
+                    self.report
+                        .record(queue, reason, EventPolicy::Clamp, sample_index);
+                }
+                EventPolicy::Drop => {
+                    self.report
+                        .record(queue, reason, EventPolicy::Drop, sample_index);
+                    self.emit_results[call] = [id, DISPOSITION_DROPPED, 0, new_at, reason.tag()];
+                    return Ok(());
+                }
+            }
+        }
+        let capacity = self.descriptors[scheduler].capacity;
+        if actual_at == sample_index && self.streams[scheduler].len as u64 >= capacity {
+            let reason = EventPolicyReason::CurrentOverflow;
+            let policy = self.policy(queue, reason);
+            if policy == EventPolicy::Drop {
+                self.report
+                    .record(queue, reason, EventPolicy::Drop, sample_index);
+                self.emit_results[call] = [id, DISPOSITION_DROPPED, 0, new_at, reason.tag()];
+                return Ok(());
+            }
+            return Err(Self::reject(
+                Some(operation),
+                queue,
+                reason,
+                policy,
+                new_at,
+                Some(id),
+                Some(capacity),
+                sample_index,
+            ));
+        }
+        let sequence =
+            self.allocate_sequence(scheduler, Some(operation), queue, new_at, id, sample_index)?;
+        let payload_len = self.descriptors[scheduler].payload_leaves.len();
+        let leaves = self.descriptors[scheduler].leaves_per_event();
+        let base = index * leaves + EVENT_METADATA_LEAVES;
+        self.dispatch_payload[..payload_len]
+            .copy_from_slice(&self.streams[scheduler].pending_values[base..base + payload_len]);
+        Self::remove_pending(&mut self.streams[scheduler], index, leaves);
+        if actual_at == sample_index {
+            let Self {
+                streams,
+                trace,
+                dispatch_payload,
+                ..
+            } = self;
+            Self::insert_current(
+                &mut streams[scheduler],
+                trace,
+                queue,
+                leaves,
+                id,
+                actual_at,
+                sequence,
+                &dispatch_payload[..payload_len],
+            );
+        } else {
+            let Self {
+                streams,
+                dispatch_payload,
+                ..
+            } = self;
+            Self::insert_pending(
+                &mut streams[scheduler],
+                leaves,
+                id,
+                actual_at,
+                sequence,
+                &dispatch_payload[..payload_len],
+            );
+        }
+        self.emit_results[call] = if let Some((reason, original_at)) = clamped {
+            [id, DISPOSITION_CLAMPED, reason.tag(), original_at, 0]
+        } else if actual_at == sample_index {
+            [id, DISPOSITION_CURRENT, 0, new_at, 0]
+        } else {
+            [id, DISPOSITION_PENDING, 0, new_at, 0]
+        };
+        Ok(())
+    }
+
+    pub fn find(
+        &mut self,
+        call: usize,
+        scheduler: usize,
+        id: u64,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<(), EventError> {
+        self.scheduler_queue(scheduler, operation, sample_index)?;
+        let payload = &mut self.emit_payloads[call];
+        for value in payload.iter_mut() {
+            *value = EventScalar::zero(value.ty());
+        }
+        let Some(index) = self.pending_position(scheduler, id) else {
+            self.emit_results[call] = [0, id, 0, 0, 0];
+            return Ok(());
+        };
+        let (_, at, sequence) = self
+            .pending_metadata(scheduler, index)
+            .expect("pending index was found");
+        let leaves = self.descriptors[scheduler].leaves_per_event();
+        let payload_len = self.descriptors[scheduler].payload_leaves.len();
+        let base = index * leaves + EVENT_METADATA_LEAVES;
+        self.emit_payloads[call]
+            .copy_from_slice(&self.streams[scheduler].pending_values[base..base + payload_len]);
+        self.emit_results[call] = [1, id, at, sequence, 0];
+        Ok(())
+    }
+
+    pub fn clear(
+        &mut self,
+        scheduler: usize,
+        operation: usize,
+        sample_index: u64,
+    ) -> Result<u64, EventError> {
+        let queue = self.scheduler_queue(scheduler, operation, sample_index)?;
+        self.consume_mutation(Some(operation), Some(queue), sample_index, sample_index)?;
+        self.checkpoint_stream(scheduler);
+        let count = self.streams[scheduler].pending_len as u64;
+        self.streams[scheduler].pending_len = 0;
+        Ok(count)
+    }
+
     pub fn emit_result(&self, call: usize, leaf: usize) -> u64 {
         self.emit_results[call][leaf]
+    }
+
+    pub fn result_payload(&self, call: usize, leaf: usize) -> EventScalar {
+        self.emit_payloads[call][leaf]
     }
 
     pub fn stage_emit_payload(&mut self, call: usize, leaf: usize, value: EventScalar) {

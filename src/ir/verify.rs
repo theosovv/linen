@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
-    event::EventScalarType,
+    event::{EventDirection, EventScalarType},
     ir::{ControlId, Node, NodeOp, StateGroupId},
 };
 
@@ -279,7 +279,22 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
                 visit(*value);
             }
         }
-        NodeOp::EventLength { .. } | NodeOp::EventRead { .. } | NodeOp::EmitResult { .. } => {}
+        NodeOp::Schedule { at, values, .. } => {
+            visit(*at);
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::Cancel { id, .. } | NodeOp::Find { id, .. } => visit(*id),
+        NodeOp::Reschedule { id, new_at, .. } => {
+            visit(*id);
+            visit(*new_at);
+        }
+        NodeOp::EventLength { .. }
+        | NodeOp::EventRead { .. }
+        | NodeOp::EmitResult { .. }
+        | NodeOp::Clear { .. }
+        | NodeOp::EventResultPayload { .. } => {}
         NodeOp::BoundedLoop {
             length,
             initial,
@@ -511,7 +526,11 @@ fn read_only_region(region: &super::ControlRegion) -> bool {
         | NodeOp::FeedbackGroupWrite { .. }
         | NodeOp::FeedbackGroupCommit { .. }
         | NodeOp::StoreSet { .. }
-        | NodeOp::Emit { .. } => false,
+        | NodeOp::Emit { .. }
+        | NodeOp::Schedule { .. }
+        | NodeOp::Cancel { .. }
+        | NodeOp::Reschedule { .. }
+        | NodeOp::Clear { .. } => false,
         NodeOp::BoundedLoop {
             body, read_only, ..
         } => *read_only && read_only_region(body),
@@ -629,6 +648,7 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
     }
     let mut feedback_writes = Vec::new();
     let mut emits = BTreeMap::new();
+    let mut find_calls = BTreeMap::new();
     let mut groups: BTreeMap<StateGroupId, GroupProtocol> = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let expected = NodeId::new(index);
@@ -1022,6 +1042,120 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
             NodeOp::EmitResult { call, leaf } => {
                 expect_result(node, ValueType::U64)?;
                 if *leaf >= crate::event::EVENT_RESULT_LEAVES || !emits.contains_key(call) {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
+            NodeOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *at, ValueType::U64)?;
+                let Some(descriptor) = graph.events.get(*scheduler) else {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || values.len() != descriptor.payload_leaves.len()
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(&descriptor.payload_leaves) {
+                    expect_input(graph, node, *value, event_value_type(*ty))?;
+                }
+            }
+            NodeOp::Cancel { scheduler, id } => {
+                expect_result(node, ValueType::Bool)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                }
+            }
+            NodeOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                expect_input(graph, node, *new_at, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
+            NodeOp::Find {
+                call,
+                scheduler,
+                id,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                find_calls.insert(*call, *scheduler);
+            }
+            NodeOp::Clear { scheduler } => {
+                expect_result(node, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                }
+            }
+            NodeOp::EventResultPayload { call, leaf } => {
+                let Some(scheduler) = find_calls.get(call).copied() else {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                };
+                let expected = graph.events[scheduler]
+                    .payload_leaves
+                    .get(*leaf)
+                    .copied()
+                    .map(event_value_type);
+                if expected != Some(node.result_type) {
                     return Err(IrVerifyError::InvalidEmit {
                         node: node.id,
                         call: *call,

@@ -7,7 +7,7 @@ use std::{
 use crate::{
     SourceMap, SourceSpan,
     bytecode::{BinaryOp, FeedbackInitial, StateId, StoreValueType, UnaryMathOp},
-    event::EventScalarType,
+    event::{EventDirection, EventScalarType},
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -176,6 +176,7 @@ struct Verifier<'a> {
     groups: BTreeMap<StateGroupId, GroupProtocol>,
     event_loops: BTreeMap<usize, usize>,
     emits: BTreeSet<usize>,
+    find_calls: BTreeMap<usize, usize>,
     expected_operation: usize,
     outputs: usize,
 }
@@ -194,7 +195,11 @@ impl<'a> Verifier<'a> {
                 | KernelOp::FeedbackGroupWrite { .. }
                 | KernelOp::FeedbackGroupCommit { .. }
                 | KernelOp::StoreSet { .. }
-                | KernelOp::Emit { .. } => false,
+                | KernelOp::Emit { .. }
+                | KernelOp::Schedule { .. }
+                | KernelOp::Cancel { .. }
+                | KernelOp::Reschedule { .. }
+                | KernelOp::Clear { .. } => false,
                 KernelOp::BoundedLoop {
                     body, read_only, ..
                 } => *read_only && self.block_read_only(*body),
@@ -219,6 +224,7 @@ impl<'a> Verifier<'a> {
                 .map(|(index, descriptor)| (descriptor.control, index))
                 .collect(),
             emits: BTreeSet::new(),
+            find_calls: BTreeMap::new(),
             expected_operation: 0,
             outputs: 0,
         }
@@ -955,6 +961,164 @@ impl<'a> Verifier<'a> {
                     return Err(KernelVerifyError::InvalidEmit {
                         operation,
                         call: *call,
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => {
+                self.check_value(scope, operation, *at, Some(ScalarType::U64))?;
+                let Some(descriptor) = self.kernel.events.get(*scheduler) else {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *scheduler,
+                    });
+                };
+                let Some(payload) = self.kernel.emit_payloads.get(*call) else {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || !self.emits.insert(*call)
+                    || values.len() != payload.len()
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(payload) {
+                    self.check_value(scope, operation, *value, Some(event_scalar_type(*ty)))?;
+                }
+            }
+            KernelOp::Cancel { dst, scheduler, id } => {
+                self.check_value(scope, operation, *id, Some(ScalarType::U64))?;
+                if self
+                    .kernel
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *scheduler,
+                    });
+                }
+                if dst.ty() != ScalarType::Bool {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::Bool,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => {
+                self.check_value(scope, operation, *id, Some(ScalarType::U64))?;
+                self.check_value(scope, operation, *new_at, Some(ScalarType::U64))?;
+                if self
+                    .kernel
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || self
+                        .kernel
+                        .emit_payloads
+                        .get(*call)
+                        .is_none_or(|payload| !payload.is_empty())
+                    || !self.emits.insert(*call)
+                {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                }
+            }
+            KernelOp::Find {
+                call,
+                scheduler,
+                id,
+            } => {
+                self.check_value(scope, operation, *id, Some(ScalarType::U64))?;
+                let Some(descriptor) = self.kernel.events.get(*scheduler) else {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *scheduler,
+                    });
+                };
+                let Some(payload) = self.kernel.emit_payloads.get(*call) else {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || !self.emits.insert(*call)
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                }
+                self.find_calls.insert(*call, *scheduler);
+            }
+            KernelOp::Clear { dst, scheduler } => {
+                if self
+                    .kernel
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *scheduler,
+                    });
+                }
+                if dst.ty() != ScalarType::U64 {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::U64,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::EventResultPayload { dst, call, leaf } => {
+                let Some(scheduler) = self.find_calls.get(call).copied() else {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                };
+                let Some(expected) = self.kernel.events[scheduler]
+                    .payload_leaves
+                    .get(*leaf)
+                    .copied()
+                    .map(event_scalar_type)
+                else {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                };
+                if dst.ty() != expected {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected,
+                        actual: dst.ty(),
                     });
                 }
                 self.define(scope, operation, *dst, None)?;

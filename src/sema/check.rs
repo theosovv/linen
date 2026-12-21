@@ -140,7 +140,7 @@ fn check_public_type(
     public_types: &BTreeSet<TypeId>,
 ) -> Result<(), Diagnostic> {
     match ty {
-        Type::Seq(_) | Type::Store(_) | Type::Events(_) => {
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
             let definition = symbols
                 .container(ty)
                 .expect("an interned container type must have a definition");
@@ -816,7 +816,7 @@ fn resolve_type(
                 return Err(unsupported_layout(name.span));
             }
             match name.name.as_str() {
-                "Seq" | "Store" | "Events" => {
+                "Seq" | "Store" | "Events" | "Scheduler" => {
                     if arguments.len() != 2 {
                         return Err(type_arity_error(name.span, 2, arguments.len()));
                     }
@@ -826,6 +826,7 @@ fn resolve_type(
                     Ok(match name.name.as_str() {
                         "Seq" => Type::Seq(symbols.intern_sequence(definition)),
                         "Store" => Type::Store(symbols.intern_store(definition)),
+                        "Scheduler" => Type::Scheduler(symbols.intern_scheduler(definition)),
                         _ => Type::Events(symbols.intern_events(definition)),
                     })
                 }
@@ -1029,6 +1030,7 @@ fn check_function(
                 | Type::Seq(_)
                 | Type::Store(_)
                 | Type::Events(_)
+                | Type::Scheduler(_)
                 | Type::Event(_)
                 | Type::Timed(_)
                 | Type::Option(_)
@@ -1584,7 +1586,7 @@ fn generic_inference_error(span: SourceSpan) -> Diagnostic {
 fn type_is_fully_instantiated(ty: Type, symbols: &SymbolStorage) -> bool {
     match ty {
         Type::Parameter(_) => false,
-        Type::Seq(_) | Type::Store(_) | Type::Events(_) => {
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
             let definition = symbols.container(ty).expect("interned container");
             !matches!(definition.capacity, ConstArgument::Parameter(_))
                 && type_is_fully_instantiated(definition.element, symbols)
@@ -1608,7 +1610,7 @@ fn instantiate_type(
 ) -> Type {
     match ty {
         Type::Parameter(id) => type_arguments.get(&id).copied().unwrap_or(ty),
-        Type::Seq(_) | Type::Store(_) | Type::Events(_) => {
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
             let definition = symbols
                 .container(ty)
                 .expect("an interned container must have a definition");
@@ -1625,6 +1627,7 @@ fn instantiate_type(
                 Type::Seq(_) => Type::Seq(symbols.intern_sequence(definition)),
                 Type::Store(_) => Type::Store(symbols.intern_store(definition)),
                 Type::Events(_) => Type::Events(symbols.intern_events(definition)),
+                Type::Scheduler(_) => Type::Scheduler(symbols.intern_scheduler(definition)),
                 _ => unreachable!(),
             }
         }
@@ -1670,8 +1673,8 @@ fn unify_types(
     }
     match (expected, actual) {
         (
-            Type::Seq(_) | Type::Store(_) | Type::Events(_),
-            Type::Seq(_) | Type::Store(_) | Type::Events(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
         ) if std::mem::discriminant(&expected) == std::mem::discriminant(&actual) => {
             let left = symbols.container(expected).ok_or(())?;
             let right = symbols.container(actual).ok_or(())?;
@@ -1815,6 +1818,15 @@ fn check_call_expression(
             DiagnosticLabel::new(callee.span, "this callee is not a builtin function"),
         ));
     };
+    if builtin.id == super::BuiltinId::SCHEDULER {
+        return check_scheduler_constructor(
+            expression,
+            generic_arguments,
+            arguments,
+            expected_result,
+            context,
+        );
+    }
     if !generic_arguments.is_empty() {
         return Err(generic_inference_error(callee.span));
     }
@@ -2043,8 +2055,8 @@ fn same_type(left: Type, right: Type, symbols: &SymbolStorage) -> bool {
     }
     match (left, right) {
         (
-            Type::Seq(_) | Type::Store(_) | Type::Events(_),
-            Type::Seq(_) | Type::Store(_) | Type::Events(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
         ) if std::mem::discriminant(&left) == std::mem::discriminant(&right) => {
             let left = symbols.container(left).expect("interned container");
             let right = symbols.container(right).expect("interned container");
@@ -2076,6 +2088,71 @@ fn validate_runtime_layout(
     }
 }
 
+fn check_scheduler_argument(
+    expression: &Expr,
+    call_span: SourceSpan,
+    context: &mut CheckContext<'_>,
+) -> Result<(TypedExpr, ContainerType), Diagnostic> {
+    let scheduler = check_expression_expecting(expression, None, context)?;
+    let Type::Scheduler(_) = scheduler.ty else {
+        return Err(Diagnostic::error(
+            ErrorCode::EventDirectionMismatch,
+            "scheduler operation requires a Scheduler",
+            DiagnosticLabel::new(call_span, "expected Scheduler<T, N>"),
+        ));
+    };
+    let definition = context
+        .symbols
+        .container(scheduler.ty)
+        .expect("interned Scheduler");
+    Ok((scheduler, definition))
+}
+
+fn check_scheduler_constructor(
+    expression: &Expr,
+    generic_arguments: &[TypeArgument],
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    if !arguments.is_empty() {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidArity,
+            "scheduler constructor does not take value arguments",
+            DiagnosticLabel::new(expression.span, "expected scheduler<T, N>()"),
+        ));
+    }
+    if generic_arguments.len() != 2 {
+        return Err(generic_inference_error(expression.span));
+    }
+    let element = resolve_type_argument(&generic_arguments[0], context.scopes, context.symbols)?;
+    let capacity = resolve_const_argument(&generic_arguments[1], context.scopes)?;
+    let definition = ContainerType { element, capacity };
+    let ty = Type::Scheduler(context.symbols.intern_scheduler(definition));
+    if let Some(expected) = expected_result
+        && expected != ty
+    {
+        return Err(type_mismatch(expression.span, expected, ty, None));
+    }
+    validate_runtime_layout(
+        element,
+        LayoutContext::EventPayload,
+        generic_arguments[0].span,
+        context.symbols,
+    )?;
+    if let ConstArgument::Value(capacity) = capacity {
+        let payload = layout_of(element, LayoutContext::EventPayload, context.symbols)
+            .map_err(|error| layout_diagnostic(generic_arguments[0].span, error))?;
+        super::scheduler_live_bytes(payload, capacity)
+            .map_err(|error| layout_diagnostic(generic_arguments[1].span, error))?;
+    }
+    Ok(TypedExpr {
+        kind: TypedExprKind::Scheduler,
+        ty,
+        span: expression.span,
+    })
+}
+
 fn check_bounded_builtin(
     expression: &Expr,
     builtin: super::BuiltinId,
@@ -2084,16 +2161,21 @@ fn check_bounded_builtin(
     context: &mut CheckContext<'_>,
 ) -> Result<TypedExpr, Diagnostic> {
     let expected_arity = match builtin {
-        super::BuiltinId::STORE_FROM_SEQ => 1,
+        super::BuiltinId::STORE_FROM_SEQ | super::BuiltinId::CLEAR | super::BuiltinId::EVENTS => 1,
         super::BuiltinId::SEQ_GET
         | super::BuiltinId::STORE_GET
         | super::BuiltinId::AT
         | super::BuiltinId::EACH_SEQ
         | super::BuiltinId::EACH_EVENTS
-        | super::BuiltinId::EMIT => 2,
+        | super::BuiltinId::EMIT
+        | super::BuiltinId::CANCEL
+        | super::BuiltinId::FIND => 2,
         super::BuiltinId::STORE_SET
         | super::BuiltinId::FOLD_SEQ
-        | super::BuiltinId::FOLD_EVENTS => 3,
+        | super::BuiltinId::FOLD_EVENTS
+        | super::BuiltinId::SCHEDULE
+        | super::BuiltinId::RESCHEDULE => 3,
+        super::BuiltinId::SCHEDULER => 0,
         _ => unreachable!("only bounded builtins use generic builtin checking"),
     };
     if arguments.len() != expected_arity {
@@ -2269,6 +2351,101 @@ fn check_bounded_builtin(
                 },
             )
         }
+        super::BuiltinId::SCHEDULE => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let at = check_expression_expecting(&arguments[1], Some(Type::U64), context)?;
+            let at = coerce_to_type(at, Type::U64, None, context.constants)?;
+            let payload =
+                check_expression_expecting(&arguments[2], Some(definition.element), context)?;
+            let payload = coerce_to_type(payload, definition.element, None, context.constants)?;
+            validate_runtime_layout(
+                payload.ty,
+                LayoutContext::EventPayload,
+                arguments[2].span,
+                context.symbols,
+            )?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.schedule_result),
+                TypedExprKind::Schedule {
+                    scheduler: Box::new(scheduler),
+                    at: Box::new(at),
+                    payload: Box::new(payload),
+                },
+            )
+        }
+        super::BuiltinId::CANCEL => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            (
+                Type::Bool,
+                TypedExprKind::Cancel {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                },
+            )
+        }
+        super::BuiltinId::RESCHEDULE => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            let new_at = check_expression_expecting(&arguments[2], Some(Type::U64), context)?;
+            let new_at = coerce_to_type(new_at, Type::U64, None, context.constants)?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.mutation_result),
+                TypedExprKind::Reschedule {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                    new_at: Box::new(new_at),
+                },
+            )
+        }
+        super::BuiltinId::FIND => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            let event = Type::Event(context.symbols.intern_event(EventType {
+                payload: definition.element,
+            }));
+            validate_runtime_layout(
+                event,
+                LayoutContext::RuntimeValue,
+                expression.span,
+                context.symbols,
+            )?;
+            let ty = Type::Option(context.symbols.intern_option(OptionType { payload: event }));
+            (
+                ty,
+                TypedExprKind::Find {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                },
+            )
+        }
+        super::BuiltinId::CLEAR => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            (
+                Type::U64,
+                TypedExprKind::Clear {
+                    scheduler: Box::new(scheduler),
+                },
+            )
+        }
+        super::BuiltinId::EVENTS => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            (
+                Type::Events(context.symbols.intern_events(definition)),
+                TypedExprKind::SchedulerEvents {
+                    scheduler: Box::new(scheduler),
+                },
+            )
+        }
+        super::BuiltinId::SCHEDULER => unreachable!("scheduler constructor is checked separately"),
         super::BuiltinId::AT => {
             let expected_payload = match expected_result {
                 Some(Type::Timed(id)) => {
@@ -2557,6 +2734,11 @@ fn inline_body_is_read_only(
         TypedExprKind::EachSeq { .. }
         | TypedExprKind::EachEvents { .. }
         | TypedExprKind::Emit { .. }
+        | TypedExprKind::Scheduler
+        | TypedExprKind::Schedule { .. }
+        | TypedExprKind::Cancel { .. }
+        | TypedExprKind::Reschedule { .. }
+        | TypedExprKind::Clear { .. }
         | TypedExprKind::Feedback { .. }
         | TypedExprKind::RecordFeedback { .. }
         | TypedExprKind::Step { .. } => false,
@@ -2566,6 +2748,13 @@ fn inline_body_is_read_only(
         TypedExprKind::At { at, payload } => {
             inline_body_is_read_only(at, functions, visiting)
                 && inline_body_is_read_only(payload, functions, visiting)
+        }
+        TypedExprKind::Find { scheduler, id } => {
+            inline_body_is_read_only(scheduler, functions, visiting)
+                && inline_body_is_read_only(id, functions, visiting)
+        }
+        TypedExprKind::SchedulerEvents { scheduler } => {
+            inline_body_is_read_only(scheduler, functions, visiting)
         }
         TypedExprKind::OptionSome(value)
         | TypedExprKind::Group(value)
@@ -3013,6 +3202,7 @@ fn resolve_constructor(
     identifier: &Identifier,
     scopes: &Scopes,
     symbols: &SymbolStorage,
+    expected: Option<Type>,
 ) -> Result<ConstructorKind, Diagnostic> {
     let unknown = || {
         Diagnostic::error(
@@ -3029,7 +3219,8 @@ fn resolve_constructor(
         if let Some(variant) = scopes.lookup_variant(&identifier.name) {
             return Ok(ConstructorKind::Variant(variant));
         }
-        if let Some(variant) = symbols.event_intrinsic_variant(&identifier.name) {
+        if let Some(variant) = symbols.event_intrinsic_variant_for_type(&identifier.name, expected)
+        {
             return Ok(ConstructorKind::Variant(variant));
         }
         if let Some(record) = scopes.lookup_type(&identifier.name) {
@@ -3091,7 +3282,7 @@ fn check_constructor(
     fields: Option<&[FieldValue]>,
     context: &mut CheckContext,
 ) -> Result<TypedExpr, Diagnostic> {
-    let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+    let constructor = resolve_constructor(path, context.scopes, context.symbols, None)?;
     let (ty, expected_fields) = constructor_type_and_fields(constructor, context.symbols);
     let has_fields = fields.is_some();
     if expected_fields.is_some() != has_fields {
@@ -3537,7 +3728,8 @@ fn check_pattern(
                     span: pattern.span,
                 });
             }
-            let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+            let constructor =
+                resolve_constructor(path, context.scopes, context.symbols, Some(expected))?;
             let (actual, expected_fields) =
                 constructor_type_and_fields(constructor, context.symbols);
             if actual != expected {
@@ -3796,6 +3988,7 @@ fn step_output_leaf_status(ty: Type, symbols: &SymbolStorage) -> Option<bool> {
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
+        | Type::Scheduler(_)
         | Type::Event(_)
         | Type::Timed(_)
         | Type::Option(_)
@@ -4359,6 +4552,7 @@ impl ExpansionEvaluator {
                     | Type::Seq(_)
                     | Type::Store(_)
                     | Type::Events(_)
+                    | Type::Scheduler(_)
                     | Type::Event(_)
                     | Type::Timed(_) => {
                         return Ok(Some(EvalValue::runtime()));
@@ -4463,6 +4657,47 @@ impl ExpansionEvaluator {
                 self.charge_node()?;
                 self.evaluate_expression(output, constants, functions, values)?;
                 self.evaluate_expression(payload, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Scheduler => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Schedule {
+                scheduler,
+                at,
+                payload,
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(at, constants, functions, values)?;
+                self.evaluate_expression(payload, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Cancel { scheduler, id } | TypedExprKind::Find { scheduler, id } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(id, constants, functions, values)?;
+                if matches!(&expression.kind, TypedExprKind::Find { .. }) {
+                    Ok(Some(EvalValue::RuntimeVariant))
+                } else {
+                    Ok(Some(EvalValue::runtime()))
+                }
+            }
+            TypedExprKind::Reschedule {
+                scheduler,
+                id,
+                new_at,
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(id, constants, functions, values)?;
+                self.evaluate_expression(new_at, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Clear { scheduler } | TypedExprKind::SchedulerEvents { scheduler } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::FunctionCall {

@@ -337,6 +337,37 @@ pub enum KernelOp {
         call: usize,
         leaf: usize,
     },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: ValueId,
+        values: Vec<ValueId>,
+    },
+    Cancel {
+        dst: ValueId,
+        scheduler: usize,
+        id: ValueId,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+        new_at: ValueId,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+    },
+    Clear {
+        dst: ValueId,
+        scheduler: usize,
+    },
+    EventResultPayload {
+        dst: ValueId,
+        call: usize,
+        leaf: usize,
+    },
     RuntimeMatch {
         arms: Vec<KernelMatchArm>,
         results: Vec<ValueId>,
@@ -399,11 +430,17 @@ impl KernelOp {
             | Self::EventLength { dst, .. }
             | Self::EventRead { dst, .. }
             | Self::EmitResult { dst, .. }
+            | Self::Cancel { dst, .. }
+            | Self::Clear { dst, .. }
+            | Self::EventResultPayload { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
             | Self::StoreSet { .. }
             | Self::SeqWrite { .. }
             | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. }
             | Self::BoundedLoop { .. }
             | Self::RuntimeMatch { .. }
             | Self::SetOutput { .. }

@@ -253,6 +253,34 @@ pub enum NodeOp {
         call: usize,
         leaf: usize,
     },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: NodeId,
+        values: Vec<NodeId>,
+    },
+    Cancel {
+        scheduler: usize,
+        id: NodeId,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: NodeId,
+        new_at: NodeId,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: NodeId,
+    },
+    Clear {
+        scheduler: usize,
+    },
+    EventResultPayload {
+        call: usize,
+        leaf: usize,
+    },
     LoopIndex {
         control: ControlId,
     },
@@ -319,7 +347,8 @@ impl NodeOp {
             | Self::SeqGet { .. }
             | Self::EventLength { .. }
             | Self::EventRead { .. }
-            | Self::EmitResult { .. } => OptimizationClass::Stateful,
+            | Self::EmitResult { .. }
+            | Self::EventResultPayload { .. } => OptimizationClass::Stateful,
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
             }
@@ -332,7 +361,12 @@ impl NodeOp {
             | Self::SeqWrite { .. }
             | Self::BoundedLoop { .. }
             | Self::RuntimeMatch { .. }
-            | Self::Emit { .. } => OptimizationClass::StateMutation,
+            | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Cancel { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. }
+            | Self::Clear { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -459,8 +493,15 @@ impl NodeOp {
             | Self::SeqGet { .. }
             | Self::EventLength { .. }
             | Self::EventRead { .. }
-            | Self::EmitResult { .. } => for_result(0, 0),
-            Self::StoreSet { .. } | Self::SeqWrite { .. } | Self::Emit { .. } => for_result(0, 0),
+            | Self::EmitResult { .. }
+            | Self::EventResultPayload { .. } => for_result(0, 0),
+            Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. } => for_result(0, 0),
+            Self::Cancel { .. } | Self::Clear { .. } => for_result(0, 0),
             Self::BoundedLoop { .. } | Self::RuntimeMatch { .. } => for_result(0, 0),
             Self::LoopIndex { .. }
             | Self::LoopAccumulator { .. }

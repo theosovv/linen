@@ -973,3 +973,85 @@ fn spec_4_11_current_events_render_and_reset_have_zero_steady_state_allocations(
     });
     assert_zero_allocations("current events safe reset", measurement);
 }
+
+#[test]
+fn spec_4_11_scheduler_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "let pending = scheduler<Sig, 3>();\nlet other = scheduler<Sig, 1>();\nlet scheduled = schedule(pending, u64(2), 1.5);\nlet moved = schedule(pending, u64(4), 2.0);\nlet rescheduled = reschedule(pending, moved.id, u64(4));\nlet cancelled = cancel(pending, moved.id);\nlet found: Sig = match find(pending, scheduled.id) {\n  | None => 0.0,\n  | Some(occurrence) => occurrence.payload,\n};\nlet extra = schedule(other, u64(4), 1.0);\nlet removed = clear(other);\nlet current: Sig = fold_events(events(pending), 0.0, (state, occurrence) => state + occurrence.payload);\nlet out = current + found + narrow_u64(removed) + select32(cancelled, 0.0, 1.0);\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("scheduler allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(16),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        engine
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("scheduler VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("scheduler VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("scheduler safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("scheduler safe reset", measurement);
+}

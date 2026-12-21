@@ -1250,6 +1250,116 @@ impl Lower {
                     );
                     registers.word.insert(dst.index(), destination);
                 }
+                Instruction::Schedule {
+                    call,
+                    scheduler,
+                    at,
+                    values,
+                } => {
+                    let at = registers.word[&at.index()];
+                    let values = values
+                        .iter()
+                        .map(|value| {
+                            self.feedback_operand(
+                                block,
+                                source_instruction,
+                                origin,
+                                registers,
+                                *value,
+                            )
+                        })
+                        .collect();
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Schedule {
+                            call: *call,
+                            scheduler: *scheduler,
+                            at,
+                            values,
+                        },
+                    );
+                }
+                Instruction::Cancel { dst, scheduler, id } => {
+                    let destination = self.alloc(ScalarType::Bool);
+                    let id = registers.word[&id.index()];
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Cancel {
+                            dst: destination,
+                            scheduler: *scheduler,
+                            id,
+                        },
+                    );
+                    registers.predicate.insert(dst.index(), destination);
+                }
+                Instruction::Reschedule {
+                    call,
+                    scheduler,
+                    id,
+                    new_at,
+                } => {
+                    let id = registers.word[&id.index()];
+                    let new_at = registers.word[&new_at.index()];
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Reschedule {
+                            call: *call,
+                            scheduler: *scheduler,
+                            id,
+                            new_at,
+                        },
+                    );
+                }
+                Instruction::Find {
+                    call,
+                    scheduler,
+                    id,
+                } => {
+                    let id = registers.word[&id.index()];
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Find {
+                            call: *call,
+                            scheduler: *scheduler,
+                            id,
+                        },
+                    );
+                }
+                Instruction::Clear { dst, scheduler } => {
+                    let destination = self.alloc(ScalarType::U64);
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Clear {
+                            dst: destination,
+                            scheduler: *scheduler,
+                        },
+                    );
+                    registers.word.insert(dst.index(), destination);
+                }
+                Instruction::EventResultPayload { dst, call, leaf } => {
+                    let destination = self.alloc(group_operand_type(*dst));
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::EventResultPayload {
+                            dst: destination,
+                            call: *call,
+                            leaf: *leaf,
+                        },
+                    );
+                    registers.insert(*dst, destination);
+                }
                 Instruction::BoundedLoop {
                     length,
                     index,

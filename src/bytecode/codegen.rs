@@ -685,6 +685,93 @@ fn generate(
                     },
                 )
             }
+            NodeOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => {
+                let at = word_input(codegen.registers[at]);
+                let values = values
+                    .iter()
+                    .map(|value| {
+                        let ty = graph
+                            .nodes
+                            .iter()
+                            .find(|candidate| candidate.id == *value)
+                            .expect("schedule input belongs to graph")
+                            .result_type;
+                        feedback_operand(ty, codegen.registers[value])
+                    })
+                    .collect();
+                (
+                    ValueRegisters::Unit,
+                    Instruction::Schedule {
+                        call: *call,
+                        scheduler: *scheduler,
+                        at,
+                        values,
+                    },
+                )
+            }
+            NodeOp::Cancel { scheduler, id } => {
+                let dst = alloc_predicate(&mut codegen);
+                (
+                    ValueRegisters::Predicate(dst),
+                    Instruction::Cancel {
+                        dst,
+                        scheduler: *scheduler,
+                        id: word_input(codegen.registers[id]),
+                    },
+                )
+            }
+            NodeOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => (
+                ValueRegisters::Unit,
+                Instruction::Reschedule {
+                    call: *call,
+                    scheduler: *scheduler,
+                    id: word_input(codegen.registers[id]),
+                    new_at: word_input(codegen.registers[new_at]),
+                },
+            ),
+            NodeOp::Find {
+                call,
+                scheduler,
+                id,
+            } => (
+                ValueRegisters::Unit,
+                Instruction::Find {
+                    call: *call,
+                    scheduler: *scheduler,
+                    id: word_input(codegen.registers[id]),
+                },
+            ),
+            NodeOp::Clear { scheduler } => {
+                let dst = alloc_word(&mut codegen);
+                (
+                    ValueRegisters::Word(dst),
+                    Instruction::Clear {
+                        dst,
+                        scheduler: *scheduler,
+                    },
+                )
+            }
+            NodeOp::EventResultPayload { call, leaf } => {
+                let dst = alloc_group(&mut codegen, node.result_type);
+                (
+                    group_registers(node.result_type, dst),
+                    Instruction::EventResultPayload {
+                        dst,
+                        call: *call,
+                        leaf: *leaf,
+                    },
+                )
+            }
             NodeOp::RuntimeMatch { control, arms } => {
                 generate_runtime_match(graph, *control, arms, &mut codegen)
             }
@@ -982,6 +1069,28 @@ fn collect_event_metadata(
                         .map(|value| feedback_event_type(*value))
                         .collect(),
                 ));
+            }
+            Instruction::Schedule {
+                call,
+                scheduler,
+                values,
+                ..
+            } => {
+                let descriptor = &events[*scheduler];
+                debug_assert_eq!(values.len(), descriptor.payload_leaves.len());
+                emits.push((
+                    *call,
+                    values
+                        .iter()
+                        .map(|value| feedback_event_type(*value))
+                        .collect(),
+                ));
+            }
+            Instruction::Reschedule { call, .. } => emits.push((*call, Vec::new())),
+            Instruction::Find {
+                call, scheduler, ..
+            } => {
+                emits.push((*call, events[*scheduler].payload_leaves.clone()));
             }
             _ => {}
         }

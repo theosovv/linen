@@ -1,6 +1,6 @@
 # Этап 8C — Typed offline events, scheduler и source sequencer
 
-- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; preparatory **8C.1** и production **8C.2–8C.4 завершены** по `SPEC.md` 0.35.0 и ADR 0046–0050/0052. Следующий production подэтап — **8C.5** по отдельной задаче и allowlist.
+- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; preparatory **8C.1** и production **8C.2–8C.5 завершены** по `SPEC.md` 0.36.0 и ADR 0046–0050/0052/0053. Следующий production подэтап — **8C.6** по отдельной задаче и allowlist.
 - Источники: `SPEC.md` §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §8, §9 (8C), §10; ADR 0018–0020, 0030, 0037–0041, 0045, 0046.
 - Детальная архитектура: `docs/Linen 8C — события, scheduler и секвенсор — спека.md` 0.2.
 - Основной stage document: `docs/development/stages/stage-08c-events-scheduler-sequencer.md`.

@@ -480,11 +480,12 @@ impl<'program> Engine<'program> {
     }
 
     pub fn event_manifest(&self) -> impl Iterator<Item = &EventStreamDescriptor> {
-        self.program
-            .bytecode()
-            .events
-            .iter()
-            .filter(|descriptor| descriptor.direction != crate::event::EventDirection::Internal)
+        self.program.bytecode().events.iter().filter(|descriptor| {
+            matches!(
+                descriptor.direction,
+                crate::event::EventDirection::Input | crate::event::EventDirection::Output
+            )
+        })
     }
 
     pub fn event_report(&self) -> Option<&EventReport> {
@@ -564,11 +565,12 @@ impl OwnedEngine {
     }
 
     pub fn event_manifest(&self) -> impl Iterator<Item = &EventStreamDescriptor> {
-        self.program
-            .bytecode()
-            .events
-            .iter()
-            .filter(|descriptor| descriptor.direction != crate::event::EventDirection::Internal)
+        self.program.bytecode().events.iter().filter(|descriptor| {
+            matches!(
+                descriptor.direction,
+                crate::event::EventDirection::Input | crate::event::EventDirection::Output
+            )
+        })
     }
 
     pub fn event_report(&self) -> Option<&EventReport> {

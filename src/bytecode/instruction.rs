@@ -509,6 +509,37 @@ pub enum Instruction {
         call: usize,
         leaf: usize,
     },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: WordRegister,
+        values: Vec<FeedbackOperand>,
+    },
+    Cancel {
+        dst: PredicateRegister,
+        scheduler: usize,
+        id: WordRegister,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: WordRegister,
+        new_at: WordRegister,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: WordRegister,
+    },
+    Clear {
+        dst: WordRegister,
+        scheduler: usize,
+    },
+    EventResultPayload {
+        dst: GroupOperand,
+        call: usize,
+        leaf: usize,
+    },
     RuntimeMatch {
         arms: Vec<BytecodeMatchArm>,
         results: Vec<GroupOperand>,

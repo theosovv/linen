@@ -7,8 +7,8 @@
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
 - Текущая нормативная редакция: `SPEC.md` 0.35.0 и ADR 0046–0050/0052.
-- Baseline implementation: 8A, 8B и production 8C.2–8C.4 завершены; full scheduler отсутствует.
-- Статус: 8C.1 semantics/oracle и production 8C.2–8C.4 завершены. Следующий production подэтап — 8C.5.
+- Baseline implementation: 8A, 8B и production 8C.2–8C.5 завершены; full scheduler реализован и принят.
+- Статус: 8C.1 semantics/oracle и production 8C.2–8C.5 завершены. Следующий production подэтап — 8C.6.
 
 ## 1. Зафиксированные решения
 
@@ -1212,6 +1212,8 @@ DoD:
 - Каждая policy сохраняет exact result/report parity.
 - Scheduler workloads проходят resource/allocation gates и измеряются отдельно от compile/create.
 
+**Приёмка 8C.5:** ADR 0053 и `SPEC.md` 0.36.0 реализованы. `Scheduler<T, N>`, все operations, due dispatch, typed `MutationResult`, deterministic QueueId, pending checkpoints и scheduler effects внутри bounded CFG работают на VM/safe/Cranelift. Fixed/generated scheduler corpus содержит **20 root integration tests**, **5 adapter tests** и по одной allocation regression на каждом execution family. Root debug/release по **747/747**, adapter по **51/51**, 0 failed/ignored; serial allocations **19/19**, static/doctest/rustdoc зелёные. Working-tree measurements и существующая allocation нестабильность задокументированы; integrated commit-bound performance verdict и notes/automation остаются последующими подэтапами. Отчёты: `docs/development/tasks/stage-08c5-full-scheduler.md` и `docs/development/stages/stage-08c5-full-scheduler.md`. Следующий production подэтап — **8C.6**.
+
 ### 8C.6 — Stdlib events, notes, automation и trigger APIs
 
 **Результат:** первые полезные event algorithms реализованы на Linen без musical builtins в Kernel.
@@ -1293,6 +1295,8 @@ Detailed ADR, принятые при старте 8C.1:
 4. **ADR 0049** — bounded future scheduler, zero-based EventId/per-store sequence и first-touch rollback.
 5. **ADR 0050** — reject/clamp/drop policies, original-at host watermark и bounded observability.
 6. **ADR 0051** — source notes/automation/sequencer, trigger APIs и reset.
+7. **ADR 0052** — current-event execution, flattened occurrences, offline host boundary и shared event state 8C.4.
+8. **ADR 0053** — общие scheduler queue descriptors, pending/current physical storage, shared result scratch и backend execution 8C.5.
 
 Последующие implementation ADR создаются только при необходимости новых решений в соответствующих 8C.x.
 

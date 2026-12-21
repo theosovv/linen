@@ -795,6 +795,132 @@ unsafe extern "C" fn event_emit_result(pointer: *mut c_void, call: u64, leaf: u6
         .emit_result(call as usize, leaf as usize)
 }
 
+unsafe extern "C" fn event_schedule(
+    pointer: *mut c_void,
+    call: u64,
+    scheduler: u64,
+    at: u64,
+    operation: u64,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.event_state_mut().schedule(
+        call as usize,
+        scheduler as usize,
+        at,
+        operation as usize,
+        sample_index,
+    );
+    unsafe { record_event_result(pointer, result) }
+}
+
+unsafe extern "C" fn event_cancel(
+    pointer: *mut c_void,
+    scheduler: u64,
+    id: u64,
+    operation: u64,
+    sample_index: u64,
+    output: *mut u8,
+) -> u32 {
+    match unsafe { state(pointer) }.event_state_mut().cancel(
+        scheduler as usize,
+        id,
+        operation as usize,
+        sample_index,
+    ) {
+        Ok(value) => {
+            unsafe { output.write(u8::from(value)) };
+            0
+        }
+        Err(error) => unsafe { record_event_result(pointer, Err(error)) },
+    }
+}
+
+unsafe extern "C" fn event_reschedule(
+    pointer: *mut c_void,
+    call: u64,
+    scheduler: u64,
+    id: u64,
+    new_at: u64,
+    operation: u64,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.event_state_mut().reschedule(
+        call as usize,
+        scheduler as usize,
+        id,
+        new_at,
+        operation as usize,
+        sample_index,
+    );
+    unsafe { record_event_result(pointer, result) }
+}
+
+unsafe extern "C" fn event_find(
+    pointer: *mut c_void,
+    call: u64,
+    scheduler: u64,
+    id: u64,
+    operation: u64,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.event_state_mut().find(
+        call as usize,
+        scheduler as usize,
+        id,
+        operation as usize,
+        sample_index,
+    );
+    unsafe { record_event_result(pointer, result) }
+}
+
+unsafe extern "C" fn event_clear(
+    pointer: *mut c_void,
+    scheduler: u64,
+    operation: u64,
+    sample_index: u64,
+    output: *mut u64,
+) -> u32 {
+    match unsafe { state(pointer) }.event_state_mut().clear(
+        scheduler as usize,
+        operation as usize,
+        sample_index,
+    ) {
+        Ok(value) => {
+            unsafe { output.write(value) };
+            0
+        }
+        Err(error) => unsafe { record_event_result(pointer, Err(error)) },
+    }
+}
+
+macro_rules! event_result_payload_helpers {
+    ($name:ident, $ty:ty, $variant:ident, $convert:path) => {
+        unsafe extern "C" fn $name(pointer: *mut c_void, call: u64, leaf: u64) -> $ty {
+            match unsafe { state(pointer) }
+                .event_state()
+                .result_payload(call as usize, leaf as usize)
+            {
+                EventScalar::$variant(value) => $convert(value),
+                _ => panic!("verified event result payload type must match"),
+            }
+        }
+    };
+}
+
+event_result_payload_helpers!(event_result_payload32, f32, Sig, f32::from_bits);
+event_result_payload_helpers!(event_result_payload64, f64, Sig64, f64::from_bits);
+event_result_payload_helpers!(event_result_payload_u64, u64, U64, std::convert::identity);
+
+unsafe extern "C" fn event_result_payload_bool(pointer: *mut c_void, call: u64, leaf: u64) -> u8 {
+    match unsafe { state(pointer) }
+        .event_state()
+        .result_payload(call as usize, leaf as usize)
+    {
+        EventScalar::Bool(value) => u8::from(value),
+        _ => panic!("verified event result payload type must match"),
+    }
+}
+
 unsafe extern "C" fn event_store_mutation(
     pointer: *mut c_void,
     operation: u64,
@@ -862,6 +988,27 @@ pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
         .symbol("linen_event_stage_bool", event_stage_bool as *const u8)
         .symbol("linen_event_emit", event_emit as *const u8)
         .symbol("linen_event_emit_result", event_emit_result as *const u8)
+        .symbol("linen_event_schedule", event_schedule as *const u8)
+        .symbol("linen_event_cancel", event_cancel as *const u8)
+        .symbol("linen_event_reschedule", event_reschedule as *const u8)
+        .symbol("linen_event_find", event_find as *const u8)
+        .symbol("linen_event_clear", event_clear as *const u8)
+        .symbol(
+            "linen_event_result_payload32",
+            event_result_payload32 as *const u8,
+        )
+        .symbol(
+            "linen_event_result_payload64",
+            event_result_payload64 as *const u8,
+        )
+        .symbol(
+            "linen_event_result_payload_u64",
+            event_result_payload_u64 as *const u8,
+        )
+        .symbol(
+            "linen_event_result_payload_bool",
+            event_result_payload_bool as *const u8,
+        )
         .symbol(
             "linen_event_store_mutation",
             event_store_mutation as *const u8,

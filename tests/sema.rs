@@ -183,6 +183,32 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
             assert_expression_spans(output, sources);
             assert_expression_spans(payload, sources);
         }
+        TypedExprKind::Scheduler => {}
+        TypedExprKind::Schedule {
+            scheduler,
+            at,
+            payload,
+        } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(at, sources);
+            assert_expression_spans(payload, sources);
+        }
+        TypedExprKind::Cancel { scheduler, id } | TypedExprKind::Find { scheduler, id } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(id, sources);
+        }
+        TypedExprKind::Reschedule {
+            scheduler,
+            id,
+            new_at,
+        } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(id, sources);
+            assert_expression_spans(new_at, sources);
+        }
+        TypedExprKind::Clear { scheduler } | TypedExprKind::SchedulerEvents { scheduler } => {
+            assert_expression_spans(scheduler, sources);
+        }
         TypedExprKind::OptionSome(payload) => assert_expression_spans(payload, sources),
         TypedExprKind::OptionNone => {}
         TypedExprKind::Match { scrutinee, arms } => {
@@ -229,7 +255,7 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 38);
+    assert_eq!(BUILTINS.len(), 45);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);

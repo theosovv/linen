@@ -1,6 +1,6 @@
 # 0052. Current-event execution, emit results и offline host boundary
 
-- Статус: принят и реализован в production 8C.4; следующий production подэтап — 8C.5.
+- Статус: принят и реализован в production 8C.4; full scheduler завершён в 8C.5, следующий production подэтап — 8C.6.
 - Дата: 2026-12-20.
 - Связанные документы: `SPEC.md` 0.35.0 §4.11, §5.10, §6.2, §7.12, §9 (8C), §10; ADR 0020, 0046–0050.
 
@@ -87,7 +87,7 @@ Event-loop snapshots продолжают учитываться ADR 0048. Вс�
 - Runtime structured representation остаётся flattened и checked; serialized/stable ABI не создаётся.
 - Offline input может переживать block boundaries без переноса future queue в growing Engine storage.
 - EventReport/Trace увеличивают checked creation memory только для event-capable programs; trace capacity влияет лишь на host-owned storage.
-- Pending scheduler, source notes/sequencer и integrated performance acceptance остаются отдельными подэтапами.
+- Pending scheduler реализован отдельным 8C.5; source notes/sequencer и integrated performance acceptance остаются последующими подэтапами.
 
 ## Проверка
 

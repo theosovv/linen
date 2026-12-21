@@ -17,7 +17,8 @@ use crate::{
         TypeId, TypeParameterId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind,
         TypedFunction, TypedInlineReducer, TypedModuleGraph, TypedPattern, TypedPatternKind,
         TypedProgram, TypedTopDecl, VariantId, batch_live_bytes, checked_delay_frames,
-        event_layout, layout_of, report_bytes, seq_live_bytes, store_live_bytes,
+        event_layout, layout_of, report_bytes, scheduler_live_bytes, seq_live_bytes,
+        store_live_bytes,
     },
     syntax::BinaryOp,
 };
@@ -53,6 +54,7 @@ enum LoweredValue {
         elements: Vec<LoweredValue>,
     },
     Events(usize),
+    Scheduler(usize),
     Event {
         id: NodeId,
         at: NodeId,
@@ -160,7 +162,7 @@ fn push_roots(value: &LoweredValue, lowering: &mut Lowering) {
                 push_roots(element, lowering);
             }
         }
-        LoweredValue::Events(_) => {}
+        LoweredValue::Events(_) | LoweredValue::Scheduler(_) => {}
         LoweredValue::Event {
             id,
             at,
@@ -223,6 +225,7 @@ fn event_payload_leaves(ty: Type, symbols: &SymbolStorage, leaves: &mut Vec<Even
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
+        | Type::Scheduler(_)
         | Type::Event(_)
         | Type::Timed(_) => panic!("checked event payload must have runtime leaves"),
     }
@@ -274,6 +277,61 @@ fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Loweri
         payload_leaves,
     });
     index
+}
+
+fn account_scheduler(value: &TypedExpr, lowering: &mut Lowering) -> LoweredValue {
+    let Type::Scheduler(_) = current_type(value.ty, lowering) else {
+        panic!("checked scheduler constructor must have Scheduler type")
+    };
+    let definition = context_container(value.ty, lowering);
+    let ConstArgument::Value(capacity) = definition.capacity else {
+        panic!("scheduler capacity must be concrete after monomorphization")
+    };
+    let payload = layout_of(
+        definition.element,
+        LayoutContext::EventPayload,
+        &lowering.symbols,
+    )
+    .expect("checked scheduler payload layout");
+    let bytes = scheduler_live_bytes(payload, capacity).expect("checked scheduler bytes");
+    lowering.event_memory_bytes = lowering
+        .event_memory_bytes
+        .checked_add(
+            bytes
+                .checked_mul(2)
+                .expect("checked scheduler checkpoint bytes"),
+        )
+        .expect("checked event memory");
+    let index = lowering.events.len();
+    let mut payload_leaves = Vec::new();
+    event_payload_leaves(definition.element, &lowering.symbols, &mut payload_leaves);
+    lowering.events.push(EventStreamDescriptor {
+        id: QueueId::new(0),
+        name: format!("scheduler{index}"),
+        direction: EventDirection::Scheduler,
+        capacity,
+        payload_layout_bytes: payload.size,
+        payload_leaves,
+    });
+    LoweredValue::Scheduler(index)
+}
+
+fn finalize_event_queues(events: &mut [EventStreamDescriptor]) {
+    let stream_count = events
+        .iter()
+        .filter(|descriptor| descriptor.direction != EventDirection::Scheduler)
+        .count();
+    let mut scheduler = 0_usize;
+    for descriptor in events {
+        if descriptor.direction == EventDirection::Scheduler {
+            let queue = stream_count
+                .checked_add(scheduler)
+                .and_then(|index| u32::try_from(index).ok())
+                .expect("checked event queue identity");
+            descriptor.id = QueueId::new(queue);
+            scheduler += 1;
+        }
+    }
 }
 
 fn ensure_module(id: ModuleId, entry_program: &TypedProgram, lowering: &mut Lowering) {
@@ -362,7 +420,7 @@ fn instantiate_type(
 ) -> Type {
     match ty {
         Type::Parameter(id) => type_arguments.get(&id).copied().unwrap_or(ty),
-        Type::Seq(_) | Type::Store(_) | Type::Events(_) => {
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
             let definition = symbols.container(ty).expect("interned container");
             let definition = ContainerType {
                 element: instantiate_type(
@@ -383,6 +441,7 @@ fn instantiate_type(
                 Type::Seq(_) => Type::Seq(symbols.intern_sequence(definition)),
                 Type::Store(_) => Type::Store(symbols.intern_store(definition)),
                 Type::Events(_) => Type::Events(symbols.intern_events(definition)),
+                Type::Scheduler(_) => Type::Scheduler(symbols.intern_scheduler(definition)),
                 _ => unreachable!(),
             }
         }
@@ -785,11 +844,21 @@ fn zero_value(ty: Type, span: SourceSpan, lowering: &mut Lowering) -> LoweredVal
                 payload: Box::new(zero_value(payload, span, lowering)),
             }
         }
+        Type::Event(id) => {
+            let payload = lowering.symbols.event(id).expect("Event type").payload;
+            let mut zero = || push_node(lowering, NodeOp::ConstU64(0), ValueType::U64, span);
+            LoweredValue::Event {
+                id: zero(),
+                at: zero(),
+                sequence: zero(),
+                payload: Box::new(zero_value(payload, span, lowering)),
+            }
+        }
         Type::Parameter(_)
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
-        | Type::Event(_)
+        | Type::Scheduler(_)
         | Type::Unit => {
             panic!("nested or unresolved bounded values do not have runtime zero leaves")
         }
@@ -962,6 +1031,7 @@ fn flatten_leaves(value: &LoweredValue, leaves: &mut Vec<NodeId>) {
         LoweredValue::Sequence { .. }
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. } => {
             panic!("nested containers cannot be Store elements")
         }
@@ -1004,6 +1074,7 @@ fn flatten_initial_leaves(value: &LoweredValue, lowering: &Lowering, leaves: &mu
         LoweredValue::Sequence { .. }
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. } => {
             panic!("nested containers cannot be Store elements")
         }
@@ -1159,9 +1230,9 @@ fn replace_store_leaves(
     lowering: &mut Lowering,
 ) -> LoweredValue {
     match value {
-        LoweredValue::Node(node) => {
-            let result_type = node_result_type(lowering, node);
+        LoweredValue::Node(_) => {
             let position = *leaf;
+            let result_type = lowering.stores[store].leaf_types[position];
             *leaf += 1;
             LoweredValue::Node(push_node(
                 lowering,
@@ -1236,6 +1307,7 @@ fn replace_store_leaves(
         | LoweredValue::Sequence { .. }
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. } => {
             panic!("Store template must contain only runtime-compatible leaves")
         }
@@ -1348,6 +1420,7 @@ fn replace_sequence_leaves(
         | LoweredValue::Sequence { .. }
         | LoweredValue::Store(_)
         | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. } => {
             panic!("Seq template must contain only runtime-compatible leaves")
         }
@@ -1456,7 +1529,11 @@ fn lower_lazy_region(
         control_bytes: 0,
     };
     let output = lower_expr(expression, program, &mut nested).into_node();
-    let has_store = !nested.stores.is_empty();
+    let has_store = !nested.stores.is_empty()
+        || nested
+            .events
+            .iter()
+            .any(|descriptor| descriptor.direction == EventDirection::Scheduler);
     (
         LazyRegion {
             nodes: nested.nodes,
@@ -1784,7 +1861,10 @@ fn replace_leaves_with_nodes(
                 payload: Box::new(replace_leaves_with_nodes(*payload, replacements, position)),
             }
         }
-        LoweredValue::Sequence { .. } | LoweredValue::Store(_) | LoweredValue::Events(_) => value,
+        LoweredValue::Sequence { .. }
+        | LoweredValue::Store(_)
+        | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_) => value,
     }
 }
 
@@ -1911,6 +1991,7 @@ fn replace_event_payload_leaves(
         }
         LoweredValue::Sequence { .. }
         | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
         | LoweredValue::Event { .. }
         | LoweredValue::Store(_) => {
             panic!("event payload cannot contain nested control or container values")
@@ -2354,39 +2435,12 @@ fn lower_runtime_match(
     replace_leaves_with_nodes(result, &result_nodes, &mut 0)
 }
 
-fn lower_emit(
+fn lower_result_record(
     value: &TypedExpr,
-    output: &TypedExpr,
-    payload: &TypedExpr,
-    program: &TypedProgram,
+    call: usize,
+    mutation: bool,
     lowering: &mut Lowering,
 ) -> LoweredValue {
-    let output = lower_expr(output, program, lowering);
-    let LoweredValue::Events(stream) = output else {
-        panic!("checked emit output must be an event stream")
-    };
-    let payload = lower_expr(payload, program, lowering);
-    let payload = store_compatible(payload, value.span, lowering);
-    push_roots(&payload, lowering);
-    let mut values = Vec::new();
-    flatten_leaves(&payload, &mut values);
-    let call = lowering.next_emit;
-    lowering.next_emit += 1;
-    let emit = push_node(
-        lowering,
-        NodeOp::Emit {
-            call,
-            stream,
-            values,
-        },
-        ValueType::Unit,
-        value.span,
-    );
-    lowering.roots.push(emit);
-    lowering.event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(EMIT_RESULT_BYTES)
-        .expect("checked emit result memory");
     let result = [0, 1, 2, 3, 4].map(|leaf| {
         push_node(
             lowering,
@@ -2409,35 +2463,403 @@ fn lower_emit(
         .map(|variant| (variant, Vec::new()))
         .collect(),
     };
+    let (parent, pending, current, clamped, dropped) = if mutation {
+        (
+            intrinsics.mutation_disposition,
+            intrinsics.mutation_pending,
+            intrinsics.mutation_current,
+            intrinsics.mutation_clamped,
+            intrinsics.mutation_dropped,
+        )
+    } else {
+        (
+            intrinsics.schedule_disposition,
+            intrinsics.pending,
+            intrinsics.current,
+            intrinsics.clamped,
+            intrinsics.dropped,
+        )
+    };
+    let mut constructors = vec![
+        (pending, Vec::new()),
+        (current, Vec::new()),
+        (
+            clamped,
+            vec![
+                (intrinsics.clamped_reason, reason(result[2])),
+                (
+                    intrinsics.clamped_original_at,
+                    LoweredValue::Node(result[3]),
+                ),
+            ],
+        ),
+        (
+            dropped,
+            vec![(intrinsics.dropped_reason, reason(result[4]))],
+        ),
+    ];
+    if mutation {
+        constructors.push((intrinsics.mutation_missing, Vec::new()));
+    }
     let disposition = LoweredValue::RuntimeVariant {
-        parent: intrinsics.schedule_disposition,
+        parent,
         tag: result[1],
-        constructors: vec![
-            (intrinsics.pending, Vec::new()),
-            (intrinsics.current, Vec::new()),
-            (
-                intrinsics.clamped,
-                vec![
-                    (intrinsics.clamped_reason, reason(result[2])),
-                    (
-                        intrinsics.clamped_original_at,
-                        LoweredValue::Node(result[3]),
-                    ),
-                ],
-            ),
-            (
-                intrinsics.dropped,
-                vec![(intrinsics.dropped_reason, reason(result[4]))],
-            ),
-        ],
+        constructors,
+    };
+    let (record, id, disposition_field) = if mutation {
+        (
+            intrinsics.mutation_result,
+            intrinsics.mutation_result_id,
+            intrinsics.mutation_result_disposition,
+        )
+    } else {
+        (
+            intrinsics.schedule_result,
+            intrinsics.schedule_result_id,
+            intrinsics.schedule_result_disposition,
+        )
     };
     LoweredValue::Record {
-        record: intrinsics.schedule_result,
+        record,
         fields: vec![
-            (intrinsics.schedule_result_id, LoweredValue::Node(result[0])),
-            (intrinsics.schedule_result_disposition, disposition),
+            (id, LoweredValue::Node(result[0])),
+            (disposition_field, disposition),
         ],
     }
+}
+
+fn account_result_call(lowering: &mut Lowering) -> usize {
+    let call = lowering.next_emit;
+    lowering.next_emit += 1;
+    lowering.event_memory_bytes = lowering
+        .event_memory_bytes
+        .checked_add(EMIT_RESULT_BYTES)
+        .expect("checked event result memory");
+    call
+}
+
+fn lower_emit(
+    value: &TypedExpr,
+    output: &TypedExpr,
+    payload: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let output = lower_expr(output, program, lowering);
+    let LoweredValue::Events(stream) = output else {
+        panic!("checked emit output must be an event stream")
+    };
+    let payload = lower_expr(payload, program, lowering);
+    let payload = store_compatible(payload, value.span, lowering);
+    push_roots(&payload, lowering);
+    let mut values = Vec::new();
+    flatten_leaves(&payload, &mut values);
+    let call = account_result_call(lowering);
+    let emit = push_node(
+        lowering,
+        NodeOp::Emit {
+            call,
+            stream,
+            values,
+        },
+        ValueType::Unit,
+        value.span,
+    );
+    lowering.roots.push(emit);
+    lower_result_record(value, call, false, lowering)
+}
+
+fn lower_schedule(
+    value: &TypedExpr,
+    scheduler: &TypedExpr,
+    at: &TypedExpr,
+    payload: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let scheduler_value = lower_expr(scheduler, program, lowering);
+    let LoweredValue::Scheduler(scheduler) = scheduler_value else {
+        panic!("checked schedule receiver must be a scheduler")
+    };
+    let at = lower_primitive_expr(at, program, lowering);
+    let payload = lower_expr(payload, program, lowering);
+    let payload = store_compatible(payload, value.span, lowering);
+    push_roots(&payload, lowering);
+    let mut values = Vec::new();
+    flatten_leaves(&payload, &mut values);
+    let call = account_result_call(lowering);
+    let schedule = push_node(
+        lowering,
+        NodeOp::Schedule {
+            call,
+            scheduler,
+            at,
+            values,
+        },
+        ValueType::Unit,
+        value.span,
+    );
+    lowering.roots.push(schedule);
+    lower_result_record(value, call, false, lowering)
+}
+
+fn lower_cancel(
+    value: &TypedExpr,
+    scheduler: &TypedExpr,
+    id: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let scheduler_value = lower_expr(scheduler, program, lowering);
+    let LoweredValue::Scheduler(scheduler) = scheduler_value else {
+        panic!("checked cancel receiver must be a scheduler")
+    };
+    let id = lower_primitive_expr(id, program, lowering);
+    LoweredValue::Node(push_node(
+        lowering,
+        NodeOp::Cancel { scheduler, id },
+        ValueType::Bool,
+        value.span,
+    ))
+}
+
+fn lower_reschedule(
+    value: &TypedExpr,
+    scheduler: &TypedExpr,
+    id: &TypedExpr,
+    new_at: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let scheduler_value = lower_expr(scheduler, program, lowering);
+    let LoweredValue::Scheduler(scheduler) = scheduler_value else {
+        panic!("checked reschedule receiver must be a scheduler")
+    };
+    let id = lower_primitive_expr(id, program, lowering);
+    let new_at = lower_primitive_expr(new_at, program, lowering);
+    let call = account_result_call(lowering);
+    let reschedule = push_node(
+        lowering,
+        NodeOp::Reschedule {
+            call,
+            scheduler,
+            id,
+            new_at,
+        },
+        ValueType::Unit,
+        value.span,
+    );
+    lowering.roots.push(reschedule);
+    lower_result_record(value, call, true, lowering)
+}
+
+fn event_leaf_type(ty: EventScalarType) -> ValueType {
+    match ty {
+        EventScalarType::Sig => ValueType::Sig,
+        EventScalarType::Sig64 => ValueType::Sig64,
+        EventScalarType::U64 => ValueType::U64,
+        EventScalarType::Bool => ValueType::Bool,
+    }
+}
+
+fn replace_find_leaves(
+    value: LoweredValue,
+    scheduler: usize,
+    call: usize,
+    leaf: &mut usize,
+    span: SourceSpan,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    match value {
+        LoweredValue::Node(_) => {
+            let position = *leaf;
+            let result_type = event_leaf_type(lowering.events[scheduler].payload_leaves[position]);
+            *leaf += 1;
+            LoweredValue::Node(push_node(
+                lowering,
+                NodeOp::EventResultPayload {
+                    call,
+                    leaf: position,
+                },
+                result_type,
+                span,
+            ))
+        }
+        LoweredValue::Record { record, fields } => LoweredValue::Record {
+            record,
+            fields: fields
+                .into_iter()
+                .map(|(id, value)| {
+                    (
+                        id,
+                        replace_find_leaves(value, scheduler, call, leaf, span, lowering),
+                    )
+                })
+                .collect(),
+        },
+        LoweredValue::Variant { variant, fields } => LoweredValue::Variant {
+            variant,
+            fields: fields
+                .into_iter()
+                .map(|(id, value)| {
+                    (
+                        id,
+                        replace_find_leaves(value, scheduler, call, leaf, span, lowering),
+                    )
+                })
+                .collect(),
+        },
+        LoweredValue::RuntimeVariant {
+            parent,
+            tag: _,
+            constructors,
+        } => {
+            let position = *leaf;
+            *leaf += 1;
+            let tag = push_node(
+                lowering,
+                NodeOp::EventResultPayload {
+                    call,
+                    leaf: position,
+                },
+                ValueType::U64,
+                span,
+            );
+            LoweredValue::RuntimeVariant {
+                parent,
+                tag,
+                constructors: constructors
+                    .into_iter()
+                    .map(|(variant, fields)| {
+                        (
+                            variant,
+                            fields
+                                .into_iter()
+                                .map(|(id, value)| {
+                                    (
+                                        id,
+                                        replace_find_leaves(
+                                            value, scheduler, call, leaf, span, lowering,
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            }
+        }
+        LoweredValue::Timed { at: _, payload } => {
+            let position = *leaf;
+            *leaf += 1;
+            let at = push_node(
+                lowering,
+                NodeOp::EventResultPayload {
+                    call,
+                    leaf: position,
+                },
+                ValueType::U64,
+                span,
+            );
+            LoweredValue::Timed {
+                at,
+                payload: Box::new(replace_find_leaves(
+                    *payload, scheduler, call, leaf, span, lowering,
+                )),
+            }
+        }
+        LoweredValue::Option { tag: _, payload } => {
+            let position = *leaf;
+            *leaf += 1;
+            let tag = push_node(
+                lowering,
+                NodeOp::EventResultPayload {
+                    call,
+                    leaf: position,
+                },
+                ValueType::U64,
+                span,
+            );
+            LoweredValue::Option {
+                tag,
+                payload: Box::new(replace_find_leaves(
+                    *payload, scheduler, call, leaf, span, lowering,
+                )),
+            }
+        }
+        LoweredValue::Sequence { .. }
+        | LoweredValue::Store(_)
+        | LoweredValue::Events(_)
+        | LoweredValue::Scheduler(_)
+        | LoweredValue::Event { .. } => {
+            panic!("find payload must contain only runtime-compatible leaves")
+        }
+    }
+}
+
+fn lower_find(
+    value: &TypedExpr,
+    scheduler_expression: &TypedExpr,
+    id: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let scheduler_value = lower_expr(scheduler_expression, program, lowering);
+    let LoweredValue::Scheduler(scheduler) = scheduler_value else {
+        panic!("checked find receiver must be a scheduler")
+    };
+    let id = lower_primitive_expr(id, program, lowering);
+    let call = account_result_call(lowering);
+    let find = push_node(
+        lowering,
+        NodeOp::Find {
+            call,
+            scheduler,
+            id,
+        },
+        ValueType::Unit,
+        value.span,
+    );
+    lowering.roots.push(find);
+    let definition = context_container(scheduler_expression.ty, lowering);
+    let payload = zero_value(definition.element, value.span, lowering);
+    push_roots(&payload, lowering);
+    let payload = replace_find_leaves(payload, scheduler, call, &mut 0, value.span, lowering);
+    let result = [0, 1, 2, 3].map(|leaf| {
+        push_node(
+            lowering,
+            NodeOp::EmitResult { call, leaf },
+            ValueType::U64,
+            value.span,
+        )
+    });
+    LoweredValue::Option {
+        tag: result[0],
+        payload: Box::new(LoweredValue::Event {
+            id: result[1],
+            at: result[2],
+            sequence: result[3],
+            payload: Box::new(payload),
+        }),
+    }
+}
+
+fn lower_clear(
+    value: &TypedExpr,
+    scheduler: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let scheduler_value = lower_expr(scheduler, program, lowering);
+    let LoweredValue::Scheduler(scheduler) = scheduler_value else {
+        panic!("checked clear receiver must be a scheduler")
+    };
+    LoweredValue::Node(push_node(
+        lowering,
+        NodeOp::Clear { scheduler },
+        ValueType::U64,
+        value.span,
+    ))
 }
 
 fn lower_structured_expression(
@@ -2533,6 +2955,31 @@ fn lower_structured_expression(
         }
         TypedExprKind::Emit { output, payload } => {
             lower_emit(value, output, payload, program, lowering)
+        }
+        TypedExprKind::Scheduler => account_scheduler(value, lowering),
+        TypedExprKind::Schedule {
+            scheduler,
+            at,
+            payload,
+        } => lower_schedule(value, scheduler, at, payload, program, lowering),
+        TypedExprKind::Cancel { scheduler, id } => {
+            lower_cancel(value, scheduler, id, program, lowering)
+        }
+        TypedExprKind::Reschedule {
+            scheduler,
+            id,
+            new_at,
+        } => lower_reschedule(value, scheduler, id, new_at, program, lowering),
+        TypedExprKind::Find { scheduler, id } => {
+            lower_find(value, scheduler, id, program, lowering)
+        }
+        TypedExprKind::Clear { scheduler } => lower_clear(value, scheduler, program, lowering),
+        TypedExprKind::SchedulerEvents { scheduler } => {
+            let scheduler = lower_expr(scheduler, program, lowering);
+            let LoweredValue::Scheduler(scheduler) = scheduler else {
+                panic!("checked events receiver must be a scheduler")
+            };
+            LoweredValue::Events(scheduler)
         }
         TypedExprKind::At { at, payload } => LoweredValue::Timed {
             at: lower_primitive_expr(at, program, lowering),
@@ -2768,6 +3215,13 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
         | TypedExprKind::Sequence(_)
         | TypedExprKind::At { .. }
         | TypedExprKind::Emit { .. }
+        | TypedExprKind::Scheduler
+        | TypedExprKind::Schedule { .. }
+        | TypedExprKind::Cancel { .. }
+        | TypedExprKind::Reschedule { .. }
+        | TypedExprKind::Find { .. }
+        | TypedExprKind::Clear { .. }
+        | TypedExprKind::SchedulerEvents { .. }
         | TypedExprKind::OptionSome(_)
         | TypedExprKind::OptionNone => lower_structured_expression(value, program, lowering),
         TypedExprKind::Identifier { .. }
@@ -2782,6 +3236,7 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
                     | Type::Seq(_)
                     | Type::Store(_)
                     | Type::Events(_)
+                    | Type::Scheduler(_)
                     | Type::Event(_)
                     | Type::Timed(_)
                     | Type::Option(_)
@@ -2814,6 +3269,7 @@ fn lower_primitive_expr(
         | Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
+        | Type::Scheduler(_)
         | Type::Event(_)
         | Type::Timed(_)
         | Type::Option(_) => {
@@ -3027,6 +3483,13 @@ fn lower_primitive_expr(
         | crate::sema::TypedExprKind::Sequence(_)
         | crate::sema::TypedExprKind::At { .. }
         | crate::sema::TypedExprKind::Emit { .. }
+        | crate::sema::TypedExprKind::Scheduler
+        | crate::sema::TypedExprKind::Schedule { .. }
+        | crate::sema::TypedExprKind::Cancel { .. }
+        | crate::sema::TypedExprKind::Reschedule { .. }
+        | crate::sema::TypedExprKind::Find { .. }
+        | crate::sema::TypedExprKind::Clear { .. }
+        | crate::sema::TypedExprKind::SchedulerEvents { .. }
         | crate::sema::TypedExprKind::OptionSome(_)
         | crate::sema::TypedExprKind::OptionNone => {
             lower_structured_expression(value, program, lowering).into_node()
@@ -3115,6 +3578,7 @@ pub fn lower_modules(
         .expect("typed module output must be lowered")
         .into_node();
 
+    finalize_event_queues(&mut lowering.events);
     let event_memory_bytes = lowering
         .event_memory_bytes
         .checked_add(lowering.control_bytes)
@@ -3183,6 +3647,7 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         .expect("typed output must already be lowered")
         .into_node();
 
+    finalize_event_queues(&mut lowering.events);
     let event_memory_bytes = lowering
         .event_memory_bytes
         .checked_add(lowering.control_bytes)

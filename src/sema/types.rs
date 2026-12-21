@@ -80,6 +80,7 @@ pub enum Type {
     Seq(ContainerTypeId),
     Store(ContainerTypeId),
     Events(ContainerTypeId),
+    Scheduler(ContainerTypeId),
     Event(EventTypeId),
     Timed(TimedTypeId),
     Option(OptionTypeId),
@@ -232,6 +233,15 @@ pub struct EventIntrinsicTypes {
     pub out_of_order: VariantId,
     pub current_overflow: VariantId,
     pub pending_overflow: VariantId,
+    pub mutation_result: TypeId,
+    pub mutation_result_id: FieldId,
+    pub mutation_result_disposition: FieldId,
+    pub mutation_disposition: TypeId,
+    pub mutation_pending: VariantId,
+    pub mutation_current: VariantId,
+    pub mutation_clamped: VariantId,
+    pub mutation_dropped: VariantId,
+    pub mutation_missing: VariantId,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -359,6 +369,13 @@ impl BuiltinId {
     pub const EACH_SEQ: Self = Self(35);
     pub const EACH_EVENTS: Self = Self(36);
     pub const EMIT: Self = Self(37);
+    pub const SCHEDULER: Self = Self(38);
+    pub const SCHEDULE: Self = Self(39);
+    pub const CANCEL: Self = Self(40);
+    pub const RESCHEDULE: Self = Self(41);
+    pub const FIND: Self = Self(42);
+    pub const CLEAR: Self = Self(43);
+    pub const EVENTS: Self = Self(44);
 
     pub const fn index(self) -> usize {
         self.0
@@ -703,6 +720,31 @@ pub enum TypedExprKind {
     Emit {
         output: Box<TypedExpr>,
         payload: Box<TypedExpr>,
+    },
+    Scheduler,
+    Schedule {
+        scheduler: Box<TypedExpr>,
+        at: Box<TypedExpr>,
+        payload: Box<TypedExpr>,
+    },
+    Cancel {
+        scheduler: Box<TypedExpr>,
+        id: Box<TypedExpr>,
+    },
+    Reschedule {
+        scheduler: Box<TypedExpr>,
+        id: Box<TypedExpr>,
+        new_at: Box<TypedExpr>,
+    },
+    Find {
+        scheduler: Box<TypedExpr>,
+        id: Box<TypedExpr>,
+    },
+    Clear {
+        scheduler: Box<TypedExpr>,
+    },
+    SchedulerEvents {
+        scheduler: Box<TypedExpr>,
     },
     OptionSome(Box<TypedExpr>),
     OptionNone,

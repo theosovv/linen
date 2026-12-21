@@ -5,6 +5,7 @@ use super::{SymbolStorage, Type, TypeId};
 pub const MAX_EXACT_FRAME: u64 = (1_u64 << 53) - 1;
 pub const CURSOR_BYTES: usize = 16;
 pub const BATCH_HEADER_BYTES: usize = 24;
+pub const SCHEDULER_HEADER_BYTES: usize = 32;
 pub const REPORT_COUNTER_BYTES: usize = 24;
 pub const REPORT_FIRST_AFFECTED_BYTES: usize = 16;
 pub const TRACE_METADATA_BYTES: usize = 40;
@@ -162,10 +163,16 @@ fn layout_inner(
             let payload = layout_inner(payload, LayoutContext::EventPayload, symbols, visiting)?;
             timed_layout(payload)
         }
+        Type::Event(id) if context == LayoutContext::RuntimeValue => {
+            let payload = symbols.event(id).ok_or(LayoutError::Unsupported)?.payload;
+            let payload = layout_inner(payload, LayoutContext::EventPayload, symbols, visiting)?;
+            event_layout(payload)
+        }
         Type::Parameter(_) => Err(LayoutError::Unresolved),
         Type::Seq(_)
         | Type::Store(_)
         | Type::Events(_)
+        | Type::Scheduler(_)
         | Type::Float
         | Type::Stereo
         | Type::EventId
@@ -194,6 +201,16 @@ pub fn batch_live_bytes(payload: Layout, capacity: u64) -> Result<usize, LayoutE
     capacity
         .checked_mul(event_size)
         .and_then(|bytes| BATCH_HEADER_BYTES.checked_add(bytes))
+        .ok_or(LayoutError::Overflow)
+}
+
+pub fn scheduler_live_bytes(payload: Layout, capacity: u64) -> Result<usize, LayoutError> {
+    let event_size = event_layout(payload)?.size;
+    let capacity = usize::try_from(capacity).map_err(|_| LayoutError::Overflow)?;
+    capacity
+        .checked_mul(event_size)
+        .and_then(|bytes| bytes.checked_mul(2))
+        .and_then(|bytes| SCHEDULER_HEADER_BYTES.checked_add(bytes))
         .ok_or(LayoutError::Overflow)
 }
 

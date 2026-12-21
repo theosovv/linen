@@ -396,3 +396,58 @@ fn spec_4_11_compiled_current_events_have_zero_steady_state_allocations() {
     );
     assert_eq!(measure(|| kernel.reset()), 0);
 }
+
+#[test]
+fn spec_4_11_compiled_scheduler_has_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let sources = ModuleSourceSet::new(
+        "main.ln",
+        "let pending = scheduler<Sig, 3>();\nlet other = scheduler<Sig, 1>();\nlet scheduled = schedule(pending, u64(2), 1.5);\nlet moved = schedule(pending, u64(4), 2.0);\nlet rescheduled = reschedule(pending, moved.id, u64(4));\nlet cancelled = cancel(pending, moved.id);\nlet found: Sig = match find(pending, scheduled.id) {\n  | None => 0.0,\n  | Some(occurrence) => occurrence.payload,\n};\nlet extra = schedule(other, u64(4), 1.0);\nlet removed = clear(other);\nlet current: Sig = fold_events(events(pending), 0.0, (state, occurrence) => state + occurrence.payload);\nlet out = current + found + narrow_u64(removed) + select32(cancelled, 0.0, 1.0);\nrender 0.375ms;",
+    )
+    .unwrap();
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(16),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+}

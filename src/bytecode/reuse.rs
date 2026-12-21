@@ -157,15 +157,21 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             Instruction::FeedbackGroupRead { dst, .. }
             | Instruction::StoreGet { dst, .. }
             | Instruction::SeqGet { dst, .. }
-            | Instruction::EventRead { dst, .. } => {
+            | Instruction::EventRead { dst, .. }
+            | Instruction::EventResultPayload { dst, .. } => {
                 define_group_dst(&mut lifetimes, *dst, index);
             }
-            Instruction::Emit { values, .. } => {
+            Instruction::Emit { values, .. } | Instruction::Schedule { values, .. } => {
                 for value in values {
                     read_feedback_operand(&mut lifetimes, *value, index);
                 }
             }
-            Instruction::EventLength { .. } | Instruction::EmitResult { .. } => {}
+            Instruction::EventLength { .. }
+            | Instruction::EmitResult { .. }
+            | Instruction::Cancel { .. }
+            | Instruction::Reschedule { .. }
+            | Instruction::Find { .. }
+            | Instruction::Clear { .. } => {}
             Instruction::SeqWrite { values, .. } => {
                 for value in values {
                     read_feedback_operand(&mut lifetimes, *value, index);
@@ -463,6 +469,25 @@ fn remap_instruction(
                 .iter()
                 .map(|value| feedback_operand(*value))
                 .collect(),
+        },
+        Instruction::Schedule {
+            call,
+            scheduler,
+            at,
+            values,
+        } => Instruction::Schedule {
+            call: *call,
+            scheduler: *scheduler,
+            at: *at,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::EventResultPayload { dst, call, leaf } => Instruction::EventResultPayload {
+            dst: group_dst(*dst),
+            call: *call,
+            leaf: *leaf,
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),

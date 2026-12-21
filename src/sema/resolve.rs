@@ -193,6 +193,7 @@ pub struct SymbolStorage {
     sequences: Vec<ContainerType>,
     stores: Vec<ContainerType>,
     event_batches: Vec<ContainerType>,
+    schedulers: Vec<ContainerType>,
     timed: Vec<TimedType>,
     event_types: Vec<EventType>,
     options: Vec<OptionType>,
@@ -229,6 +230,7 @@ impl SymbolStorage {
             sequences: Vec::new(),
             stores: Vec::new(),
             event_batches: Vec::new(),
+            schedulers: Vec::new(),
             timed: Vec::new(),
             event_types: Vec::new(),
             options: Vec::new(),
@@ -293,6 +295,7 @@ impl SymbolStorage {
             && self.sequences.is_empty()
             && self.stores.is_empty()
             && self.event_batches.is_empty()
+            && self.schedulers.is_empty()
             && self.timed.is_empty()
             && self.event_types.is_empty()
             && self.options.is_empty()
@@ -307,6 +310,7 @@ impl SymbolStorage {
         self.sequences.clear();
         self.stores.clear();
         self.event_batches.clear();
+        self.schedulers.clear();
         self.timed.clear();
         self.event_types.clear();
         self.options.clear();
@@ -357,6 +361,8 @@ impl SymbolStorage {
             "ScheduleResult" => Some(intrinsics.schedule_result),
             "ScheduleDisposition" => Some(intrinsics.schedule_disposition),
             "EventReason" => Some(intrinsics.reason),
+            "MutationResult" => Some(intrinsics.mutation_result),
+            "MutationDisposition" => Some(intrinsics.mutation_disposition),
             _ => None,
         }
     }
@@ -372,8 +378,28 @@ impl SymbolStorage {
             "OutOfOrder" => Some(intrinsics.out_of_order),
             "CurrentOverflow" => Some(intrinsics.current_overflow),
             "PendingOverflow" => Some(intrinsics.pending_overflow),
+            "Missing" => Some(intrinsics.mutation_missing),
             _ => None,
         }
+    }
+
+    pub fn event_intrinsic_variant_for_type(
+        &self,
+        name: &str,
+        expected: Option<Type>,
+    ) -> Option<VariantId> {
+        let intrinsics = self.event_intrinsics?;
+        if expected == Some(Type::Variant(intrinsics.mutation_disposition)) {
+            return match name {
+                "Pending" => Some(intrinsics.mutation_pending),
+                "Current" => Some(intrinsics.mutation_current),
+                "Clamped" => Some(intrinsics.mutation_clamped),
+                "Dropped" => Some(intrinsics.mutation_dropped),
+                "Missing" => Some(intrinsics.mutation_missing),
+                _ => None,
+            };
+        }
+        self.event_intrinsic_variant(name)
     }
 
     pub fn ensure_event_intrinsics(&mut self, span: SourceSpan) -> EventIntrinsicTypes {
@@ -516,6 +542,91 @@ impl SymbolStorage {
         self.get_type_mut(schedule_result)
             .expect("intrinsic result")
             .kind = TypedTypeDeclKind::Record(result_fields.into_iter().collect());
+        let mutation_disposition = self.define_type(TypedTypeDecl {
+            id: TypeId::new(self.type_len()),
+            name: Identifier::new("MutationDisposition", span),
+            kind: TypedTypeDeclKind::Variant(Vec::new()),
+            span,
+        });
+        let mutation_pending = unit_variant!(mutation_disposition, "Pending");
+        let mutation_current = unit_variant!(mutation_disposition, "Current");
+        let mutation_clamped = self.define_variant(TypedVariantDecl {
+            id: VariantId::new(self.variant_len()),
+            parent: mutation_disposition,
+            name: Identifier::new("Clamped", span),
+            fields: Some(vec![
+                self.get_field(clamped_reason)
+                    .expect("intrinsic clamped reason")
+                    .clone(),
+                self.get_field(clamped_original_at)
+                    .expect("intrinsic original at")
+                    .clone(),
+            ]),
+            span,
+        });
+        let mutation_dropped = self.define_variant(TypedVariantDecl {
+            id: VariantId::new(self.variant_len()),
+            parent: mutation_disposition,
+            name: Identifier::new("Dropped", span),
+            fields: Some(vec![
+                self.get_field(dropped_reason)
+                    .expect("intrinsic dropped reason")
+                    .clone(),
+            ]),
+            span,
+        });
+        let mutation_missing = unit_variant!(mutation_disposition, "Missing");
+        let mutation_variants = [
+            mutation_pending,
+            mutation_current,
+            mutation_clamped,
+            mutation_dropped,
+            mutation_missing,
+        ];
+        let declaration = self
+            .get_type(mutation_disposition)
+            .expect("intrinsic mutation disposition declaration");
+        let TypedTypeDeclKind::Variant(declarations) = &declaration.kind else {
+            unreachable!()
+        };
+        let mut declarations = declarations.clone();
+        declarations.extend(mutation_variants.into_iter().map(|id| {
+            self.get_variant(id)
+                .expect("intrinsic mutation disposition variant")
+                .clone()
+        }));
+        self.get_type_mut(mutation_disposition)
+            .expect("intrinsic mutation disposition")
+            .kind = TypedTypeDeclKind::Variant(declarations);
+
+        let mutation_result = self.define_type(TypedTypeDecl {
+            id: TypeId::new(self.type_len()),
+            name: Identifier::new("MutationResult", span),
+            kind: TypedTypeDeclKind::Record(Vec::new()),
+            span,
+        });
+        let mutation_result_id = field!(
+            "id",
+            Type::EventId,
+            TypeAnnotation {
+                kind: TypeName::EventId,
+                span,
+            }
+        );
+        let mutation_result_disposition = field!(
+            "disposition",
+            Type::Variant(mutation_disposition),
+            TypeAnnotation {
+                kind: TypeName::Named(Identifier::new("MutationDisposition", span)),
+                span,
+            }
+        );
+        let mutation_fields = [mutation_result_id, mutation_result_disposition]
+            .map(|id| self.get_field(id).expect("intrinsic result field").clone());
+        self.get_type_mut(mutation_result)
+            .expect("intrinsic mutation result")
+            .kind = TypedTypeDeclKind::Record(mutation_fields.into_iter().collect());
+
         let intrinsics = EventIntrinsicTypes {
             schedule_result,
             schedule_result_id,
@@ -533,6 +644,15 @@ impl SymbolStorage {
             out_of_order,
             current_overflow,
             pending_overflow,
+            mutation_result,
+            mutation_result_id,
+            mutation_result_disposition,
+            mutation_disposition,
+            mutation_pending,
+            mutation_current,
+            mutation_clamped,
+            mutation_dropped,
+            mutation_missing,
         };
         self.event_intrinsics = Some(intrinsics);
         intrinsics
@@ -548,6 +668,10 @@ impl SymbolStorage {
 
     pub fn intern_events(&mut self, definition: ContainerType) -> ContainerTypeId {
         intern_container(&mut self.event_batches, definition)
+    }
+
+    pub fn intern_scheduler(&mut self, definition: ContainerType) -> ContainerTypeId {
+        intern_container(&mut self.schedulers, definition)
     }
 
     pub fn intern_timed(&mut self, definition: TimedType) -> TimedTypeId {
@@ -594,6 +718,7 @@ impl SymbolStorage {
             Type::Seq(id) => self.sequences.get(id.index()).copied(),
             Type::Store(id) => self.stores.get(id.index()).copied(),
             Type::Events(id) => self.event_batches.get(id.index()).copied(),
+            Type::Scheduler(id) => self.schedulers.get(id.index()).copied(),
             _ => None,
         }
     }

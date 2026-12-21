@@ -421,6 +421,13 @@ fn lower_expr(
         | TypedExprKind::Sequence(_)
         | TypedExprKind::At { .. }
         | TypedExprKind::Emit { .. }
+        | TypedExprKind::Scheduler
+        | TypedExprKind::Schedule { .. }
+        | TypedExprKind::Cancel { .. }
+        | TypedExprKind::Reschedule { .. }
+        | TypedExprKind::Find { .. }
+        | TypedExprKind::Clear { .. }
+        | TypedExprKind::SchedulerEvents { .. }
         | TypedExprKind::OptionSome(_)
         | TypedExprKind::OptionNone
         | TypedExprKind::Match { .. } => {

@@ -10,7 +10,7 @@ use crate::{
         FeedbackGroupField, FeedbackInitial, FeedbackOperand, Instruction, Operand, OutputLayout,
         StoreValueType,
     },
-    event::EventScalarType,
+    event::{EventDirection, EventScalarType},
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -652,19 +652,22 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         | Instruction::SelectWord { dst, .. }
         | Instruction::BoundsCheck { dst, .. }
         | Instruction::EventLength { dst, .. }
-        | Instruction::EmitResult { dst, .. } => Some(GroupOperand::Word(*dst)),
+        | Instruction::EmitResult { dst, .. }
+        | Instruction::Clear { dst, .. } => Some(GroupOperand::Word(*dst)),
         Instruction::ConstPredicate { dst, .. }
         | Instruction::Ensure { dst, .. }
         | Instruction::CompareWide { dst, .. }
         | Instruction::CompareAudio { dst, .. }
         | Instruction::CompareWord { dst, .. }
-        | Instruction::SelectPredicate { dst, .. } => Some(GroupOperand::Predicate(*dst)),
+        | Instruction::SelectPredicate { dst, .. }
+        | Instruction::Cancel { dst, .. } => Some(GroupOperand::Predicate(*dst)),
         Instruction::LazySelect { dst, .. } => Some(*dst),
         Instruction::FeedbackGroupRead { dst, .. }
         | Instruction::FeedbackGroupWrite { dst, .. }
         | Instruction::StoreGet { dst, .. }
         | Instruction::SeqGet { dst, .. }
-        | Instruction::EventRead { dst, .. } => Some(*dst),
+        | Instruction::EventRead { dst, .. }
+        | Instruction::EventResultPayload { dst, .. } => Some(*dst),
         _ => None,
     }
 }
@@ -758,6 +761,7 @@ fn verify_event_instructions(
     instructions: &[Instruction],
     loops: &BTreeMap<usize, usize>,
     emits: &mut BTreeSet<usize>,
+    find_calls: &mut BTreeMap<usize, usize>,
 ) -> Result<(), BytecodeVerifyError> {
     for (instruction, operation) in instructions.iter().enumerate() {
         match operation {
@@ -833,6 +837,115 @@ fn verify_event_instructions(
                     });
                 }
             }
+            Instruction::Schedule {
+                call,
+                scheduler,
+                values,
+                ..
+            } => {
+                let Some(descriptor) = bytecode.events.get(*scheduler) else {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: *scheduler,
+                    });
+                };
+                let Some(payload) = bytecode.emit_payloads.get(*call) else {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || !emits.insert(*call)
+                    || values.len() != payload.len()
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                    || values
+                        .iter()
+                        .zip(payload)
+                        .any(|(value, ty)| feedback_store_type(*value) != event_store_type(*ty))
+                {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+            }
+            Instruction::Cancel { scheduler, .. } | Instruction::Clear { scheduler, .. } => {
+                if bytecode
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: *scheduler,
+                    });
+                }
+            }
+            Instruction::Reschedule {
+                call, scheduler, ..
+            } => {
+                if bytecode
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || bytecode
+                        .emit_payloads
+                        .get(*call)
+                        .is_none_or(|payload| !payload.is_empty())
+                    || !emits.insert(*call)
+                {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+            }
+            Instruction::Find {
+                call, scheduler, ..
+            } => {
+                let Some(descriptor) = bytecode.events.get(*scheduler) else {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: *scheduler,
+                    });
+                };
+                let Some(payload) = bytecode.emit_payloads.get(*call) else {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || !emits.insert(*call)
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+                find_calls.insert(*call, *scheduler);
+            }
+            Instruction::EventResultPayload { dst, call, leaf } => {
+                let Some(scheduler) = find_calls.get(call).copied() else {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                };
+                let expected = bytecode.events[scheduler]
+                    .payload_leaves
+                    .get(*leaf)
+                    .copied()
+                    .map(event_store_type);
+                if expected != group_store_type(*dst) {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+            }
             Instruction::BoundedLoop {
                 control,
                 event,
@@ -873,11 +986,17 @@ fn verify_event_instructions(
                     }
                     None => {}
                 }
-                verify_event_instructions(bytecode, &body.instructions, loops, emits)?;
+                verify_event_instructions(bytecode, &body.instructions, loops, emits, find_calls)?;
             }
             Instruction::RuntimeMatch { arms, .. } => {
                 for arm in arms {
-                    verify_event_instructions(bytecode, &arm.body.instructions, loops, emits)?;
+                    verify_event_instructions(
+                        bytecode,
+                        &arm.body.instructions,
+                        loops,
+                        emits,
+                        find_calls,
+                    )?;
                 }
             }
             Instruction::LazySelect {
@@ -885,8 +1004,20 @@ fn verify_event_instructions(
                 when_false,
                 ..
             } => {
-                verify_event_instructions(bytecode, &when_true.instructions, loops, emits)?;
-                verify_event_instructions(bytecode, &when_false.instructions, loops, emits)?;
+                verify_event_instructions(
+                    bytecode,
+                    &when_true.instructions,
+                    loops,
+                    emits,
+                    find_calls,
+                )?;
+                verify_event_instructions(
+                    bytecode,
+                    &when_false.instructions,
+                    loops,
+                    emits,
+                    find_calls,
+                )?;
             }
             _ => {}
         }
@@ -921,6 +1052,7 @@ fn verify_events(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
         &bytecode.instructions,
         &loops,
         &mut BTreeSet::new(),
+        &mut BTreeMap::new(),
     )
 }
 
@@ -989,7 +1121,11 @@ fn read_only_instruction(instruction: &Instruction) -> bool {
         | Instruction::FeedbackGroupWrite { .. }
         | Instruction::FeedbackGroupCommit { .. }
         | Instruction::StoreSet { .. }
-        | Instruction::Emit { .. } => false,
+        | Instruction::Emit { .. }
+        | Instruction::Schedule { .. }
+        | Instruction::Cancel { .. }
+        | Instruction::Reschedule { .. }
+        | Instruction::Clear { .. } => false,
         Instruction::BoundedLoop {
             body, read_only, ..
         } => *read_only && body.instructions.iter().all(read_only_instruction),
@@ -1757,6 +1893,64 @@ fn verify_with_initializers(
             }
             Instruction::EmitResult { dst, .. } => {
                 check_word_dst(bytecode, instruction_index, *dst)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::Schedule { at, values, .. } => {
+                check_word(bytecode, &word_initialized, instruction_index, *at)?;
+                for value in values {
+                    check_feedback_operand(
+                        bytecode,
+                        FeedbackRegisters {
+                            scalar: &scalar_initialized,
+                            audio: &audio_initialized,
+                            wide: &wide_initialized,
+                            word: &word_initialized,
+                            predicate: &predicate_initialized,
+                        },
+                        instruction_index,
+                        *value,
+                    )?;
+                }
+            }
+            Instruction::Cancel { dst, id, .. } => {
+                check_predicate_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *id)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::Reschedule { id, new_at, .. } => {
+                check_word(bytecode, &word_initialized, instruction_index, *id)?;
+                check_word(bytecode, &word_initialized, instruction_index, *new_at)?;
+            }
+            Instruction::Find { id, .. } => {
+                check_word(bytecode, &word_initialized, instruction_index, *id)?;
+            }
+            Instruction::Clear { dst, .. } => {
+                check_word_dst(bytecode, instruction_index, *dst)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::EventResultPayload { dst, .. } => {
+                check_group_dst(bytecode, instruction_index, *dst)?;
                 initialize_instruction_outputs(
                     instruction,
                     &mut scalar_initialized,

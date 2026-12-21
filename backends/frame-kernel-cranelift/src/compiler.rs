@@ -72,6 +72,15 @@ struct Helpers {
     event_stage_bool: FuncId,
     event_emit: FuncId,
     event_emit_result: FuncId,
+    event_schedule: FuncId,
+    event_cancel: FuncId,
+    event_reschedule: FuncId,
+    event_find: FuncId,
+    event_clear: FuncId,
+    event_result_payload32: FuncId,
+    event_result_payload64: FuncId,
+    event_result_payload_u64: FuncId,
+    event_result_payload_bool: FuncId,
     event_store_mutation: FuncId,
     record_failure: FuncId,
 }
@@ -189,6 +198,32 @@ impl Helpers {
         let event_stage_u64 = &[pointer, types::I64, types::I64, types::I64];
         let event_stage_bool = &[pointer, types::I64, types::I64, types::I8];
         let event_emit = &[pointer, types::I64, types::I64, types::I64, types::I64];
+        let event_schedule = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let event_reschedule = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let event_cancel = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            pointer,
+        ];
+        let event_clear = &[pointer, types::I64, types::I64, types::I64, pointer];
         let event_store_mutation = &[pointer, types::I64, types::I64, types::I64];
         Ok(Self {
             sin32: import(module, "linen_sin32", unary32, Some(types::F32))?,
@@ -273,6 +308,45 @@ impl Helpers {
                 "linen_event_emit_result",
                 event_result,
                 Some(types::I64),
+            )?,
+            event_schedule: import(
+                module,
+                "linen_event_schedule",
+                event_schedule,
+                Some(types::I32),
+            )?,
+            event_cancel: import(module, "linen_event_cancel", event_cancel, Some(types::I32))?,
+            event_reschedule: import(
+                module,
+                "linen_event_reschedule",
+                event_reschedule,
+                Some(types::I32),
+            )?,
+            event_find: import(module, "linen_event_find", event_schedule, Some(types::I32))?,
+            event_clear: import(module, "linen_event_clear", event_clear, Some(types::I32))?,
+            event_result_payload32: import(
+                module,
+                "linen_event_result_payload32",
+                event_result,
+                Some(types::F32),
+            )?,
+            event_result_payload64: import(
+                module,
+                "linen_event_result_payload64",
+                event_result,
+                Some(types::F64),
+            )?,
+            event_result_payload_u64: import(
+                module,
+                "linen_event_result_payload_u64",
+                event_result,
+                Some(types::I64),
+            )?,
+            event_result_payload_bool: import(
+                module,
+                "linen_event_result_payload_bool",
+                event_result,
+                Some(types::I8),
             )?,
             event_store_mutation: import(
                 module,
@@ -916,6 +990,180 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         self.define(dst, value);
     }
 
+    fn compile_schedule(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        scheduler: usize,
+        at: ValueId,
+        values: &[ValueId],
+    ) {
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let call_value = self.word(call as u64);
+            let leaf = self.word(leaf as u64);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.event_stage32,
+                ScalarType::F64 => self.helpers.event_stage64,
+                ScalarType::U64 => self.helpers.event_stage_u64,
+                ScalarType::Bool => self.helpers.event_stage_bool,
+            };
+            let _ = self.call(helper, &[self.context, call_value, leaf, source]);
+        }
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let at = self.use_value(at);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_schedule,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    at,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event schedule helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_cancel(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        scheduler: usize,
+        id: ValueId,
+    ) {
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let operation_value = self.operation(operation);
+        let output = self.builder.ins().stack_addr(
+            self.module.target_config().pointer_type(),
+            self.bool_slot,
+            0,
+        );
+        let status = self
+            .call(
+                self.helpers.event_cancel,
+                &[
+                    self.context,
+                    scheduler,
+                    id,
+                    operation_value,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("event cancel helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+        let value = self.builder.ins().stack_load(
+            self.module.target_config().pointer_type(),
+            types::I8,
+            self.bool_slot,
+            0,
+        );
+        self.define(dst, value);
+    }
+
+    fn compile_reschedule(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+        new_at: ValueId,
+    ) {
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let new_at = self.use_value(new_at);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_reschedule,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    id,
+                    new_at,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event reschedule helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_find(&mut self, operation: OperationId, call: usize, scheduler: usize, id: ValueId) {
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_find,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    id,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event find helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_clear(&mut self, operation: OperationId, dst: ValueId, scheduler: usize) {
+        let scheduler = self.word(scheduler as u64);
+        let operation_value = self.operation(operation);
+        let output = self.builder.ins().stack_addr(
+            self.module.target_config().pointer_type(),
+            self.u64_slot,
+            0,
+        );
+        let status = self
+            .call(
+                self.helpers.event_clear,
+                &[
+                    self.context,
+                    scheduler,
+                    operation_value,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("event clear helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+        let value = self.builder.ins().stack_load(
+            self.module.target_config().pointer_type(),
+            types::I64,
+            self.u64_slot,
+            0,
+        );
+        self.define(dst, value);
+    }
+
+    fn compile_event_result_payload(&mut self, dst: ValueId, call: usize, leaf: usize) {
+        let call = self.word(call as u64);
+        let leaf = self.word(leaf as u64);
+        let helper = match dst.ty() {
+            ScalarType::F32 => self.helpers.event_result_payload32,
+            ScalarType::F64 => self.helpers.event_result_payload64,
+            ScalarType::U64 => self.helpers.event_result_payload_u64,
+            ScalarType::Bool => self.helpers.event_result_payload_bool,
+        };
+        let value = self
+            .call(helper, &[self.context, call, leaf])
+            .expect("event result payload helper returns a value");
+        self.define(dst, value);
+    }
+
     fn compile_store_mutation(
         &mut self,
         operation: OperationId,
@@ -1282,6 +1530,30 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
             } => self.compile_emit(operation, *call, *stream, values),
             KernelOp::EmitResult { dst, call, leaf } => {
                 self.compile_emit_result(*dst, *call, *leaf)
+            }
+            KernelOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => self.compile_schedule(operation, *call, *scheduler, *at, values),
+            KernelOp::Cancel { dst, scheduler, id } => {
+                self.compile_cancel(operation, *dst, *scheduler, *id)
+            }
+            KernelOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => self.compile_reschedule(operation, *call, *scheduler, *id, *new_at),
+            KernelOp::Find {
+                call,
+                scheduler,
+                id,
+            } => self.compile_find(operation, *call, *scheduler, *id),
+            KernelOp::Clear { dst, scheduler } => self.compile_clear(operation, *dst, *scheduler),
+            KernelOp::EventResultPayload { dst, call, leaf } => {
+                self.compile_event_result_payload(*dst, *call, *leaf)
             }
             KernelOp::BoundedLoop {
                 length,
