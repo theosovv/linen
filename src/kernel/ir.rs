@@ -1,5 +1,6 @@
 use crate::{
     bytecode::{BinaryOp, BytecodeSequence, BytecodeStore, MinMaxOp, StateId, UnaryMathOp},
+    event::{EventLoopDescriptor, EventScalarType, EventStreamDescriptor},
     ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
 };
 
@@ -305,6 +306,7 @@ pub enum KernelOp {
         leaf: usize,
     },
     BoundedLoop {
+        control: usize,
         length: ValueId,
         index: ValueId,
         initial: Vec<ValueId>,
@@ -313,6 +315,27 @@ pub enum KernelOp {
         body: BlockId,
         body_outputs: Vec<ValueId>,
         read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        dst: ValueId,
+        stream: usize,
+    },
+    EventRead {
+        dst: ValueId,
+        index: ValueId,
+        control: usize,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<ValueId>,
+    },
+    EmitResult {
+        dst: ValueId,
+        call: usize,
+        leaf: usize,
     },
     RuntimeMatch {
         arms: Vec<KernelMatchArm>,
@@ -373,10 +396,14 @@ impl KernelOp {
             | Self::BoundsCheck { dst, .. }
             | Self::StoreGet { dst, .. }
             | Self::SeqGet { dst, .. }
+            | Self::EventLength { dst, .. }
+            | Self::EventRead { dst, .. }
+            | Self::EmitResult { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
             | Self::StoreSet { .. }
             | Self::SeqWrite { .. }
+            | Self::Emit { .. }
             | Self::BoundedLoop { .. }
             | Self::RuntimeMatch { .. }
             | Self::SetOutput { .. }
@@ -405,6 +432,9 @@ pub struct FrameKernelIr {
     pub states: Vec<StateDescriptor>,
     pub stores: Vec<BytecodeStore>,
     pub sequences: Vec<BytecodeSequence>,
+    pub events: Vec<EventStreamDescriptor>,
+    pub event_loops: Vec<EventLoopDescriptor>,
+    pub emit_payloads: Vec<Vec<EventScalarType>>,
     pub event_memory_bytes: usize,
     pub output: KernelOutput,
     pub source_instruction_count: usize,

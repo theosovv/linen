@@ -3,6 +3,10 @@ use std::{error::Error, fmt, sync::Arc};
 use crate::{
     Diagnostic,
     bytecode::Bytecode,
+    event::{
+        EventConfig, EventConfigError, EventError, EventReport, EventState, EventStreamDescriptor,
+        EventTrace, OfflineEventInput, validate_event_config,
+    },
     ir::{self, Graph},
     sema::TypedProgram,
     vm::{SharedBytecode, Vm, VmConfig, VmConfigError, VmCreateError, VmRuntimeError},
@@ -12,6 +16,27 @@ pub trait EngineExecutor: fmt::Debug + Send {
     fn sample_index(&self) -> u64;
     fn reset(&mut self);
     fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError>;
+
+    fn event_state(&self) -> Option<&EventState> {
+        None
+    }
+
+    fn event_state_mut(&mut self) -> Option<&mut EventState> {
+        None
+    }
+
+    fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), VmRuntimeError> {
+        if input.has_undispatched() {
+            return Err(VmRuntimeError::Event(EventError::UnsupportedExecutor {
+                sample_index: self.sample_index(),
+            }));
+        }
+        self.render_into(output)
+    }
 }
 
 #[derive(Debug)]
@@ -39,6 +64,24 @@ impl Execution<'_> {
         match self {
             Self::Reference(vm) => vm.render_into(output),
             Self::Provided(executor) => executor.render_into(output),
+        }
+    }
+
+    fn event_state(&self) -> Option<&EventState> {
+        match self {
+            Self::Reference(vm) => Some(vm.event_state()),
+            Self::Provided(executor) => executor.event_state(),
+        }
+    }
+
+    fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), VmRuntimeError> {
+        match self {
+            Self::Reference(vm) => vm.render_with_events_into(input, output),
+            Self::Provided(executor) => executor.render_with_events_into(input, output),
         }
     }
 }
@@ -106,6 +149,12 @@ pub struct CompiledProgram {
     pub config: RenderConfig,
 }
 
+impl CompiledProgram {
+    pub const fn bytecode(&self) -> &Bytecode {
+        &self.bytecode
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EngineConfig {
     pub sample_rate: u32,
@@ -163,6 +212,7 @@ pub enum EngineCreateError {
     SampleRateMismatch { program: u32, requested: u32 },
     Diagnostic(Diagnostic),
     VmCreate(VmCreateError),
+    EventConfiguration(EventConfigError),
 }
 
 impl EngineCreateError {
@@ -184,6 +234,7 @@ impl fmt::Display for EngineCreateError {
             ),
             Self::Diagnostic(diagnostic) => diagnostic.fmt(formatter),
             Self::VmCreate(error) => error.fmt(formatter),
+            Self::EventConfiguration(error) => error.fmt(formatter),
         }
     }
 }
@@ -194,6 +245,7 @@ impl Error for EngineCreateError {
             Self::InvalidConfiguration(error) => Some(error),
             Self::Diagnostic(diagnostic) => Some(diagnostic),
             Self::VmCreate(error) => Some(error),
+            Self::EventConfiguration(error) => Some(error),
             Self::SampleRateMismatch { .. } => None,
         }
     }
@@ -217,6 +269,12 @@ impl From<VmCreateError> for EngineCreateError {
     }
 }
 
+impl From<EventConfigError> for EngineCreateError {
+    fn from(error: EventConfigError) -> Self {
+        Self::EventConfiguration(error)
+    }
+}
+
 /// A validated executable whose bytecode cannot be mutated through this handle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutableProgram {
@@ -237,7 +295,15 @@ impl ExecutableProgram {
     }
 
     pub fn create_engine(&self, config: EngineConfig) -> Result<Engine<'_>, EngineCreateError> {
-        Engine::from_compiled(&self.program, config)
+        self.create_engine_with_event_config(config, &EventConfig::default())
+    }
+
+    pub fn create_engine_with_event_config(
+        &self,
+        config: EngineConfig,
+        event_config: &EventConfig,
+    ) -> Result<Engine<'_>, EngineCreateError> {
+        Engine::from_compiled_with_event_config(&self.program, config, event_config)
     }
 
     pub fn create_engine_with_executor(
@@ -245,14 +311,36 @@ impl ExecutableProgram {
         config: EngineConfig,
         executor: Box<dyn EngineExecutor>,
     ) -> Result<Engine<'_>, EngineCreateError> {
-        Engine::from_compiled_with_executor(&self.program, config, executor)
+        self.create_engine_with_executor_and_event_config(config, executor, &EventConfig::default())
+    }
+
+    pub fn create_engine_with_executor_and_event_config(
+        &self,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+        event_config: &EventConfig,
+    ) -> Result<Engine<'_>, EngineCreateError> {
+        Engine::from_compiled_with_executor_and_event_config(
+            &self.program,
+            config,
+            executor,
+            event_config,
+        )
     }
 
     pub fn create_owned_engine(
         self: &Arc<Self>,
         config: EngineConfig,
     ) -> Result<OwnedEngine, EngineCreateError> {
-        OwnedEngine::from_executable(Arc::clone(self), config)
+        self.create_owned_engine_with_event_config(config, &EventConfig::default())
+    }
+
+    pub fn create_owned_engine_with_event_config(
+        self: &Arc<Self>,
+        config: EngineConfig,
+        event_config: &EventConfig,
+    ) -> Result<OwnedEngine, EngineCreateError> {
+        OwnedEngine::from_executable_with_event_config(Arc::clone(self), config, event_config)
     }
 
     pub fn create_owned_engine_with_executor(
@@ -260,7 +348,25 @@ impl ExecutableProgram {
         config: EngineConfig,
         executor: Box<dyn EngineExecutor>,
     ) -> Result<OwnedEngine, EngineCreateError> {
-        OwnedEngine::from_executor(Arc::clone(self), config, executor)
+        self.create_owned_engine_with_executor_and_event_config(
+            config,
+            executor,
+            &EventConfig::default(),
+        )
+    }
+
+    pub fn create_owned_engine_with_executor_and_event_config(
+        self: &Arc<Self>,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+        event_config: &EventConfig,
+    ) -> Result<OwnedEngine, EngineCreateError> {
+        OwnedEngine::from_executor_and_event_config(
+            Arc::clone(self),
+            config,
+            executor,
+            event_config,
+        )
     }
 }
 
@@ -275,8 +381,10 @@ pub type EngineRuntimeError = VmRuntimeError;
 fn validate_engine_config(
     program: &CompiledProgram,
     config: EngineConfig,
+    event_config: &EventConfig,
 ) -> Result<(), EngineCreateError> {
     config.validate()?;
+    validate_event_config(&program.bytecode.events, event_config)?;
     if config.sample_rate != program.config.sample_rate {
         return Err(EngineCreateError::SampleRateMismatch {
             program: program.config.sample_rate,
@@ -284,6 +392,24 @@ fn validate_engine_config(
         });
     }
     ir::verify_delay_budget(&program.ir, config.max_delay_buffer_bytes)?;
+    Ok(())
+}
+
+fn validate_executor_events(
+    program: &CompiledProgram,
+    executor: &dyn EngineExecutor,
+    event_config: &EventConfig,
+) -> Result<(), EngineCreateError> {
+    let custom_config = event_config.max_event_mutations_per_frame != u64::MAX
+        || !event_config.policies.is_empty()
+        || event_config.trace_capacity.is_some();
+    let required = custom_config
+        || !program.bytecode.events.is_empty()
+        || !program.bytecode.emit_payloads.is_empty()
+        || !program.bytecode.event_loops.is_empty();
+    if required && executor.event_state().is_none() {
+        return Err(EventConfigError::UnsupportedExecutor.into());
+    }
     Ok(())
 }
 
@@ -300,8 +426,16 @@ impl<'program> Engine<'program> {
         program: &'program CompiledProgram,
         config: EngineConfig,
     ) -> Result<Self, EngineCreateError> {
-        validate_engine_config(program, config)?;
-        let vm = Vm::new(&program.bytecode, config.into())?;
+        Self::from_compiled_with_event_config(program, config, &EventConfig::default())
+    }
+
+    pub(crate) fn from_compiled_with_event_config(
+        program: &'program CompiledProgram,
+        config: EngineConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, EngineCreateError> {
+        validate_engine_config(program, config, event_config)?;
+        let vm = Vm::new_with_event_config(&program.bytecode, config.into(), event_config)?;
         Ok(Self {
             program,
             execution: Execution::Reference(Box::new(vm)),
@@ -314,7 +448,22 @@ impl<'program> Engine<'program> {
         config: EngineConfig,
         executor: Box<dyn EngineExecutor>,
     ) -> Result<Self, EngineCreateError> {
-        validate_engine_config(program, config)?;
+        Self::from_compiled_with_executor_and_event_config(
+            program,
+            config,
+            executor,
+            &EventConfig::default(),
+        )
+    }
+
+    pub fn from_compiled_with_executor_and_event_config(
+        program: &'program CompiledProgram,
+        config: EngineConfig,
+        executor: Box<dyn EngineExecutor>,
+        event_config: &EventConfig,
+    ) -> Result<Self, EngineCreateError> {
+        validate_engine_config(program, config, event_config)?;
+        validate_executor_events(program, executor.as_ref(), event_config)?;
         Ok(Self {
             program,
             execution: Execution::Provided(executor),
@@ -330,6 +479,22 @@ impl<'program> Engine<'program> {
         self.config
     }
 
+    pub fn event_manifest(&self) -> impl Iterator<Item = &EventStreamDescriptor> {
+        self.program
+            .bytecode()
+            .events
+            .iter()
+            .filter(|descriptor| descriptor.direction != crate::event::EventDirection::Internal)
+    }
+
+    pub fn event_report(&self) -> Option<&EventReport> {
+        self.execution.event_state().map(EventState::report)
+    }
+
+    pub fn event_trace(&self) -> Option<&EventTrace> {
+        self.execution.event_state().map(EventState::trace)
+    }
+
     pub fn sample_index(&self) -> u64 {
         self.execution.sample_index()
     }
@@ -340,6 +505,14 @@ impl<'program> Engine<'program> {
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
         self.execution.render_into(output)
+    }
+
+    pub fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), EngineRuntimeError> {
+        self.execution.render_with_events_into(input, output)
     }
 }
 
@@ -352,12 +525,14 @@ pub struct OwnedEngine {
 }
 
 impl OwnedEngine {
-    fn from_executable(
+    fn from_executable_with_event_config(
         program: Arc<ExecutableProgram>,
         config: EngineConfig,
+        event_config: &EventConfig,
     ) -> Result<Self, EngineCreateError> {
-        validate_engine_config(&program.program, config)?;
-        let vm = Vm::new_owned(Arc::clone(&program), config.into())?;
+        validate_engine_config(&program.program, config, event_config)?;
+        let vm =
+            Vm::new_owned_with_event_config(Arc::clone(&program), config.into(), event_config)?;
         Ok(Self {
             program,
             execution: Execution::Reference(Box::new(vm)),
@@ -365,12 +540,14 @@ impl OwnedEngine {
         })
     }
 
-    fn from_executor(
+    fn from_executor_and_event_config(
         program: Arc<ExecutableProgram>,
         config: EngineConfig,
         executor: Box<dyn EngineExecutor>,
+        event_config: &EventConfig,
     ) -> Result<Self, EngineCreateError> {
-        validate_engine_config(&program.program, config)?;
+        validate_engine_config(&program.program, config, event_config)?;
+        validate_executor_events(&program.program, executor.as_ref(), event_config)?;
         Ok(Self {
             program,
             execution: Execution::Provided(executor),
@@ -386,6 +563,22 @@ impl OwnedEngine {
         self.config
     }
 
+    pub fn event_manifest(&self) -> impl Iterator<Item = &EventStreamDescriptor> {
+        self.program
+            .bytecode()
+            .events
+            .iter()
+            .filter(|descriptor| descriptor.direction != crate::event::EventDirection::Internal)
+    }
+
+    pub fn event_report(&self) -> Option<&EventReport> {
+        self.execution.event_state().map(EventState::report)
+    }
+
+    pub fn event_trace(&self) -> Option<&EventTrace> {
+        self.execution.event_state().map(EventState::trace)
+    }
+
     pub fn sample_index(&self) -> u64 {
         self.execution.sample_index()
     }
@@ -396,5 +589,13 @@ impl OwnedEngine {
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), EngineRuntimeError> {
         self.execution.render_into(output)
+    }
+
+    pub fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), EngineRuntimeError> {
+        self.execution.render_with_events_into(input, output)
     }
 }

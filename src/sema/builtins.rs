@@ -147,7 +147,7 @@ const fn stage7g_builtin(
     }
 }
 
-pub static BUILTINS: [BuiltinDescriptor; 37] = [
+pub static BUILTINS: [BuiltinDescriptor; 38] = [
     BuiltinDescriptor {
         id: BuiltinId::STEREO,
         name: "stereo",
@@ -395,6 +395,7 @@ pub static BUILTINS: [BuiltinDescriptor; 37] = [
     bounded_builtin(BuiltinId::FOLD_EVENTS, "fold_events"),
     bounded_builtin(BuiltinId::EACH_SEQ, "each_seq"),
     bounded_builtin(BuiltinId::EACH_EVENTS, "each_events"),
+    bounded_builtin(BuiltinId::EMIT, "emit"),
 ];
 
 pub fn builtin_descriptor(id: BuiltinId) -> Option<&'static BuiltinDescriptor> {

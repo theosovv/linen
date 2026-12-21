@@ -51,7 +51,7 @@ fn source_for(kind: OscillatorKind, frequency: &str) -> String {
 
 #[test]
 fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
-    assert_eq!(BUILTINS.len(), 37);
+    assert_eq!(BUILTINS.len(), 38);
     let mut names = BTreeSet::new();
     for (index, descriptor) in BUILTINS.iter().enumerate() {
         assert_eq!(descriptor.id.index(), index);
@@ -71,6 +71,7 @@ fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
                     | "fold_events"
                     | "each_seq"
                     | "each_events"
+                    | "emit"
             )
         );
     }
@@ -84,6 +85,7 @@ fn spec_7g6_builtin_inventory_contains_only_general_kernel_primitives() {
         "fold_events",
         "each_seq",
         "each_events",
+        "emit",
     ] {
         assert!(
             names.contains(bounded),
@@ -407,6 +409,7 @@ fn adr_0013_general_phase_ir_codegen_verifiers_and_resources_are_explicit() {
         render_samples: 8,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
         event_memory_bytes: 0,
     };
     verify_ir(&graph, &sources).unwrap();

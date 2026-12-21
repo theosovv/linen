@@ -1,4 +1,7 @@
-use crate::ir::{CompareOp, NodeOrigin, StateGroupId, WordOp};
+use crate::{
+    event::{EventLoopDescriptor, EventScalarType, EventStreamDescriptor},
+    ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ScalarRegister(usize);
@@ -476,6 +479,7 @@ pub enum Instruction {
         leaf: usize,
     },
     BoundedLoop {
+        control: usize,
         length: WordRegister,
         index: WordRegister,
         initial: Vec<FeedbackOperand>,
@@ -483,6 +487,27 @@ pub enum Instruction {
         next: Vec<GroupOperand>,
         body: ControlBlock,
         read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        dst: WordRegister,
+        stream: usize,
+    },
+    EventRead {
+        dst: GroupOperand,
+        index: WordRegister,
+        control: usize,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<FeedbackOperand>,
+    },
+    EmitResult {
+        dst: WordRegister,
+        call: usize,
+        leaf: usize,
     },
     RuntimeMatch {
         arms: Vec<BytecodeMatchArm>,
@@ -512,6 +537,9 @@ pub struct Bytecode {
     pub state_count: usize,
     pub stores: Vec<BytecodeStore>,
     pub sequences: Vec<BytecodeSequence>,
+    pub events: Vec<EventStreamDescriptor>,
+    pub event_loops: Vec<EventLoopDescriptor>,
+    pub emit_payloads: Vec<Vec<EventScalarType>>,
     pub event_memory_bytes: usize,
     pub output: OutputLayout,
     pub debug_origins: Option<Vec<NodeOrigin>>,

@@ -156,9 +156,16 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWordWrite { .. } => {}
             Instruction::FeedbackGroupRead { dst, .. }
             | Instruction::StoreGet { dst, .. }
-            | Instruction::SeqGet { dst, .. } => {
+            | Instruction::SeqGet { dst, .. }
+            | Instruction::EventRead { dst, .. } => {
                 define_group_dst(&mut lifetimes, *dst, index);
             }
+            Instruction::Emit { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
+            }
+            Instruction::EventLength { .. } | Instruction::EmitResult { .. } => {}
             Instruction::SeqWrite { values, .. } => {
                 for value in values {
                     read_feedback_operand(&mut lifetimes, *value, index);
@@ -433,6 +440,29 @@ fn remap_instruction(
             sequence: *sequence,
             index: *index,
             leaf: *leaf,
+        },
+        Instruction::EventRead {
+            dst,
+            index,
+            control,
+            leaf,
+        } => Instruction::EventRead {
+            dst: group_dst(*dst),
+            index: *index,
+            control: *control,
+            leaf: *leaf,
+        },
+        Instruction::Emit {
+            call,
+            stream,
+            values,
+        } => Instruction::Emit {
+            call: *call,
+            stream: *stream,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),

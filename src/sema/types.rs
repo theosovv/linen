@@ -215,6 +215,26 @@ pub struct EventType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EventIntrinsicTypes {
+    pub schedule_result: TypeId,
+    pub schedule_result_id: FieldId,
+    pub schedule_result_disposition: FieldId,
+    pub schedule_disposition: TypeId,
+    pub pending: VariantId,
+    pub current: VariantId,
+    pub clamped: VariantId,
+    pub dropped: VariantId,
+    pub clamped_reason: FieldId,
+    pub clamped_original_at: FieldId,
+    pub dropped_reason: FieldId,
+    pub reason: TypeId,
+    pub late: VariantId,
+    pub out_of_order: VariantId,
+    pub current_overflow: VariantId,
+    pub pending_overflow: VariantId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OptionType {
     pub payload: Type,
 }
@@ -338,6 +358,7 @@ impl BuiltinId {
     pub const FOLD_EVENTS: Self = Self(34);
     pub const EACH_SEQ: Self = Self(35);
     pub const EACH_EVENTS: Self = Self(36);
+    pub const EMIT: Self = Self(37);
 
     pub const fn index(self) -> usize {
         self.0
@@ -677,6 +698,10 @@ pub enum TypedExprKind {
     Sequence(Vec<TypedExpr>),
     At {
         at: Box<TypedExpr>,
+        payload: Box<TypedExpr>,
+    },
+    Emit {
+        output: Box<TypedExpr>,
         payload: Box<TypedExpr>,
     },
     OptionSome(Box<TypedExpr>),

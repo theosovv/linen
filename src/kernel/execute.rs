@@ -1,12 +1,13 @@
 use crate::{
     bytecode::{BinaryOp, MinMaxOp, UnaryMathOp},
+    event::{EventConfig, OfflineEventInput},
     ir::{CompareOp, WordOp},
     vm::{VmConfig, VmRuntimeError},
 };
 
 use super::{
     BlockId, ConversionOp, FrameKernelIr, KernelCreateError, KernelOp, KernelState, OperationId,
-    ScalarValue, StoreOperation, ValueId, verify,
+    ScalarValue, StoreOperation, ValueId, event_to_scalar, scalar_to_event, verify,
 };
 
 #[derive(Clone, Debug)]
@@ -17,8 +18,16 @@ pub struct FrameKernel {
 
 impl FrameKernel {
     pub fn new(ir: &FrameKernelIr, config: VmConfig) -> Result<Self, KernelCreateError> {
+        Self::new_with_event_config(ir, config, &EventConfig::default())
+    }
+
+    pub fn new_with_event_config(
+        ir: &FrameKernelIr,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, KernelCreateError> {
         verify(ir)?;
-        let state = KernelState::new(ir, config)?;
+        let state = KernelState::new_with_event_config(ir, config, event_config)?;
         Ok(Self {
             ir: ir.clone(),
             state,
@@ -26,8 +35,16 @@ impl FrameKernel {
     }
 
     pub fn from_ir(ir: FrameKernelIr, config: VmConfig) -> Result<Self, KernelCreateError> {
+        Self::from_ir_with_event_config(ir, config, &EventConfig::default())
+    }
+
+    pub fn from_ir_with_event_config(
+        ir: FrameKernelIr,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, KernelCreateError> {
         verify(&ir)?;
-        let state = KernelState::new(&ir, config)?;
+        let state = KernelState::new_with_event_config(&ir, config, event_config)?;
         Ok(Self { ir, state })
     }
 
@@ -37,6 +54,14 @@ impl FrameKernel {
 
     pub const fn state(&self) -> &KernelState {
         &self.state
+    }
+
+    pub const fn event_state(&self) -> &crate::event::EventState {
+        self.state.event_state()
+    }
+
+    pub fn event_state_mut(&mut self) -> &mut crate::event::EventState {
+        self.state.event_state_mut()
     }
 
     pub const fn config(&self) -> VmConfig {
@@ -53,9 +78,32 @@ impl FrameKernel {
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), super::KernelRuntimeError> {
         let ir = &self.ir;
-        render_with_state(ir, &mut self.state, output, |state, frame, sample_index| {
-            execute_block(ir, self.ir.entry, state, frame, sample_index)
-        })
+        render_with_state(
+            ir,
+            &mut self.state,
+            output,
+            None,
+            |state, frame, sample_index| {
+                execute_block(ir, self.ir.entry, state, frame, sample_index)
+            },
+        )
+    }
+
+    pub fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), super::KernelRuntimeError> {
+        let ir = &self.ir;
+        render_with_state(
+            ir,
+            &mut self.state,
+            output,
+            Some(input),
+            |state, frame, sample_index| {
+                execute_block(ir, self.ir.entry, state, frame, sample_index)
+            },
+        )
     }
 
     pub fn render_with<F>(
@@ -66,7 +114,19 @@ impl FrameKernel {
     where
         F: FnMut(&mut KernelState, usize, u64) -> Result<(), super::KernelRuntimeError>,
     {
-        render_with_state(&self.ir, &mut self.state, output, execute)
+        render_with_state(&self.ir, &mut self.state, output, None, execute)
+    }
+
+    pub fn render_with_events<F>(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+        execute: F,
+    ) -> Result<(), super::KernelRuntimeError>
+    where
+        F: FnMut(&mut KernelState, usize, u64) -> Result<(), super::KernelRuntimeError>,
+    {
+        render_with_state(&self.ir, &mut self.state, output, Some(input), execute)
     }
 
     pub fn map_runtime_error(&self, error: super::KernelRuntimeError) -> VmRuntimeError {
@@ -78,6 +138,7 @@ fn render_with_state<F>(
     ir: &FrameKernelIr,
     state: &mut KernelState,
     output: &mut [f32],
+    mut input: Option<&mut OfflineEventInput>,
     mut execute: F,
 ) -> Result<(), super::KernelRuntimeError>
 where
@@ -110,16 +171,26 @@ where
     let next_sample_index = block_start
         .checked_add(block_length)
         .ok_or(KernelRuntimeError::SampleIndexOverflow)?;
+    let mut pre_dispatch_failure = false;
     let dispatch = (|| {
         for frame in 0..frames {
+            let sample_index = block_start + frame as u64;
             state.begin_frame();
-            execute(state, frame, block_start + frame as u64)?;
+            if let Err(error) = state.events.begin_frame(input.as_deref_mut(), sample_index) {
+                pre_dispatch_failure = error.pre_dispatch;
+                return Err(super::KernelRuntimeError::Event(error.error));
+            }
+            execute(state, frame, sample_index)?;
+            state.events.commit_frame();
         }
         Ok(())
     })();
     if let Err(error) = dispatch {
-        state.rollback_stores();
-        state.poisoned = true;
+        if !pre_dispatch_failure {
+            state.rollback_stores();
+            state.events.rollback();
+            state.poisoned = true;
+        }
         return Err(error);
     }
     output.copy_from_slice(&state.output[..output.len()]);
@@ -200,6 +271,7 @@ pub fn map_runtime_error(ir: &FrameKernelIr, error: super::KernelRuntimeError) -
             index,
             sample_index,
         },
+        KernelRuntimeError::Event(error) => VmRuntimeError::Event(error),
     }
 }
 
@@ -497,6 +569,10 @@ fn execute_operation(
                     sample_index,
                 });
             }
+            state
+                .events
+                .consume_store_mutation(operation.index(), index, sample_index)
+                .map_err(KernelRuntimeError::Event)?;
             for (leaf, value) in values.iter().enumerate() {
                 let value = state.read_value(*value);
                 state.store_set(
@@ -556,7 +632,40 @@ fn execute_operation(
             )?;
             state.write_value(*dst, value);
         }
+        KernelOp::EventLength { dst, stream } => {
+            let length = state.events.current_len(*stream) as u64;
+            state.write_value(*dst, ScalarValue::U64(length));
+        }
+        KernelOp::EventRead {
+            dst,
+            index,
+            control,
+            leaf,
+        } => {
+            let index = read_u64(state, *index);
+            let value = state.events.loop_read(*control, index, *leaf);
+            state.write_value(*dst, event_to_scalar(value));
+        }
+        KernelOp::Emit {
+            call,
+            stream,
+            values,
+        } => {
+            for (leaf, value) in values.iter().enumerate() {
+                let value = scalar_to_event(state.read_value(*value));
+                state.events.stage_emit_payload(*call, leaf, value);
+            }
+            state
+                .events
+                .emit(*call, *stream, operation.index(), sample_index)
+                .map_err(KernelRuntimeError::Event)?;
+        }
+        KernelOp::EmitResult { dst, call, leaf } => {
+            let value = state.events.emit_result(*call, *leaf);
+            state.write_value(*dst, ScalarValue::U64(value));
+        }
         KernelOp::BoundedLoop {
+            control,
             length,
             index,
             initial,
@@ -564,13 +673,21 @@ fn execute_operation(
             next,
             body,
             body_outputs,
+            event,
             ..
         } => {
             for (initial, accumulator) in initial.iter().zip(accumulators) {
                 let value = state.read_value(*initial);
                 state.write_value(*accumulator, value);
             }
-            let length = read_u64(state, *length);
+            if event.is_some() {
+                state.events.begin_loop(*control);
+            }
+            let length = if event.is_some() {
+                state.events.loop_len(*control) as u64
+            } else {
+                read_u64(state, *length)
+            };
             for iteration in 0..length {
                 state.write_value(*index, ScalarValue::U64(iteration));
                 execute_block(ir, *body, state, frame, sample_index)?;

@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use linen::kernel::FrameKernelIr;
 use linen::module::ModuleSourceSet;
 use linen::vm::VmConfig;
-use linen::{RealtimeCallback, RenderConfig, compile, compile_executable_modules, compile_modules};
+use linen::{
+    EventConfig, EventScalar, OfflineEventInput, QueueId, RealtimeCallback, RenderConfig, compile,
+    compile_executable_modules, compile_modules,
+};
 use linen_frame_kernel_cranelift::{CompiledKernel, create_engine, create_owned_engine};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -332,4 +335,64 @@ fn spec_10_1_stage8b_compiled_pm_render_and_reset_have_zero_allocations() {
 
     exercise(&mut kernel, &mut output);
     assert_eq!(measure(|| exercise(&mut kernel, &mut output)), 0);
+}
+
+#[test]
+fn spec_4_11_compiled_current_events_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let sources = ModuleSourceSet::new(
+        "main.ln",
+        "event input notes: Events<Sig, 2>;\nevent output control: Events<Sig, 3>;\nlet copied = each_events(notes, (occurrence) => emit(control, occurrence.payload));\nlet extra = emit(control, 1.0);\nlet out: Sig = fold_events(control, 0.0, (state, occurrence) => state + occurrence.payload);\nrender 0.375ms;",
+    )
+    .unwrap();
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(6),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::with_capacity(2);
+    input
+        .push(QueueId::new(0), 0, vec![EventScalar::sig(0.5)])
+        .unwrap();
+    input
+        .push(QueueId::new(0), 2, vec![EventScalar::sig(1.5)])
+        .unwrap();
+    let mut block = [0.0; 2];
+    kernel
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    kernel.reset();
+    input.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
 }

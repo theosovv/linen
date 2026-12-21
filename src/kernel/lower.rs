@@ -295,6 +295,8 @@ impl Lower {
         next: &[GroupOperand],
         body: &ControlBlock,
         read_only: bool,
+        control: usize,
+        event: Option<usize>,
     ) -> Result<(), KernelLowerError> {
         let length = registers.word[&length.index()];
         let index_value = self.alloc(ScalarType::U64);
@@ -334,6 +336,7 @@ impl Lower {
             .push(KernelOperation {
                 id: operation,
                 kind: KernelOp::BoundedLoop {
+                    control,
                     length,
                     index: index_value,
                     initial,
@@ -342,6 +345,7 @@ impl Lower {
                     body,
                     body_outputs,
                     read_only,
+                    event,
                 },
             });
         Ok(())
@@ -1170,6 +1174,82 @@ impl Lower {
                     );
                     registers.insert(*dst, destination);
                 }
+                Instruction::EventLength { dst, stream } => {
+                    let destination = self.alloc(ScalarType::U64);
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::EventLength {
+                            dst: destination,
+                            stream: *stream,
+                        },
+                    );
+                    registers.word.insert(dst.index(), destination);
+                }
+                Instruction::EventRead {
+                    dst,
+                    index,
+                    control,
+                    leaf,
+                } => {
+                    let destination = self.alloc(group_operand_type(*dst));
+                    let index = registers.word[&index.index()];
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::EventRead {
+                            dst: destination,
+                            index,
+                            control: *control,
+                            leaf: *leaf,
+                        },
+                    );
+                    registers.insert(*dst, destination);
+                }
+                Instruction::Emit {
+                    call,
+                    stream,
+                    values,
+                } => {
+                    let values = values
+                        .iter()
+                        .map(|value| {
+                            self.feedback_operand(
+                                block,
+                                source_instruction,
+                                origin,
+                                registers,
+                                *value,
+                            )
+                        })
+                        .collect();
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::Emit {
+                            call: *call,
+                            stream: *stream,
+                            values,
+                        },
+                    );
+                }
+                Instruction::EmitResult { dst, call, leaf } => {
+                    let destination = self.alloc(ScalarType::U64);
+                    self.push(
+                        block,
+                        source_instruction,
+                        origin,
+                        KernelOp::EmitResult {
+                            dst: destination,
+                            call: *call,
+                            leaf: *leaf,
+                        },
+                    );
+                    registers.word.insert(dst.index(), destination);
+                }
                 Instruction::BoundedLoop {
                     length,
                     index,
@@ -1178,6 +1258,8 @@ impl Lower {
                     next,
                     body,
                     read_only,
+                    control,
+                    event,
                 } => {
                     self.lower_bounded_loop(
                         block,
@@ -1191,6 +1273,8 @@ impl Lower {
                         next,
                         body,
                         *read_only,
+                        *control,
+                        *event,
                     )?;
                 }
                 Instruction::RuntimeMatch { arms, results } => {
@@ -1481,6 +1565,9 @@ impl FrameKernelIr {
             states,
             stores: bytecode.stores.clone(),
             sequences: bytecode.sequences.clone(),
+            events: bytecode.events.clone(),
+            event_loops: bytecode.event_loops.clone(),
+            emit_payloads: bytecode.emit_payloads.clone(),
             event_memory_bytes: bytecode.event_memory_bytes,
             output,
             source_instruction_count: bytecode.instructions.len() + bytecode.control_source_count,

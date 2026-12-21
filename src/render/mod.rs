@@ -129,6 +129,7 @@ fn map_engine_create_error(error: EngineCreateError) -> RenderError {
         mismatch @ EngineCreateError::SampleRateMismatch { .. } => {
             RenderError::EngineCreate(mismatch)
         }
+        error @ EngineCreateError::EventConfiguration(_) => RenderError::EngineCreate(error),
     }
 }
 
@@ -300,6 +301,27 @@ fn map_vm_runtime_error(
                 ),
             )
             .with_sample_index(sample_index);
+            for call in &origin.inlined_from {
+                diagnostic = diagnostic.with_secondary(DiagnosticLabel::new(
+                    call.call_span,
+                    "inlined from this function call",
+                ));
+            }
+            return RenderError::Diagnostic(diagnostic);
+        }
+        VmRuntimeError::Event(error) => {
+            let Some(instruction) = error.operation() else {
+                return RenderError::VmRuntime(VmRuntimeError::Event(error));
+            };
+            let Some(origin) = program.bytecode.origin(instruction) else {
+                return RenderError::MissingDebugOrigin { instruction };
+            };
+            let mut diagnostic = Diagnostic::error(
+                error.code(),
+                "event operation was rejected",
+                DiagnosticLabel::new(origin.primary, format!("{error:?}")),
+            )
+            .with_sample_index(error.sample_index());
             for call in &origin.inlined_from {
                 diagnostic = diagnostic.with_secondary(DiagnosticLabel::new(
                     call.call_span,

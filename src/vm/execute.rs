@@ -7,6 +7,9 @@ use crate::{
         OutputLayout, StateId, StoreValueType, UnaryMathOp,
     },
     dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
+    event::{
+        EventConfig, EventConfigError, EventError, EventScalar, EventState, OfflineEventInput,
+    },
     ir::{CompareOp, WordOp},
 };
 
@@ -45,6 +48,7 @@ pub struct Vm<'program> {
     store_checkpoint_touched: Vec<bool>,
     sequences: Vec<Vec<StoreValue>>,
     states: Vec<Option<NodeState>>,
+    events: EventState,
     sample_index: u64,
     poisoned: bool,
 }
@@ -57,6 +61,7 @@ pub enum VmCreateError {
     DelayMemoryLimit { requested: usize, limit: usize },
     VmMemoryLimit { requested: usize, limit: usize },
     EventMemoryLimit { requested: usize, limit: usize },
+    EventConfiguration(EventConfigError),
 }
 
 impl fmt::Display for VmCreateError {
@@ -77,6 +82,7 @@ impl fmt::Display for VmCreateError {
                 formatter,
                 "event working memory requires {requested} bytes, exceeding the configured limit {limit}"
             ),
+            Self::EventConfiguration(error) => error.fmt(formatter),
         }
     }
 }
@@ -86,6 +92,7 @@ impl Error for VmCreateError {
         match self {
             Self::InvalidConfiguration(error) => Some(error),
             Self::InvalidBytecode(error) => Some(error),
+            Self::EventConfiguration(error) => Some(error),
             Self::SizeOverflow
             | Self::DelayMemoryLimit { .. }
             | Self::VmMemoryLimit { .. }
@@ -103,6 +110,12 @@ impl From<VmConfigError> for VmCreateError {
 impl From<BytecodeVerifyError> for VmCreateError {
     fn from(error: BytecodeVerifyError) -> Self {
         Self::InvalidBytecode(error)
+    }
+}
+
+impl From<EventConfigError> for VmCreateError {
+    fn from(error: EventConfigError) -> Self {
+        Self::EventConfiguration(error)
     }
 }
 
@@ -149,6 +162,7 @@ pub enum VmRuntimeError {
         index: u64,
         sample_index: u64,
     },
+    Event(EventError),
 }
 
 impl fmt::Display for VmRuntimeError {
@@ -227,6 +241,25 @@ enum GroupValue {
     Predicate(bool),
 }
 
+fn event_group_value(value: EventScalar) -> GroupValue {
+    match value {
+        EventScalar::Sig(value) => GroupValue::Audio(f32::from_bits(value)),
+        EventScalar::Sig64(value) => GroupValue::Wide(f64::from_bits(value)),
+        EventScalar::U64(value) => GroupValue::Word(value),
+        EventScalar::Bool(value) => GroupValue::Predicate(value),
+    }
+}
+
+fn group_event_value(value: GroupValue) -> EventScalar {
+    match value {
+        GroupValue::Scalar(value) => EventScalar::sig(value as f32),
+        GroupValue::Audio(value) => EventScalar::sig(value),
+        GroupValue::Wide(value) => EventScalar::sig64(value),
+        GroupValue::Word(value) => EventScalar::U64(value),
+        GroupValue::Predicate(value) => EventScalar::Bool(value),
+    }
+}
+
 struct LazyRuntime<'a> {
     scalar_registers: &'a mut [f64],
     audio_registers: &'a mut [Vec<f32>],
@@ -247,6 +280,7 @@ struct ExecutionRuntime<'a> {
     store_checkpoint_touched: &'a mut [bool],
     sequences: &'a mut [Vec<StoreValue>],
     states: &'a mut [Option<NodeState>],
+    events: &'a mut EventState,
     config: VmConfig,
 }
 
@@ -518,22 +552,39 @@ fn allocate_sequences(
 }
 
 impl Vm<'static> {
-    pub(crate) fn new_owned<P>(program: Arc<P>, config: VmConfig) -> Result<Self, VmCreateError>
+    pub(crate) fn new_owned_with_event_config<P>(
+        program: Arc<P>,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, VmCreateError>
     where
         P: SharedBytecode + 'static,
     {
-        Self::from_source(BytecodeSource::Shared(program), config)
+        Self::from_source(BytecodeSource::Shared(program), config, event_config)
     }
 }
 
 impl<'program> Vm<'program> {
     pub fn new(program: &'program Bytecode, config: VmConfig) -> Result<Self, VmCreateError> {
-        Self::from_source(BytecodeSource::Borrowed(program), config)
+        Self::from_source(
+            BytecodeSource::Borrowed(program),
+            config,
+            &EventConfig::default(),
+        )
+    }
+
+    pub fn new_with_event_config(
+        program: &'program Bytecode,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, VmCreateError> {
+        Self::from_source(BytecodeSource::Borrowed(program), config, event_config)
     }
 
     fn from_source(
         source: BytecodeSource<'program>,
         config: VmConfig,
+        event_config: &EventConfig,
     ) -> Result<Self, VmCreateError> {
         config.validate()?;
         let program = source.get();
@@ -713,6 +764,12 @@ impl<'program> Vm<'program> {
                     .collect()
             })
             .collect();
+        let events = EventState::new(
+            &program.events,
+            &program.emit_payloads,
+            &program.event_loops,
+            event_config,
+        )?;
 
         Ok(Self {
             program: source,
@@ -727,6 +784,7 @@ impl<'program> Vm<'program> {
             stores,
             sequences,
             states,
+            events,
             sample_index: 0,
             poisoned: false,
         })
@@ -742,6 +800,14 @@ impl<'program> Vm<'program> {
 
     pub const fn sample_index(&self) -> u64 {
         self.sample_index
+    }
+
+    pub const fn event_state(&self) -> &EventState {
+        &self.events
+    }
+
+    pub fn event_state_mut(&mut self) -> &mut EventState {
+        &mut self.events
     }
 
     pub fn reset(&mut self) {
@@ -780,6 +846,7 @@ impl<'program> Vm<'program> {
         for value in self.sequences.iter_mut().flatten() {
             value.zeroed();
         }
+        self.events.reset();
         self.sample_index = 0;
         self.poisoned = false;
     }
@@ -1474,6 +1541,10 @@ impl<'program> Vm<'program> {
                         sample_index,
                     });
                 }
+                runtime
+                    .events
+                    .consume_store_mutation(instruction_index, index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
                 let base = index as usize * descriptor.leaves_per_element;
                 for (leaf, value) in values.iter().enumerate() {
                     let value = execution_feedback_read(runtime, *value, sample_offset);
@@ -1756,7 +1827,42 @@ impl<'program> Vm<'program> {
                 let value = store_group_value(runtime.sequences[*sequence][position]);
                 execution_group_write(runtime, *dst, sample_offset, value);
             }
+            Instruction::EventLength { dst, stream } => {
+                runtime.word_registers[dst.index()][sample_offset] =
+                    runtime.events.current_len(*stream) as u64;
+            }
+            Instruction::EventRead {
+                dst,
+                index,
+                control,
+                leaf,
+            } => {
+                let loop_index = runtime.word_registers[index.index()][sample_offset];
+                let value = runtime.events.loop_read(*control, loop_index, *leaf);
+                execution_group_write(runtime, *dst, sample_offset, event_group_value(value));
+            }
+            Instruction::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                for (leaf, value) in values.iter().enumerate() {
+                    let value = execution_feedback_read(runtime, *value, sample_offset);
+                    runtime
+                        .events
+                        .stage_emit_payload(*call, leaf, group_event_value(value));
+                }
+                runtime
+                    .events
+                    .emit(*call, *stream, instruction_index, sample_index)
+                    .map_err(VmRuntimeError::Event)?;
+            }
+            Instruction::EmitResult { dst, call, leaf } => {
+                runtime.word_registers[dst.index()][sample_offset] =
+                    runtime.events.emit_result(*call, *leaf);
+            }
             Instruction::BoundedLoop {
+                control,
                 length,
                 index,
                 initial,
@@ -1764,12 +1870,20 @@ impl<'program> Vm<'program> {
                 next,
                 body,
                 read_only: _,
+                event,
             } => {
                 for (initial, accumulator) in initial.iter().zip(accumulators) {
                     let value = execution_feedback_read(runtime, *initial, sample_offset);
                     execution_group_write(runtime, *accumulator, sample_offset, value);
                 }
-                let length = runtime.word_registers[length.index()][sample_offset];
+                if event.is_some() {
+                    runtime.events.begin_loop(*control);
+                }
+                let length = if event.is_some() {
+                    runtime.events.loop_len(*control) as u64
+                } else {
+                    runtime.word_registers[length.index()][sample_offset]
+                };
                 for iteration in 0..length {
                     runtime.word_registers[index.index()][sample_offset] = iteration;
                     Self::execute_control_block(
@@ -1847,6 +1961,22 @@ impl<'program> Vm<'program> {
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), VmRuntimeError> {
+        self.render_internal(output, None)
+    }
+
+    pub fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), VmRuntimeError> {
+        self.render_internal(output, Some(input))
+    }
+
+    fn render_internal(
+        &mut self,
+        output: &mut [f32],
+        mut input: Option<&mut OfflineEventInput>,
+    ) -> Result<(), VmRuntimeError> {
         if self.poisoned {
             return Err(VmRuntimeError::Poisoned);
         }
@@ -1876,10 +2006,15 @@ impl<'program> Vm<'program> {
             .checked_add(block_length)
             .ok_or(VmRuntimeError::SampleIndexOverflow)?;
 
+        let mut pre_dispatch_failure = false;
         let dispatch = (|| -> Result<(), VmRuntimeError> {
             for sample_offset in 0..frames {
                 let sample_index = block_start + sample_offset as u64;
                 self.store_checkpoint_touched.fill(false);
+                if let Err(error) = self.events.begin_frame(input.as_deref_mut(), sample_index) {
+                    pre_dispatch_failure = error.pre_dispatch;
+                    return Err(VmRuntimeError::Event(error.error));
+                }
 
                 let mut runtime = ExecutionRuntime {
                     scalar_registers: &mut self.scalar_registers,
@@ -1892,6 +2027,7 @@ impl<'program> Vm<'program> {
                     store_checkpoint_touched: &mut self.store_checkpoint_touched,
                     sequences: &mut self.sequences,
                     states: &mut self.states,
+                    events: &mut self.events,
                     config: self.config,
                 };
                 for instruction_index in 0..program.instructions.len() {
@@ -1904,17 +2040,21 @@ impl<'program> Vm<'program> {
                         sample_index,
                     )?;
                 }
+                self.events.commit_frame();
             }
             Ok(())
         })();
         if let Err(error) = dispatch {
-            for (store, touched) in self.store_checkpoint_touched.iter().copied().enumerate() {
-                if touched {
-                    self.stores[store].clone_from_slice(&self.store_checkpoints[store]);
+            if !pre_dispatch_failure {
+                for (store, touched) in self.store_checkpoint_touched.iter().copied().enumerate() {
+                    if touched {
+                        self.stores[store].clone_from_slice(&self.store_checkpoints[store]);
+                    }
                 }
+                self.store_checkpoint_touched.fill(false);
+                self.events.rollback();
+                self.poisoned = true;
             }
-            self.store_checkpoint_touched.fill(false);
-            self.poisoned = true;
             return Err(error);
         }
 

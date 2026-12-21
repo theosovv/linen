@@ -13,5 +13,6 @@ pub use ir::{
 pub use lower::KernelLowerError;
 pub use state::{
     KernelCreateError, KernelMemoryRequirements, KernelRuntimeError, KernelState, StoreOperation,
+    event_to_scalar, scalar_to_event,
 };
 pub use verify::{KernelVerifyError, resources, verify, verify_origins};

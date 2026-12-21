@@ -308,7 +308,16 @@ fn spec_4_11_event_declarations_have_deterministic_ids_and_checked_memory() {
     assert_eq!(events[0].id.index(), 0);
     assert_eq!(events[1].id.index(), 1);
     assert_eq!(events[2].id.index(), 2);
-    assert_eq!(program.ir.event_memory_bytes, 168);
+    assert_eq!(
+        program.ir.event_memory_bytes,
+        2 * (24 + 2 * 32)
+            + 2 * 16
+            + 2 * 24
+            + 2 * (24 + 32)
+            + 2 * 16
+            + 2 * (16 + 3 * 4 * 24)
+            + 2 * 40
+    );
     assert!(matches!(
         program.ir.nodes.last().map(|node| &node.op),
         Some(NodeOp::LiftFloatToSig(_))
@@ -579,5 +588,8 @@ fn spec_4_11_large_zero_sized_event_capacity_uses_checked_u64_arithmetic() {
     let program = compile(&format!(
         "type Empty = {{}};\nevent stream empty: Events<Empty, {capacity}>;\nlet out = 0.0;\nrender 0.125ms;"
     ));
-    assert_eq!(program.ir.event_memory_bytes, 24 + 24 * capacity as usize);
+    assert_eq!(
+        program.ir.event_memory_bytes,
+        2 * (24 + 24 * capacity as usize) + 2 * 16 + 2 * (16 + 4 * 24) + 2 * 40
+    );
 }

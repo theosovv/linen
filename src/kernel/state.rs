@@ -3,6 +3,7 @@ use std::{error::Error, fmt};
 use crate::{
     bytecode::{BytecodeSequence, FeedbackInitial, StateId, StoreValueType},
     dsp::{Delay, Feedback, Phase, WideFeedback, WordFeedback},
+    event::{EventConfig, EventConfigError, EventError, EventScalar, EventState},
     ir::StateGroupId,
     vm::{VmConfig, VmConfigError},
 };
@@ -20,6 +21,7 @@ pub enum KernelCreateError {
     DelayMemoryLimit { requested: usize, limit: usize },
     KernelMemoryLimit { requested: usize, limit: usize },
     EventMemoryLimit { requested: usize, limit: usize },
+    EventConfiguration(EventConfigError),
 }
 
 impl fmt::Display for KernelCreateError {
@@ -40,6 +42,7 @@ impl fmt::Display for KernelCreateError {
                 formatter,
                 "event working memory requires {requested} bytes, exceeding the configured limit {limit}"
             ),
+            Self::EventConfiguration(error) => error.fmt(formatter),
         }
     }
 }
@@ -49,6 +52,7 @@ impl Error for KernelCreateError {
         match self {
             Self::InvalidConfiguration(error) => Some(error),
             Self::InvalidKernel(error) => Some(error),
+            Self::EventConfiguration(error) => Some(error),
             Self::SizeOverflow
             | Self::DelayMemoryLimit { .. }
             | Self::KernelMemoryLimit { .. }
@@ -66,6 +70,12 @@ impl From<VmConfigError> for KernelCreateError {
 impl From<KernelVerifyError> for KernelCreateError {
     fn from(error: KernelVerifyError) -> Self {
         Self::InvalidKernel(error)
+    }
+}
+
+impl From<EventConfigError> for KernelCreateError {
+    fn from(error: EventConfigError) -> Self {
+        Self::EventConfiguration(error)
     }
 }
 
@@ -226,6 +236,7 @@ pub enum KernelRuntimeError {
         index: u64,
         sample_index: u64,
     },
+    Event(EventError),
 }
 
 impl fmt::Display for KernelRuntimeError {
@@ -307,6 +318,7 @@ pub struct KernelState {
     store_checkpoint_touched: Vec<bool>,
     sequences: Vec<Vec<ScalarValue>>,
     groups: Vec<GroupScratch>,
+    pub(super) events: EventState,
     pub(super) output: Vec<f32>,
     pub(super) sample_index: u64,
     pub(super) poisoned: bool,
@@ -314,7 +326,11 @@ pub struct KernelState {
 }
 
 impl KernelState {
-    pub(super) fn new(ir: &FrameKernelIr, config: VmConfig) -> Result<Self, KernelCreateError> {
+    pub(super) fn new_with_event_config(
+        ir: &FrameKernelIr,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, KernelCreateError> {
         let memory = KernelMemoryRequirements::verified(ir, config)?;
         if memory.delay_bytes > config.max_delay_buffer_bytes {
             return Err(KernelCreateError::DelayMemoryLimit {
@@ -398,6 +414,7 @@ impl KernelState {
             .into_iter()
             .map(|group| group.expect("verified groups must be contiguous"))
             .collect();
+        let events = EventState::new(&ir.events, &ir.emit_payloads, &ir.event_loops, event_config)?;
         Ok(Self {
             config,
             f32_values: vec![0.0; ir.value_counts.f32_values],
@@ -411,6 +428,7 @@ impl KernelState {
             stores,
             sequences,
             groups,
+            events,
             output: vec![0.0; config.block_size * ir.output.channels()],
             sample_index: 0,
             poisoned: false,
@@ -428,6 +446,14 @@ impl KernelState {
 
     pub const fn memory(&self) -> KernelMemoryRequirements {
         self.memory
+    }
+
+    pub const fn event_state(&self) -> &EventState {
+        &self.events
+    }
+
+    pub fn event_state_mut(&mut self) -> &mut EventState {
+        &mut self.events
     }
 
     pub fn reset(&mut self) {
@@ -454,6 +480,7 @@ impl KernelState {
         for value in self.sequences.iter_mut().flatten() {
             *value = zero_value(value.ty());
         }
+        self.events.reset();
         self.output.fill(0.0);
         self.sample_index = 0;
         self.poisoned = false;
@@ -765,6 +792,24 @@ fn scalar_from_initial(initial: FeedbackInitial) -> ScalarValue {
     }
 }
 
+pub fn event_to_scalar(value: EventScalar) -> ScalarValue {
+    match value {
+        EventScalar::Sig(value) => ScalarValue::F32(f32::from_bits(value)),
+        EventScalar::Sig64(value) => ScalarValue::F64(f64::from_bits(value)),
+        EventScalar::U64(value) => ScalarValue::U64(value),
+        EventScalar::Bool(value) => ScalarValue::Bool(value),
+    }
+}
+
+pub fn scalar_to_event(value: ScalarValue) -> EventScalar {
+    match value {
+        ScalarValue::F32(value) => EventScalar::sig(value),
+        ScalarValue::F64(value) => EventScalar::sig64(value),
+        ScalarValue::U64(value) => EventScalar::U64(value),
+        ScalarValue::Bool(value) => EventScalar::Bool(value),
+    }
+}
+
 fn zero_value(ty: ScalarType) -> ScalarValue {
     match ty {
         ScalarType::F32 => ScalarValue::F32(0.0),
@@ -788,7 +833,9 @@ mod tests {
             .expect("kernel Store source must compile");
         let ir = FrameKernelIr::lower(&program.bytecode).unwrap();
         let descriptor = ir.stores[0].clone();
-        let mut state = KernelState::new(&ir, VmConfig::default()).unwrap();
+        let mut state =
+            KernelState::new_with_event_config(&ir, VmConfig::default(), &EventConfig::default())
+                .unwrap();
         let operation = OperationId::new(0);
         state.begin_frame();
         state

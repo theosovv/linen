@@ -5,6 +5,10 @@ use super::{SymbolStorage, Type, TypeId};
 pub const MAX_EXACT_FRAME: u64 = (1_u64 << 53) - 1;
 pub const CURSOR_BYTES: usize = 16;
 pub const BATCH_HEADER_BYTES: usize = 24;
+pub const REPORT_COUNTER_BYTES: usize = 24;
+pub const REPORT_FIRST_AFFECTED_BYTES: usize = 16;
+pub const TRACE_METADATA_BYTES: usize = 40;
+pub const EMIT_RESULT_BYTES: usize = 40;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Layout {
@@ -190,5 +194,12 @@ pub fn batch_live_bytes(payload: Layout, capacity: u64) -> Result<usize, LayoutE
     capacity
         .checked_mul(event_size)
         .and_then(|bytes| BATCH_HEADER_BYTES.checked_add(bytes))
+        .ok_or(LayoutError::Overflow)
+}
+
+pub fn report_bytes(queue_reason_entries: usize) -> Result<usize, LayoutError> {
+    queue_reason_entries
+        .checked_mul(REPORT_COUNTER_BYTES)
+        .and_then(|bytes| REPORT_FIRST_AFFECTED_BYTES.checked_add(bytes))
         .ok_or(LayoutError::Overflow)
 }

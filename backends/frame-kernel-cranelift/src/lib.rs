@@ -5,8 +5,12 @@ mod engine;
 mod helpers;
 
 pub use engine::{
-    CreateError, ExecutionBackend, create_cranelift_engine_from_compiled, create_engine,
-    create_engine_with_backend, create_owned_engine, create_owned_engine_with_backend, target,
+    CreateError, ExecutionBackend, create_cranelift_engine_from_compiled,
+    create_cranelift_engine_from_compiled_with_event_config, create_engine,
+    create_engine_with_backend, create_engine_with_backend_and_event_config,
+    create_engine_with_event_config, create_owned_engine, create_owned_engine_with_backend,
+    create_owned_engine_with_backend_and_event_config, create_owned_engine_with_event_config,
+    target,
 };
 
 use std::{error::Error, ffi::c_void, fmt};
@@ -14,6 +18,7 @@ use std::{error::Error, ffi::c_void, fmt};
 use cranelift_codegen::ir::{AbiParam, types};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module, ModuleError, default_libcall_names};
+use linen::event::{EventConfig, EventState, OfflineEventInput};
 use linen::kernel::{
     FrameKernel, FrameKernelIr, KernelCreateError, KernelRuntimeError, KernelState,
     KernelVerifyError, verify,
@@ -168,12 +173,20 @@ impl CompiledProgram {
         self.ir.as_ref().expect("compiled program retains its IR")
     }
 
-    pub fn create(mut self, config: VmConfig) -> Result<CompiledKernel, CompiledError> {
+    pub fn create(self, config: VmConfig) -> Result<CompiledKernel, CompiledError> {
+        self.create_with_event_config(config, &EventConfig::default())
+    }
+
+    pub fn create_with_event_config(
+        mut self,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<CompiledKernel, CompiledError> {
         let ir = self
             .ir
             .take()
             .expect("compiled program can be created once");
-        let kernel = FrameKernel::from_ir(ir, config)?;
+        let kernel = FrameKernel::from_ir_with_event_config(ir, config, event_config)?;
         Ok(CompiledKernel {
             kernel,
             program: self,
@@ -199,7 +212,15 @@ impl fmt::Debug for CompiledKernel {
 
 impl CompiledKernel {
     pub fn new(ir: &FrameKernelIr, config: VmConfig) -> Result<Self, CompiledError> {
-        CompiledProgram::compile(ir)?.create(config)
+        Self::new_with_event_config(ir, config, &EventConfig::default())
+    }
+
+    pub fn new_with_event_config(
+        ir: &FrameKernelIr,
+        config: VmConfig,
+        event_config: &EventConfig,
+    ) -> Result<Self, CompiledError> {
+        CompiledProgram::compile(ir)?.create_with_event_config(config, event_config)
     }
 
     pub fn ir(&self) -> &FrameKernelIr {
@@ -208,6 +229,14 @@ impl CompiledKernel {
 
     pub const fn state(&self) -> &KernelState {
         self.kernel.state()
+    }
+
+    pub const fn event_state(&self) -> &EventState {
+        self.kernel.event_state()
+    }
+
+    pub fn event_state_mut(&mut self) -> &mut EventState {
+        self.kernel.event_state_mut()
     }
 
     pub const fn code_size(&self) -> usize {
@@ -223,26 +252,45 @@ impl CompiledKernel {
     }
 
     pub fn render_into(&mut self, output: &mut [f32]) -> Result<(), KernelRuntimeError> {
+        self.render_internal(None, output)
+    }
+
+    pub fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), KernelRuntimeError> {
+        self.render_internal(Some(input), output)
+    }
+
+    fn render_internal(
+        &mut self,
+        input: Option<&mut OfflineEventInput>,
+        output: &mut [f32],
+    ) -> Result<(), KernelRuntimeError> {
         let code = self.program.code;
         let sample_rate = u64::from(self.kernel.config().sample_rate);
-        self.kernel
-            .render_with(output, |state, frame, sample_index| {
-                let mut context = FrameContext::new(state);
-                let status = unsafe {
-                    code(
-                        &mut context as *mut FrameContext as *mut c_void,
-                        frame as u64,
-                        sample_index,
-                        sample_rate,
-                    )
-                };
-                if status == 0 {
-                    Ok(())
-                } else {
-                    let error = context.error(sample_index);
-                    Err(error)
-                }
-            })
+        let execute = |state: &mut KernelState, frame: usize, sample_index: u64| {
+            let mut context = FrameContext::new(state);
+            let status = unsafe {
+                code(
+                    &mut context as *mut FrameContext as *mut c_void,
+                    frame as u64,
+                    sample_index,
+                    sample_rate,
+                )
+            };
+            if status == 0 {
+                Ok(())
+            } else {
+                let error = context.error(sample_index);
+                Err(error)
+            }
+        };
+        match input {
+            Some(input) => self.kernel.render_with_events(input, output, execute),
+            None => self.kernel.render_with(output, execute),
+        }
     }
 
     pub fn map_runtime_error(&self, error: KernelRuntimeError) -> VmRuntimeError {

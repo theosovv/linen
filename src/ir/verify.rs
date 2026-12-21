@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
+    event::EventScalarType,
     ir::{ControlId, Node, NodeOp, StateGroupId},
 };
 
@@ -70,6 +71,14 @@ pub enum IrVerifyError {
     InvalidControl {
         node: NodeId,
         control: ControlId,
+    },
+    InvalidEvent {
+        node: NodeId,
+        stream: usize,
+    },
+    InvalidEmit {
+        node: NodeId,
+        call: usize,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -140,6 +149,15 @@ fn expect_input(
         });
     }
     Ok(())
+}
+
+fn event_value_type(ty: EventScalarType) -> ValueType {
+    match ty {
+        EventScalarType::Sig => ValueType::Sig,
+        EventScalarType::Sig64 => ValueType::Sig64,
+        EventScalarType::U64 => ValueType::U64,
+        EventScalarType::Bool => ValueType::Bool,
+    }
 }
 
 fn expect_result(node: &Node, expected: ValueType) -> Result<(), IrVerifyError> {
@@ -256,6 +274,12 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             }
         }
         NodeOp::SeqGet { index, .. } => visit(*index),
+        NodeOp::Emit { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::EventLength { .. } | NodeOp::EventRead { .. } | NodeOp::EmitResult { .. } => {}
         NodeOp::BoundedLoop {
             length,
             initial,
@@ -442,6 +466,7 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
         render_samples: graph.render_samples,
         stores,
         sequences: graph.sequences.clone(),
+        events: graph.events.clone(),
         event_memory_bytes: graph.event_memory_bytes,
     })
 }
@@ -472,7 +497,7 @@ pub(crate) fn graph_has_bounded_control(graph: &Graph) -> bool {
 
 #[derive(Clone, Copy)]
 enum ControlKind {
-    Loop(usize),
+    Loop(usize, Option<usize>),
     Match(usize),
 }
 
@@ -485,7 +510,8 @@ fn read_only_region(region: &super::ControlRegion) -> bool {
         | NodeOp::FeedbackGroupRead { .. }
         | NodeOp::FeedbackGroupWrite { .. }
         | NodeOp::FeedbackGroupCommit { .. }
-        | NodeOp::StoreSet { .. } => false,
+        | NodeOp::StoreSet { .. }
+        | NodeOp::Emit { .. } => false,
         NodeOp::BoundedLoop {
             body, read_only, ..
         } => *read_only && read_only_region(body),
@@ -549,12 +575,27 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
             });
         }
     }
+    let mut event_ids = BTreeMap::new();
+    for (stream, descriptor) in graph.events.iter().enumerate() {
+        let valid_capacity = usize::try_from(descriptor.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(descriptor.leaves_per_event()));
+        if valid_capacity.is_none() || event_ids.insert(descriptor.id, stream).is_some() {
+            return Err(IrVerifyError::InvalidEvent {
+                node: graph.output,
+                stream,
+            });
+        }
+    }
     let mut controls = BTreeMap::new();
     for node in &graph.nodes {
         let (control, kind) = match &node.op {
             NodeOp::BoundedLoop {
-                control, initial, ..
-            } => (*control, ControlKind::Loop(initial.len())),
+                control,
+                initial,
+                event,
+                ..
+            } => (*control, ControlKind::Loop(initial.len(), *event)),
             NodeOp::RuntimeMatch { control, arms } => (
                 *control,
                 ControlKind::Match(arms.first().map_or(0, |arm| arm.region.outputs.len())),
@@ -587,6 +628,7 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
         return Err(IrVerifyError::InvalidControl { node, control });
     }
     let mut feedback_writes = Vec::new();
+    let mut emits = BTreeMap::new();
     let mut groups: BTreeMap<StateGroupId, GroupProtocol> = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let expected = NodeId::new(index);
@@ -888,17 +930,37 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 initial,
                 body,
                 read_only,
+                event,
             } => {
                 expect_result(node, ValueType::Unit)?;
                 expect_input(graph, node, *length, ValueType::U64)?;
                 if initial.len() != body.outputs.len()
                     || (*read_only && !read_only_region(body))
-                    || !matches!(controls.get(control), Some(ControlKind::Loop(_)))
+                    || !matches!(controls.get(control), Some(ControlKind::Loop(..)))
                 {
                     return Err(IrVerifyError::InvalidControl {
                         node: node.id,
                         control: *control,
                     });
+                }
+                if let Some(stream) = event {
+                    if !event_ids.values().any(|candidate| candidate == stream) {
+                        return Err(IrVerifyError::InvalidEvent {
+                            node: node.id,
+                            stream: *stream,
+                        });
+                    }
+                    let length_node = graph
+                        .nodes
+                        .get(length.index())
+                        .expect("length input was checked");
+                    if !matches!(length_node.op, NodeOp::EventLength { stream: length_stream } if length_stream == *stream)
+                    {
+                        return Err(IrVerifyError::InvalidEvent {
+                            node: node.id,
+                            stream: *stream,
+                        });
+                    }
                 }
                 for (initial, output) in initial.iter().zip(&body.outputs) {
                     let ty = input_type(graph, node, *initial)?;
@@ -908,9 +970,67 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     input_type(graph, node, *root)?;
                 }
             }
+            NodeOp::EventLength { stream } => {
+                expect_result(node, ValueType::U64)?;
+                if !event_ids.values().any(|candidate| candidate == stream) {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                }
+            }
+            NodeOp::EventRead { control, leaf } => {
+                let Some(ControlKind::Loop(_, Some(stream))) = controls.get(control) else {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                };
+                let descriptor = &graph.events[*stream];
+                let expected = descriptor.leaf_types().nth(*leaf).map(event_value_type);
+                if expected != Some(node.result_type) {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                }
+            }
+            NodeOp::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                let Some(descriptor) = graph.events.get(*stream) else {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                };
+                if values.len() != descriptor.payload_leaves.len()
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(&descriptor.payload_leaves) {
+                    expect_input(graph, node, *value, event_value_type(*ty))?;
+                }
+            }
+            NodeOp::EmitResult { call, leaf } => {
+                expect_result(node, ValueType::U64)?;
+                if *leaf >= crate::event::EVENT_RESULT_LEAVES || !emits.contains_key(call) {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
             NodeOp::LoopIndex { control } => {
                 expect_result(node, ValueType::U64)?;
-                if !matches!(controls.get(control), Some(ControlKind::Loop(_))) {
+                if !matches!(controls.get(control), Some(ControlKind::Loop(..))) {
                     return Err(IrVerifyError::InvalidControl {
                         node: node.id,
                         control: *control,
@@ -921,7 +1041,7 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 if !matches!(
                     node.result_type,
                     ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
-                ) || !matches!(controls.get(control), Some(ControlKind::Loop(count)) if leaf < count)
+                ) || !matches!(controls.get(control), Some(ControlKind::Loop(count, _)) if leaf < count)
                 {
                     return Err(IrVerifyError::InvalidControl {
                         node: node.id,

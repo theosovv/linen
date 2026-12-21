@@ -90,6 +90,9 @@ fn feedback_bytecode(initial: f32) -> Bytecode {
         state_count: 1,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
+        event_loops: Vec::new(),
+        emit_payloads: Vec::new(),
         event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(3)),
         control_source_count: 0,
@@ -131,6 +134,7 @@ fn feedback_graph(span: SourceSpan) -> Graph {
         render_samples: 48,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
         event_memory_bytes: 0,
     }
 }

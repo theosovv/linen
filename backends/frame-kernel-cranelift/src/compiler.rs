@@ -60,6 +60,19 @@ struct Helpers {
     seq_set64: FuncId,
     seq_set_u64: FuncId,
     seq_set_bool: FuncId,
+    event_length: FuncId,
+    event_begin_loop: FuncId,
+    event_read32: FuncId,
+    event_read64: FuncId,
+    event_read_u64: FuncId,
+    event_read_bool: FuncId,
+    event_stage32: FuncId,
+    event_stage64: FuncId,
+    event_stage_u64: FuncId,
+    event_stage_bool: FuncId,
+    event_emit: FuncId,
+    event_emit_result: FuncId,
+    event_store_mutation: FuncId,
     record_failure: FuncId,
 }
 
@@ -168,6 +181,15 @@ impl Helpers {
             types::I8,
             types::I64,
         ];
+        let event_word = &[pointer, types::I64];
+        let event_read = &[pointer, types::I64, types::I64, types::I64];
+        let event_result = &[pointer, types::I64, types::I64];
+        let event_stage32 = &[pointer, types::I64, types::I64, types::F32];
+        let event_stage64 = &[pointer, types::I64, types::I64, types::F64];
+        let event_stage_u64 = &[pointer, types::I64, types::I64, types::I64];
+        let event_stage_bool = &[pointer, types::I64, types::I64, types::I8];
+        let event_emit = &[pointer, types::I64, types::I64, types::I64, types::I64];
+        let event_store_mutation = &[pointer, types::I64, types::I64, types::I64];
         Ok(Self {
             sin32: import(module, "linen_sin32", unary32, Some(types::F32))?,
             cos32: import(module, "linen_cos32", unary32, Some(types::F32))?,
@@ -228,6 +250,34 @@ impl Helpers {
                 module,
                 "linen_seq_set_bool",
                 store_set_bool,
+                Some(types::I32),
+            )?,
+            event_length: import(module, "linen_event_length", event_word, Some(types::I64))?,
+            event_begin_loop: import(
+                module,
+                "linen_event_begin_loop",
+                event_word,
+                Some(types::I64),
+            )?,
+            event_read32: import(module, "linen_event_read32", event_read, Some(types::F32))?,
+            event_read64: import(module, "linen_event_read64", event_read, Some(types::F64))?,
+            event_read_u64: import(module, "linen_event_read_u64", event_read, Some(types::I64))?,
+            event_read_bool: import(module, "linen_event_read_bool", event_read, Some(types::I8))?,
+            event_stage32: import(module, "linen_event_stage32", event_stage32, None)?,
+            event_stage64: import(module, "linen_event_stage64", event_stage64, None)?,
+            event_stage_u64: import(module, "linen_event_stage_u64", event_stage_u64, None)?,
+            event_stage_bool: import(module, "linen_event_stage_bool", event_stage_bool, None)?,
+            event_emit: import(module, "linen_event_emit", event_emit, Some(types::I32))?,
+            event_emit_result: import(
+                module,
+                "linen_event_emit_result",
+                event_result,
+                Some(types::I64),
+            )?,
+            event_store_mutation: import(
+                module,
+                "linen_event_store_mutation",
+                event_store_mutation,
                 Some(types::I32),
             )?,
             record_failure: import(module, "linen_record_failure", failure, None)?,
@@ -666,6 +716,7 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         let leaves_per_element = descriptor.leaves_per_element;
         let index = self.use_value(index);
         self.compile_store_check(operation, store as u64, index, capacity);
+        self.compile_store_mutation(operation, index);
         for (leaf, value) in values.iter().enumerate() {
             let source = self.use_value(*value);
             let helper = match value.ty() {
@@ -795,6 +846,91 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         }
     }
 
+    fn compile_event_length(&mut self, dst: ValueId, stream: usize) {
+        let stream = self.word(stream as u64);
+        let value = self
+            .call(self.helpers.event_length, &[self.context, stream])
+            .expect("event length helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_event_read(&mut self, dst: ValueId, index: ValueId, control: usize, leaf: usize) {
+        let control = self.word(control as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let helper = match dst.ty() {
+            ScalarType::F32 => self.helpers.event_read32,
+            ScalarType::F64 => self.helpers.event_read64,
+            ScalarType::U64 => self.helpers.event_read_u64,
+            ScalarType::Bool => self.helpers.event_read_bool,
+        };
+        let value = self
+            .call(helper, &[self.context, control, index, leaf])
+            .expect("event read helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_emit(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        stream: usize,
+        values: &[ValueId],
+    ) {
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let call_value = self.word(call as u64);
+            let leaf = self.word(leaf as u64);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.event_stage32,
+                ScalarType::F64 => self.helpers.event_stage64,
+                ScalarType::U64 => self.helpers.event_stage_u64,
+                ScalarType::Bool => self.helpers.event_stage_bool,
+            };
+            let _ = self.call(helper, &[self.context, call_value, leaf, source]);
+        }
+        let call = self.word(call as u64);
+        let stream = self.word(stream as u64);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_emit,
+                &[
+                    self.context,
+                    call,
+                    stream,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event emit helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_emit_result(&mut self, dst: ValueId, call: usize, leaf: usize) {
+        let call = self.word(call as u64);
+        let leaf = self.word(leaf as u64);
+        let value = self
+            .call(self.helpers.event_emit_result, &[self.context, call, leaf])
+            .expect("emit result helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_store_mutation(
+        &mut self,
+        operation: OperationId,
+        index: cranelift_codegen::ir::Value,
+    ) {
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_store_mutation,
+                &[self.context, operation_value, index, self.sample_index],
+            )
+            .expect("event store mutation helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compile_bounded_loop(
         &mut self,
@@ -806,8 +942,16 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         next: &[ValueId],
         body: BlockId,
         body_outputs: &[ValueId],
+        control: usize,
+        event: Option<usize>,
     ) {
-        let length = self.use_value(length);
+        let length = if event.is_some() {
+            let control = self.word(control as u64);
+            self.call(self.helpers.event_begin_loop, &[self.context, control])
+                .expect("event begin loop helper returns a length")
+        } else {
+            self.use_value(length)
+        };
         let zero = self.builder.ins().iconst(types::I64, 0);
         self.define(index, zero);
         for (initial, accumulator) in initial.iter().zip(accumulators) {
@@ -1124,6 +1268,21 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 index,
                 leaf,
             } => self.compile_seq_get(operation, *dst, *sequence, *index, *leaf),
+            KernelOp::EventLength { dst, stream } => self.compile_event_length(*dst, *stream),
+            KernelOp::EventRead {
+                dst,
+                index,
+                control,
+                leaf,
+            } => self.compile_event_read(*dst, *index, *control, *leaf),
+            KernelOp::Emit {
+                call,
+                stream,
+                values,
+            } => self.compile_emit(operation, *call, *stream, values),
+            KernelOp::EmitResult { dst, call, leaf } => {
+                self.compile_emit_result(*dst, *call, *leaf)
+            }
             KernelOp::BoundedLoop {
                 length,
                 index,
@@ -1132,6 +1291,8 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 next,
                 body,
                 body_outputs,
+                control,
+                event,
                 ..
             } => self.compile_bounded_loop(
                 operation,
@@ -1142,6 +1303,8 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 next,
                 *body,
                 body_outputs,
+                *control,
+                *event,
             ),
             KernelOp::RuntimeMatch { arms, results } => {
                 self.compile_runtime_match(operation, arms, results)

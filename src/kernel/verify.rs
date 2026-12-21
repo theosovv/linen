@@ -7,6 +7,7 @@ use std::{
 use crate::{
     SourceMap, SourceSpan,
     bytecode::{BinaryOp, FeedbackInitial, StateId, StoreValueType, UnaryMathOp},
+    event::EventScalarType,
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -16,6 +17,15 @@ use super::{
 };
 
 const MAX_LAZY_DEPTH: usize = 128;
+
+fn event_scalar_type(ty: EventScalarType) -> ScalarType {
+    match ty {
+        EventScalarType::Sig => ScalarType::F32,
+        EventScalarType::Sig64 => ScalarType::F64,
+        EventScalarType::U64 => ScalarType::U64,
+        EventScalarType::Bool => ScalarType::Bool,
+    }
+}
 
 fn store_scalar_type(ty: StoreValueType) -> ScalarType {
     match ty {
@@ -90,6 +100,14 @@ pub enum KernelVerifyError {
     InvalidControlFlow {
         operation: OperationId,
     },
+    InvalidEvent {
+        operation: OperationId,
+        stream: usize,
+    },
+    InvalidEmit {
+        operation: OperationId,
+        call: usize,
+    },
     LazyDepthLimit,
     InvalidLazyBlock {
         operation: OperationId,
@@ -156,6 +174,8 @@ struct Verifier<'a> {
     visited: BTreeSet<usize>,
     states: Vec<StateProtocol>,
     groups: BTreeMap<StateGroupId, GroupProtocol>,
+    event_loops: BTreeMap<usize, usize>,
+    emits: BTreeSet<usize>,
     expected_operation: usize,
     outputs: usize,
 }
@@ -173,7 +193,8 @@ impl<'a> Verifier<'a> {
                 | KernelOp::FeedbackGroupRead { .. }
                 | KernelOp::FeedbackGroupWrite { .. }
                 | KernelOp::FeedbackGroupCommit { .. }
-                | KernelOp::StoreSet { .. } => false,
+                | KernelOp::StoreSet { .. }
+                | KernelOp::Emit { .. } => false,
                 KernelOp::BoundedLoop {
                     body, read_only, ..
                 } => *read_only && self.block_read_only(*body),
@@ -191,6 +212,13 @@ impl<'a> Verifier<'a> {
             visited: BTreeSet::new(),
             states: vec![StateProtocol::default(); kernel.states.len()],
             groups: BTreeMap::new(),
+            event_loops: kernel
+                .event_loops
+                .iter()
+                .enumerate()
+                .map(|(index, descriptor)| (descriptor.control, index))
+                .collect(),
+            emits: BTreeSet::new(),
             expected_operation: 0,
             outputs: 0,
         }
@@ -850,6 +878,87 @@ impl<'a> Verifier<'a> {
                 }
                 self.define(scope, operation, *dst, None)?;
             }
+            KernelOp::EventLength { dst, stream } => {
+                if stream >= &self.kernel.events.len() || dst.ty() != ScalarType::U64 {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *stream,
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::EventRead {
+                dst,
+                index,
+                control,
+                leaf,
+            } => {
+                self.check_value(scope, operation, *index, Some(ScalarType::U64))?;
+                let Some(descriptor) = self
+                    .event_loops
+                    .get(control)
+                    .map(|index| &self.kernel.event_loops[*index])
+                else {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: usize::MAX,
+                    });
+                };
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: descriptor.stream,
+                    });
+                };
+                let expected = event_scalar_type(*expected);
+                if dst.ty() != expected {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected,
+                        actual: dst.ty(),
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
+            KernelOp::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                let Some(descriptor) = self.kernel.events.get(*stream) else {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *stream,
+                    });
+                };
+                let Some(payload) = self.kernel.emit_payloads.get(*call) else {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                };
+                if !self.emits.insert(*call)
+                    || values.len() != payload.len()
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(payload) {
+                    self.check_value(scope, operation, *value, Some(event_scalar_type(*ty)))?;
+                }
+            }
+            KernelOp::EmitResult { dst, call, leaf } => {
+                if *leaf >= crate::event::EVENT_RESULT_LEAVES || !self.emits.contains(call) {
+                    return Err(KernelVerifyError::InvalidEmit {
+                        operation,
+                        call: *call,
+                    });
+                }
+                self.define(scope, operation, *dst, None)?;
+            }
             KernelOp::BoundedLoop {
                 length,
                 index,
@@ -859,7 +968,28 @@ impl<'a> Verifier<'a> {
                 body,
                 body_outputs,
                 read_only,
+                control,
+                event,
             } => {
+                match event {
+                    Some(stream)
+                        if self.event_loops.get(control).is_some_and(|index| {
+                            self.kernel.event_loops[*index].stream == *stream
+                        }) => {}
+                    Some(stream) => {
+                        return Err(KernelVerifyError::InvalidEvent {
+                            operation,
+                            stream: *stream,
+                        });
+                    }
+                    None if self.event_loops.contains_key(control) => {
+                        return Err(KernelVerifyError::InvalidEvent {
+                            operation,
+                            stream: usize::MAX,
+                        });
+                    }
+                    None => {}
+                }
                 self.check_value(scope, operation, *length, Some(ScalarType::U64))?;
                 if initial.len() != accumulators.len()
                     || accumulators.len() != next.len()
@@ -1085,7 +1215,35 @@ impl<'a> Verifier<'a> {
     }
 }
 
+fn verify_events(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
+    let mut queues = BTreeSet::new();
+    for descriptor in &kernel.events {
+        if !queues.insert(descriptor.id) {
+            return Err(KernelVerifyError::InvalidEvent {
+                operation: OperationId::new(0),
+                stream: descriptor.id.index(),
+            });
+        }
+    }
+    let mut loops = BTreeMap::new();
+    for descriptor in &kernel.event_loops {
+        let valid_stream = kernel.events.get(descriptor.stream).is_some_and(|stream| {
+            stream.capacity == descriptor.capacity
+                && stream.leaves_per_event() == descriptor.leaves_per_event
+                && stream.leaf_types().collect::<Vec<_>>() == descriptor.leaf_types
+        });
+        if !valid_stream || loops.insert(descriptor.control, ()).is_some() {
+            return Err(KernelVerifyError::InvalidEvent {
+                operation: OperationId::new(0),
+                stream: descriptor.stream,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn verify(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
+    verify_events(kernel)?;
     if kernel.entry.index() >= kernel.blocks.len() {
         return Err(KernelVerifyError::UnknownBlock {
             operation: OperationId::new(0),

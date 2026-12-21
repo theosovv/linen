@@ -13,6 +13,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crate::{
     EngineConfig, EngineCreateError, ErrorCode, ExecutableProgram, OwnedEngine,
     bytecode::{OutputLayout, StateId},
+    event::{EventError, EventPolicy, EventPolicyReason, QueueId},
     vm::{VmCreateError, VmRuntimeError},
 };
 
@@ -29,6 +30,7 @@ const ERROR_ENGINE_INDEX_OVERFLOW: usize = 9;
 const ERROR_ENGINE_VALUE: usize = 10;
 const ERROR_ENGINE_CHECK: usize = 11;
 const ERROR_ENGINE_BOUNDS: usize = 12;
+const ERROR_ENGINE_EVENT: usize = 13;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CallbackError {
@@ -74,6 +76,8 @@ struct SharedCallbackState {
     error_sample: AtomicU64,
     error_third: AtomicU64,
     error_fourth: AtomicU64,
+    error_fifth: AtomicU64,
+    error_sixth: AtomicU64,
     stream_error: Mutex<Option<cpal::Error>>,
 }
 
@@ -85,6 +89,151 @@ impl SharedCallbackState {
             stream_errors: self.stream_errors.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
             underruns: self.underruns.load(Ordering::Relaxed),
+        }
+    }
+
+    fn record_event_error(&self, error: EventError) {
+        let sample_index = error.sample_index();
+        let mut operation = None;
+        let mut queue = None;
+        let mut at = sample_index;
+        let mut id = None;
+        let mut capacity = None;
+        let flags = match error {
+            EventError::Direction {
+                operation: event_operation,
+                queue: event_queue,
+                ..
+            } => {
+                operation = event_operation;
+                queue = Some(event_queue);
+                0
+            }
+            EventError::Payload {
+                queue: event_queue, ..
+            } => {
+                queue = Some(event_queue);
+                1
+            }
+            EventError::Rejected {
+                operation: event_operation,
+                queue: event_queue,
+                reason,
+                policy,
+                at: event_at,
+                id: event_id,
+                capacity: event_capacity,
+                ..
+            } => {
+                operation = event_operation;
+                queue = Some(event_queue);
+                at = event_at;
+                id = event_id;
+                capacity = event_capacity;
+                2 | (reason.tag() << 8)
+                    | ((match policy {
+                        EventPolicy::Reject => 0,
+                        EventPolicy::Clamp => 1,
+                        EventPolicy::Drop => 2,
+                    }) << 12)
+            }
+            EventError::MutationLimit {
+                operation: event_operation,
+                queue: event_queue,
+                at: event_at,
+                ..
+            } => {
+                operation = event_operation;
+                queue = event_queue;
+                at = event_at;
+                3
+            }
+            EventError::IdentityExhausted {
+                operation: event_operation,
+                queue: event_queue,
+                at: event_at,
+                id: event_id,
+                sequence,
+                ..
+            } => {
+                operation = event_operation;
+                queue = Some(event_queue);
+                at = event_at;
+                id = event_id;
+                4 | (u64::from(sequence) << 16)
+            }
+            EventError::UnsupportedExecutor { .. } => 5,
+        };
+        self.error_first
+            .store(operation.unwrap_or(usize::MAX), Ordering::Relaxed);
+        self.error_second
+            .store(queue.map_or(usize::MAX, QueueId::index), Ordering::Relaxed);
+        self.error_third.store(at, Ordering::Relaxed);
+        self.error_fourth
+            .store(id.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.error_fifth
+            .store(capacity.unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.error_sixth.store(flags, Ordering::Relaxed);
+        self.error_sample.store(sample_index, Ordering::Relaxed);
+    }
+
+    fn event_error(&self) -> EventError {
+        let first = self.error_first.load(Ordering::Relaxed);
+        let second = self.error_second.load(Ordering::Relaxed);
+        let sample_index = self.error_sample.load(Ordering::Relaxed);
+        let at = self.error_third.load(Ordering::Relaxed);
+        let id = self.error_fourth.load(Ordering::Relaxed);
+        let capacity = self.error_fifth.load(Ordering::Relaxed);
+        let flags = self.error_sixth.load(Ordering::Relaxed);
+        let operation = (first != usize::MAX).then_some(first);
+        let queue = (second != usize::MAX).then(|| QueueId::new(second as u32));
+        match flags & 0xff {
+            0 => EventError::Direction {
+                operation,
+                queue: queue.expect("direction error queue"),
+                sample_index,
+            },
+            1 => EventError::Payload {
+                queue: queue.expect("payload error queue"),
+                sample_index,
+            },
+            2 => EventError::Rejected {
+                operation,
+                queue: queue.expect("rejection queue"),
+                reason: match (flags >> 8) & 0x0f {
+                    0 => EventPolicyReason::Late,
+                    1 => EventPolicyReason::OutOfOrder,
+                    2 => EventPolicyReason::CurrentOverflow,
+                    3 => EventPolicyReason::PendingOverflow,
+                    _ => panic!("recorded event reason must be valid"),
+                },
+                policy: match (flags >> 12) & 0x0f {
+                    0 => EventPolicy::Reject,
+                    1 => EventPolicy::Clamp,
+                    2 => EventPolicy::Drop,
+                    _ => panic!("recorded event policy must be valid"),
+                },
+                at,
+                id: (id != u64::MAX).then_some(id),
+                capacity: (capacity != u64::MAX).then_some(capacity),
+                sample_index,
+            },
+            3 => EventError::MutationLimit {
+                operation,
+                queue,
+                at,
+                sample_index,
+            },
+            4 => EventError::IdentityExhausted {
+                operation,
+                queue: queue.expect("identity error queue"),
+                at,
+                id: (id != u64::MAX).then_some(id),
+                sequence: (flags >> 16) & 1 != 0,
+                sample_index,
+            },
+            5 => EventError::UnsupportedExecutor { sample_index },
+            _ => panic!("recorded event error kind must be valid"),
         }
     }
 
@@ -174,6 +323,10 @@ impl SharedCallbackState {
                     self.error_fourth.store(index, Ordering::Relaxed);
                     ERROR_ENGINE_BOUNDS
                 }
+                VmRuntimeError::Event(error) => {
+                    self.record_event_error(error);
+                    ERROR_ENGINE_EVENT
+                }
             },
         };
         self.error_kind.store(kind, Ordering::Release);
@@ -236,6 +389,7 @@ impl SharedCallbackState {
                 index: fourth,
                 sample_index,
             }),
+            ERROR_ENGINE_EVENT => CallbackError::Engine(VmRuntimeError::Event(self.event_error())),
             _ => return None,
         };
         Some(error)

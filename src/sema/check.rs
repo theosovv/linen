@@ -207,6 +207,7 @@ pub fn check_modules(
     patterns: PatternLimits,
 ) -> Result<TypedModuleGraph, Diagnostic> {
     symbols.clear();
+    symbols.ensure_event_intrinsics(graph.entry_module().ast.span);
     let order = semantic_order(graph);
     let mut constants = HashMap::new();
     let mut functions = Vec::new();
@@ -548,7 +549,7 @@ fn check_event_declaration(
     let binding = symbols.define(declaration.name.name.clone(), ty, declaration.name.span);
     scopes.define_value(declaration.name.name.clone(), binding);
     Ok(TypedEventDecl {
-        id: symbols.define_stream(),
+        id: symbols.define_event_stream(binding, declaration.direction),
         binding,
         direction: declaration.direction,
         name: declaration.name.clone(),
@@ -700,6 +701,7 @@ pub fn check_program(
     patterns: PatternLimits,
 ) -> Result<TypedProgram, Diagnostic> {
     symbols.clear();
+    symbols.ensure_event_intrinsics(program.span);
     let mut scopes = Scopes::new();
     let mut constants = HashMap::new();
     let mut declared_names = BTreeMap::new();
@@ -755,9 +757,13 @@ fn resolve_named_type(
     symbols: &SymbolStorage,
 ) -> Result<Type, Diagnostic> {
     let id = if identifier.namespace.is_none() {
-        scopes
-            .lookup_type(&identifier.name)
-            .ok_or_else(|| unknown_type(identifier))?
+        if let Some(id) = scopes.lookup_type(&identifier.name) {
+            id
+        } else if let Some(id) = symbols.event_intrinsic_type(&identifier.name) {
+            id
+        } else {
+            return Err(unknown_type(identifier));
+        }
     } else {
         match resolve_qualified(scopes, identifier, false)? {
             ExportedSymbol::Type(id) => id,
@@ -1278,7 +1284,7 @@ fn inference_expected(
         return Ok(None);
     };
     let generic_call = match &expression.kind {
-        ExprKind::Sequence(_) | ExprKind::GenericCall { .. } => true,
+        ExprKind::Sequence(_) | ExprKind::GenericCall { .. } | ExprKind::Match { .. } => true,
         ExprKind::Identifier(identifier) if identifier.name == "None" => true,
         ExprKind::Call { callee, .. }
             if matches!(
@@ -1888,6 +1894,17 @@ fn check_expression_expecting(
             })
         }
         ExprKind::Sequence(elements) => check_sequence(expression, elements, expected, context),
+        ExprKind::Match { scrutinee, arms } => {
+            let mut match_context = CheckContext {
+                scopes: context.scopes,
+                symbols: context.symbols,
+                constants: context.constants,
+                functions: context.functions,
+                evaluator: context.evaluator,
+                values: context.values,
+            };
+            check_match(expression, scrutinee, arms, expected, &mut match_context)
+        }
         ExprKind::Call { callee, arguments } => {
             check_call_expression(expression, callee, &[], arguments, expected, context)
         }
@@ -2072,7 +2089,8 @@ fn check_bounded_builtin(
         | super::BuiltinId::STORE_GET
         | super::BuiltinId::AT
         | super::BuiltinId::EACH_SEQ
-        | super::BuiltinId::EACH_EVENTS => 2,
+        | super::BuiltinId::EACH_EVENTS
+        | super::BuiltinId::EMIT => 2,
         super::BuiltinId::STORE_SET
         | super::BuiltinId::FOLD_SEQ
         | super::BuiltinId::FOLD_EVENTS => 3,
@@ -2208,6 +2226,46 @@ fn check_bounded_builtin(
                     builtin,
                     callee,
                     arguments: vec![store, index, value],
+                },
+            )
+        }
+        super::BuiltinId::EMIT => {
+            let output = check_expression_expecting(&arguments[0], None, context)?;
+            let Type::Events(_) = output.ty else {
+                return Err(Diagnostic::error(
+                    ErrorCode::EventDirectionMismatch,
+                    "emit requires an output or internal event stream",
+                    DiagnosticLabel::new(arguments[0].span, "expected Events<T, N>"),
+                ));
+            };
+            if let TypedExprKind::Identifier { id, .. } = &output.kind
+                && context.symbols.event_stream_direction(*id) == Some(EventDirection::Input)
+            {
+                return Err(Diagnostic::error(
+                    ErrorCode::EventDirectionMismatch,
+                    "cannot emit into an external input stream",
+                    DiagnosticLabel::new(expression.span, "input streams are read-only"),
+                ));
+            }
+            let payload_type = context
+                .symbols
+                .container(output.ty)
+                .expect("interned Events")
+                .element;
+            let payload = check_expression_expecting(&arguments[1], Some(payload_type), context)?;
+            let payload = coerce_to_type(payload, payload_type, None, context.constants)?;
+            validate_runtime_layout(
+                payload.ty,
+                LayoutContext::EventPayload,
+                arguments[1].span,
+                context.symbols,
+            )?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.schedule_result),
+                TypedExprKind::Emit {
+                    output: Box::new(output),
+                    payload: Box::new(payload),
                 },
             )
         }
@@ -2498,6 +2556,7 @@ fn inline_body_is_read_only(
         }
         TypedExprKind::EachSeq { .. }
         | TypedExprKind::EachEvents { .. }
+        | TypedExprKind::Emit { .. }
         | TypedExprKind::Feedback { .. }
         | TypedExprKind::RecordFeedback { .. }
         | TypedExprKind::Step { .. } => false,
@@ -2939,7 +2998,7 @@ fn check_expression(
                 evaluator,
                 values,
             };
-            check_match(expression, scrutinee, arms, &mut context)
+            check_match(expression, scrutinee, arms, None, &mut context)
         }
     }
 }
@@ -2968,6 +3027,9 @@ fn resolve_constructor(
 
     if identifier.namespace.is_none() {
         if let Some(variant) = scopes.lookup_variant(&identifier.name) {
+            return Ok(ConstructorKind::Variant(variant));
+        }
+        if let Some(variant) = symbols.event_intrinsic_variant(&identifier.name) {
             return Ok(ConstructorKind::Variant(variant));
         }
         if let Some(record) = scopes.lookup_type(&identifier.name) {
@@ -3304,6 +3366,7 @@ fn check_match(
     expression: &Expr,
     scrutinee: &Expr,
     arms: &[MatchArm],
+    expected_result: Option<Type>,
     context: &mut CheckContext,
 ) -> Result<TypedExpr, Diagnostic> {
     let scrutinee = check_expression(
@@ -3332,15 +3395,7 @@ fn check_match(
         context.scopes.push_scope();
         let checked = (|| {
             let pattern = check_pattern(&arm.pattern, scrutinee_type, context)?;
-            let body = check_expression(
-                &arm.body,
-                context.scopes,
-                context.symbols,
-                context.constants,
-                context.functions,
-                context.evaluator,
-                context.values,
-            )?;
+            let body = check_expression_expecting(&arm.body, expected_result, context)?;
             Ok(TypedMatchArm {
                 pattern,
                 body,
@@ -3363,7 +3418,7 @@ fn check_match(
     }
 
     let first_span = typed_arms[0].body.span;
-    let mut result_type = typed_arms[0].body.ty;
+    let mut result_type = expected_result.unwrap_or(typed_arms[0].body.ty);
     for arm in &typed_arms[1..] {
         result_type = match (result_type, arm.body.ty) {
             (left, right) if left == right => left,
@@ -4290,8 +4345,25 @@ impl ExpansionEvaluator {
                 if self.known_only {
                     return Ok(None);
                 }
-                if matches!(expression.ty, Type::Events(_)) {
-                    return Ok(Some(EvalValue::runtime()));
+                match expression.ty {
+                    Type::Record(_) | Type::Variant(_) | Type::Option(_) => {
+                        return Ok(Some(EvalValue::RuntimeVariant));
+                    }
+                    Type::Sig
+                    | Type::Sig64
+                    | Type::U64
+                    | Type::Bool
+                    | Type::EventId
+                    | Type::Stereo
+                    | Type::Unit
+                    | Type::Seq(_)
+                    | Type::Store(_)
+                    | Type::Events(_)
+                    | Type::Event(_)
+                    | Type::Timed(_) => {
+                        return Ok(Some(EvalValue::runtime()));
+                    }
+                    Type::Float | Type::Parameter(_) => {}
                 }
 
                 let diagnostic = Diagnostic::error(
@@ -4385,6 +4457,12 @@ impl ExpansionEvaluator {
             TypedExprKind::EachEvents { events, .. } => {
                 self.charge_node()?;
                 self.evaluate_expression(events, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Emit { output, payload } => {
+                self.charge_node()?;
+                self.evaluate_expression(output, constants, functions, values)?;
+                self.evaluate_expression(payload, constants, functions, values)?;
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::FunctionCall {

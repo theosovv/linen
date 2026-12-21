@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
 use linen::bytecode::StateId;
+use linen::event::{EventError, EventScalar};
 use linen::ir::StateGroupId;
 use linen::kernel::{KernelRuntimeError, KernelState, OperationId, ScalarValue, StoreOperation};
 
@@ -17,6 +18,7 @@ pub(crate) struct Failure {
 pub(crate) struct FrameContext {
     pub state: *mut KernelState,
     pub failure: Option<Failure>,
+    pub event_failure: Option<EventError>,
 }
 
 impl FrameContext {
@@ -24,10 +26,14 @@ impl FrameContext {
         Self {
             state,
             failure: None,
+            event_failure: None,
         }
     }
 
     pub fn error(&self, sample_index: u64) -> KernelRuntimeError {
+        if let Some(error) = self.event_failure {
+            return KernelRuntimeError::Event(error);
+        }
         let failure = self.failure.expect("failed frame must record a failure");
         let operation = OperationId::new(failure.operation as usize);
         let state = StateId::new(failure.state as usize);
@@ -684,6 +690,123 @@ unsafe extern "C" fn seq_set_bool(
     }
 }
 
+unsafe extern "C" fn event_length(pointer: *mut c_void, stream: u64) -> u64 {
+    unsafe { state(pointer) }
+        .event_state()
+        .current_len(stream as usize) as u64
+}
+
+unsafe extern "C" fn event_begin_loop(pointer: *mut c_void, control: u64) -> u64 {
+    let state = unsafe { state(pointer) };
+    state.event_state_mut().begin_loop(control as usize);
+    state.event_state().loop_len(control as usize) as u64
+}
+
+macro_rules! event_read_helpers {
+    ($name:ident, $ty:ty, $variant:ident, $convert:path) => {
+        unsafe extern "C" fn $name(
+            pointer: *mut c_void,
+            control: u64,
+            index: u64,
+            leaf: u64,
+        ) -> $ty {
+            match unsafe { state(pointer) }.event_state().loop_read(
+                control as usize,
+                index,
+                leaf as usize,
+            ) {
+                EventScalar::$variant(value) => $convert(value),
+                _ => panic!("verified event read type must match"),
+            }
+        }
+    };
+}
+
+event_read_helpers!(event_read32, f32, Sig, f32::from_bits);
+event_read_helpers!(event_read64, f64, Sig64, f64::from_bits);
+event_read_helpers!(event_read_u64, u64, U64, std::convert::identity);
+
+unsafe extern "C" fn event_read_bool(
+    pointer: *mut c_void,
+    control: u64,
+    index: u64,
+    leaf: u64,
+) -> u8 {
+    match unsafe { state(pointer) }
+        .event_state()
+        .loop_read(control as usize, index, leaf as usize)
+    {
+        EventScalar::Bool(value) => u8::from(value),
+        _ => panic!("verified event read type must match"),
+    }
+}
+
+macro_rules! event_stage_helpers {
+    ($name:ident, $ty:ty, $constructor:path) => {
+        unsafe extern "C" fn $name(pointer: *mut c_void, call: u64, leaf: u64, value: $ty) {
+            unsafe { state(pointer) }
+                .event_state_mut()
+                .stage_emit_payload(call as usize, leaf as usize, $constructor(value));
+        }
+    };
+}
+
+event_stage_helpers!(event_stage32, f32, EventScalar::sig);
+event_stage_helpers!(event_stage64, f64, EventScalar::sig64);
+event_stage_helpers!(event_stage_u64, u64, EventScalar::U64);
+
+unsafe extern "C" fn event_stage_bool(pointer: *mut c_void, call: u64, leaf: u64, value: u8) {
+    unsafe { state(pointer) }
+        .event_state_mut()
+        .stage_emit_payload(call as usize, leaf as usize, EventScalar::Bool(value != 0));
+}
+
+unsafe fn record_event_result(pointer: *mut c_void, result: Result<(), EventError>) -> u32 {
+    if let Err(error) = result {
+        let context = unsafe { self::context(pointer) };
+        if context.event_failure.is_none() {
+            context.event_failure = Some(error);
+        }
+        8
+    } else {
+        0
+    }
+}
+
+unsafe extern "C" fn event_emit(
+    pointer: *mut c_void,
+    call: u64,
+    stream: u64,
+    operation: u64,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }.event_state_mut().emit(
+        call as usize,
+        stream as usize,
+        operation as usize,
+        sample_index,
+    );
+    unsafe { record_event_result(pointer, result) }
+}
+
+unsafe extern "C" fn event_emit_result(pointer: *mut c_void, call: u64, leaf: u64) -> u64 {
+    unsafe { state(pointer) }
+        .event_state()
+        .emit_result(call as usize, leaf as usize)
+}
+
+unsafe extern "C" fn event_store_mutation(
+    pointer: *mut c_void,
+    operation: u64,
+    index: u64,
+    sample_index: u64,
+) -> u32 {
+    let result = unsafe { state(pointer) }
+        .event_state_mut()
+        .consume_store_mutation(operation as usize, index, sample_index);
+    unsafe { record_event_result(pointer, result) }
+}
+
 pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
     builder
         .symbol("linen_sin32", sin32 as *const u8)
@@ -727,5 +850,21 @@ pub(crate) fn register_symbols(builder: &mut cranelift_jit::JITBuilder) {
         .symbol("linen_seq_set64", seq_set64 as *const u8)
         .symbol("linen_seq_set_u64", seq_set_u64 as *const u8)
         .symbol("linen_seq_set_bool", seq_set_bool as *const u8)
+        .symbol("linen_event_length", event_length as *const u8)
+        .symbol("linen_event_begin_loop", event_begin_loop as *const u8)
+        .symbol("linen_event_read32", event_read32 as *const u8)
+        .symbol("linen_event_read64", event_read64 as *const u8)
+        .symbol("linen_event_read_u64", event_read_u64 as *const u8)
+        .symbol("linen_event_read_bool", event_read_bool as *const u8)
+        .symbol("linen_event_stage32", event_stage32 as *const u8)
+        .symbol("linen_event_stage64", event_stage64 as *const u8)
+        .symbol("linen_event_stage_u64", event_stage_u64 as *const u8)
+        .symbol("linen_event_stage_bool", event_stage_bool as *const u8)
+        .symbol("linen_event_emit", event_emit as *const u8)
+        .symbol("linen_event_emit_result", event_emit_result as *const u8)
+        .symbol(
+            "linen_event_store_mutation",
+            event_store_mutation as *const u8,
+        )
         .symbol("linen_record_failure", record_failure as *const u8);
 }

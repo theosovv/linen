@@ -322,6 +322,7 @@ fn spec_5_17_folding_rejects_nonfinite_results_as_constant_candidates() {
             render_samples: 48,
             stores: Vec::new(),
             sequences: Vec::new(),
+            events: Vec::new(),
             event_memory_bytes: 0,
         };
         let folded = constant_fold(&graph, &sources).expect("nonfinite fold control must verify");
@@ -443,6 +444,7 @@ fn spec_5_17_cse_preserves_first_origin_roots_and_signed_zero_identity() {
         render_samples: 48,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
         event_memory_bytes: 0,
     };
     let optimized = common_subexpression_elimination(&graph, &sources).unwrap();

@@ -12,9 +12,9 @@ use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, ExecutableProgram,
-    ModuleCompileError as CompileError, ModuleCompileOutcome, RealtimeCallback, RenderConfig,
-    RenderConfigError, compile_modules, create_vm,
+    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, EventConfig, EventScalar,
+    ExecutableProgram, ModuleCompileError as CompileError, ModuleCompileOutcome, OfflineEventInput,
+    QueueId, RealtimeCallback, RenderConfig, RenderConfigError, compile_modules, create_vm,
 };
 
 fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
@@ -241,6 +241,9 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         state_count: 0,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
+        event_loops: Vec::new(),
+        emit_payloads: Vec::new(),
         event_memory_bytes: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
@@ -882,4 +885,91 @@ fn spec_4_11_bounded_cfg_render_and_reset_have_zero_steady_state_allocations() {
         "bounded CFG safe kernel allocated in steady state"
     );
     measurement.result.expect("bounded CFG kernel render");
+}
+
+#[test]
+fn spec_4_11_current_events_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "event input notes: Events<Sig, 2>;\nevent output control: Events<Sig, 3>;\nlet copied = each_events(notes, (occurrence) => emit(control, occurrence.payload));\nlet extra = emit(control, 1.0);\nlet out: Sig = fold_events(control, 0.0, (state, occurrence) => state + occurrence.payload);\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("current event allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(6),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::with_capacity(2);
+    input
+        .push(QueueId::new(0), 0, vec![EventScalar::sig(0.5)])
+        .unwrap();
+    input
+        .push(QueueId::new(0), 2, vec![EventScalar::sig(1.5)])
+        .unwrap();
+    let mut block = [0.0; 2];
+    engine
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    engine.reset();
+    input.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("current events VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("current events VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    input.reset();
+    kernel
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    kernel.reset();
+    input.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("current events safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("current events safe reset", measurement);
 }

@@ -1,5 +1,6 @@
 use crate::{
     SourceSpan,
+    event::EventStreamDescriptor,
     sema::{FunctionId, ResourceModel, RuntimeCapability},
 };
 
@@ -234,6 +235,23 @@ pub enum NodeOp {
         initial: Vec<NodeId>,
         body: ControlRegion,
         read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        stream: usize,
+    },
+    EventRead {
+        control: ControlId,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<NodeId>,
+    },
+    EmitResult {
+        call: usize,
+        leaf: usize,
     },
     LoopIndex {
         control: ControlId,
@@ -296,9 +314,12 @@ impl NodeOp {
             | Self::PhaseStep(_)
             | Self::Ensure(_)
             | Self::BoundsCheck { .. } => OptimizationClass::Checked,
-            Self::Phase(_) | Self::StoreGet { .. } | Self::SeqGet { .. } => {
-                OptimizationClass::Stateful
-            }
+            Self::Phase(_)
+            | Self::StoreGet { .. }
+            | Self::SeqGet { .. }
+            | Self::EventLength { .. }
+            | Self::EventRead { .. }
+            | Self::EmitResult { .. } => OptimizationClass::Stateful,
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
             }
@@ -310,7 +331,8 @@ impl NodeOp {
             | Self::StoreSet { .. }
             | Self::SeqWrite { .. }
             | Self::BoundedLoop { .. }
-            | Self::RuntimeMatch { .. } => OptimizationClass::StateMutation,
+            | Self::RuntimeMatch { .. }
+            | Self::Emit { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -433,8 +455,12 @@ impl NodeOp {
                 for_result(1, state_bytes)
             }
             Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
-            Self::StoreGet { .. } | Self::SeqGet { .. } => for_result(0, 0),
-            Self::StoreSet { .. } | Self::SeqWrite { .. } => for_result(0, 0),
+            Self::StoreGet { .. }
+            | Self::SeqGet { .. }
+            | Self::EventLength { .. }
+            | Self::EventRead { .. }
+            | Self::EmitResult { .. } => for_result(0, 0),
+            Self::StoreSet { .. } | Self::SeqWrite { .. } | Self::Emit { .. } => for_result(0, 0),
             Self::BoundedLoop { .. } | Self::RuntimeMatch { .. } => for_result(0, 0),
             Self::LoopIndex { .. }
             | Self::LoopAccumulator { .. }
@@ -483,6 +509,7 @@ pub struct Graph {
     pub render_samples: u64,
     pub stores: Vec<StoreDescriptor>,
     pub sequences: Vec<SequenceDescriptor>,
+    pub events: Vec<EventStreamDescriptor>,
     pub event_memory_bytes: usize,
 }
 

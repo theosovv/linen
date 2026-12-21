@@ -7,6 +7,7 @@ use crate::{
         GroupOperand, Instruction, LazyBlock, MinMaxOp, Operand, OutputLayout, PredicateRegister,
         ScalarRegister, StateId, StoreValueType, UnaryMathOp, WideRegister, WordRegister,
     },
+    event::{EventLoopDescriptor, EventScalarType, EventStreamDescriptor},
     ir::{
         ControlId, ControlRegion, Graph, LazyRegion, Node, NodeId, NodeOp, NodeOrigin, Rate,
         ValueType, const_float_value, infer_rates,
@@ -200,6 +201,21 @@ fn lift_audio_requirements(graph: &Graph) -> std::collections::BTreeSet<NodeId> 
         require(graph.output);
     }
     required
+}
+
+fn event_loop_index(graph: &Graph, control: &ControlId, codegen: &Codegen) -> WordRegister {
+    if let Some(index) = codegen.loop_indexes.get(control) {
+        return *index;
+    }
+    let node = graph
+        .nodes
+        .iter()
+        .find(|node| matches!(node.op, NodeOp::LoopIndex { control: candidate } if candidate == *control))
+        .expect("event read must belong to its loop");
+    match codegen.registers[&node.id] {
+        ValueRegisters::Word(register) => register,
+        _ => panic!("event loop index must have a word register"),
+    }
 }
 
 fn generate(
@@ -599,6 +615,7 @@ fn generate(
                 initial,
                 body,
                 read_only,
+                event,
             } => generate_bounded_loop(
                 graph,
                 *control,
@@ -606,8 +623,68 @@ fn generate(
                 initial,
                 body,
                 *read_only,
+                *event,
                 &mut codegen,
             ),
+            NodeOp::EventLength { stream } => {
+                let dst = alloc_word(&mut codegen);
+                (
+                    ValueRegisters::Word(dst),
+                    Instruction::EventLength {
+                        dst,
+                        stream: *stream,
+                    },
+                )
+            }
+            NodeOp::EventRead { control, leaf } => {
+                let dst = alloc_group(&mut codegen, node.result_type);
+                (
+                    group_registers(node.result_type, dst),
+                    Instruction::EventRead {
+                        dst,
+                        index: event_loop_index(graph, control, &codegen),
+                        control: control.index(),
+                        leaf: *leaf,
+                    },
+                )
+            }
+            NodeOp::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                let values = values
+                    .iter()
+                    .map(|value| {
+                        let ty = graph
+                            .nodes
+                            .iter()
+                            .find(|candidate| candidate.id == *value)
+                            .expect("emit input belongs to graph")
+                            .result_type;
+                        feedback_operand(ty, codegen.registers[value])
+                    })
+                    .collect();
+                (
+                    ValueRegisters::Unit,
+                    Instruction::Emit {
+                        call: *call,
+                        stream: *stream,
+                        values,
+                    },
+                )
+            }
+            NodeOp::EmitResult { call, leaf } => {
+                let dst = alloc_word(&mut codegen);
+                (
+                    ValueRegisters::Word(dst),
+                    Instruction::EmitResult {
+                        dst,
+                        call: *call,
+                        leaf: *leaf,
+                    },
+                )
+            }
             NodeOp::RuntimeMatch { control, arms } => {
                 generate_runtime_match(graph, *control, arms, &mut codegen)
             }
@@ -621,6 +698,7 @@ fn generate(
 
     let output_value = codegen.registers[&graph.output];
     if !emit_output {
+        let (event_loops, emit_payloads) = event_metadata(&codegen.instructions, &graph.events);
         let bytecode = Bytecode {
             instructions: codegen.instructions,
             scalar_register_count: codegen.scalar_register_count,
@@ -631,6 +709,9 @@ fn generate(
             state_count: codegen.state_count,
             stores: bytecode_stores(graph),
             sequences: bytecode_sequences(graph),
+            events: graph.events.clone(),
+            event_loops,
+            emit_payloads,
             event_memory_bytes: graph.event_memory_bytes,
             output: OutputLayout::Mono(AudioRegister::new(0)),
             debug_origins: Some(codegen.debug_origins),
@@ -665,6 +746,7 @@ fn generate(
 
     codegen.instructions.push(output_instruction);
     codegen.debug_origins.push(output_origin);
+    let (event_loops, emit_payloads) = event_metadata(&codegen.instructions, &graph.events);
 
     (
         Bytecode {
@@ -677,6 +759,9 @@ fn generate(
             state_count: codegen.state_count,
             stores: bytecode_stores(graph),
             sequences: bytecode_sequences(graph),
+            events: graph.events.clone(),
+            event_loops,
+            emit_payloads,
             event_memory_bytes: graph.event_memory_bytes,
             output,
             debug_origins: Some(codegen.debug_origins),
@@ -835,6 +920,87 @@ fn bytecode_sequences(graph: &Graph) -> Vec<BytecodeSequence> {
         .collect()
 }
 
+fn feedback_event_type(operand: FeedbackOperand) -> EventScalarType {
+    match operand {
+        FeedbackOperand::Audio(_) => EventScalarType::Sig,
+        FeedbackOperand::Wide(_) => EventScalarType::Sig64,
+        FeedbackOperand::Word(_) => EventScalarType::U64,
+        FeedbackOperand::Predicate(_) => EventScalarType::Bool,
+    }
+}
+
+fn collect_event_metadata(
+    instructions: &[Instruction],
+    events: &[EventStreamDescriptor],
+    loops: &mut Vec<EventLoopDescriptor>,
+    emits: &mut Vec<(usize, Vec<EventScalarType>)>,
+) {
+    for instruction in instructions {
+        match instruction {
+            Instruction::BoundedLoop {
+                control,
+                event,
+                body,
+                ..
+            } => {
+                if let Some(stream) = event {
+                    let descriptor = &events[*stream];
+                    loops.push(EventLoopDescriptor {
+                        control: *control,
+                        stream: *stream,
+                        capacity: descriptor.capacity,
+                        leaves_per_event: descriptor.leaves_per_event(),
+                        leaf_types: descriptor.leaf_types().collect(),
+                    });
+                }
+                collect_event_metadata(&body.instructions, events, loops, emits);
+            }
+            Instruction::RuntimeMatch { arms, .. } => {
+                for arm in arms {
+                    collect_event_metadata(&arm.body.instructions, events, loops, emits);
+                }
+            }
+            Instruction::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                collect_event_metadata(&when_true.instructions, events, loops, emits);
+                collect_event_metadata(&when_false.instructions, events, loops, emits);
+            }
+            Instruction::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                let descriptor = &events[*stream];
+                debug_assert_eq!(values.len(), descriptor.payload_leaves.len());
+                emits.push((
+                    *call,
+                    values
+                        .iter()
+                        .map(|value| feedback_event_type(*value))
+                        .collect(),
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+fn event_metadata(
+    instructions: &[Instruction],
+    events: &[EventStreamDescriptor],
+) -> (Vec<EventLoopDescriptor>, Vec<Vec<EventScalarType>>) {
+    let mut loops = Vec::new();
+    let mut emits = Vec::new();
+    collect_event_metadata(instructions, events, &mut loops, &mut emits);
+    loops.sort_by_key(|descriptor| descriptor.control);
+    emits.sort_by_key(|(call, _)| *call);
+    let emit_payloads = emits.into_iter().map(|(_, payload)| payload).collect();
+    (loops, emit_payloads)
+}
+
 fn register_counts(codegen: &Codegen) -> RegisterCounts {
     RegisterCounts {
         scalar: codegen.scalar_register_count,
@@ -863,6 +1029,7 @@ fn generate_lazy_block(graph: &Graph, region: &LazyRegion, codegen: &mut Codegen
         render_samples: graph.render_samples,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: graph.events.clone(),
         event_memory_bytes: 0,
     };
     let origin = region.nodes.last().map_or_else(
@@ -914,6 +1081,17 @@ fn alloc_group(codegen: &mut Codegen, ty: ValueType) -> GroupOperand {
         ValueType::U64 => GroupOperand::Word(alloc_word(codegen)),
         ValueType::Bool => GroupOperand::Predicate(alloc_predicate(codegen)),
         _ => panic!("control values must have runtime scalar leaves"),
+    }
+}
+
+fn group_registers(ty: ValueType, operand: GroupOperand) -> ValueRegisters {
+    match (ty, operand) {
+        (ValueType::Float, GroupOperand::Scalar(register)) => ValueRegisters::Scalar(register),
+        (ValueType::Sig, GroupOperand::Audio(register)) => ValueRegisters::Audio(register),
+        (ValueType::Sig64, GroupOperand::Wide(register)) => ValueRegisters::Wide(register),
+        (ValueType::U64, GroupOperand::Word(register)) => ValueRegisters::Word(register),
+        (ValueType::Bool, GroupOperand::Predicate(register)) => ValueRegisters::Predicate(register),
+        _ => panic!("control register type must match its operand"),
     }
 }
 
@@ -984,6 +1162,7 @@ fn generate_control_block(
         render_samples: graph.render_samples,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: graph.events.clone(),
         event_memory_bytes: 0,
     };
     let origin = region
@@ -1042,6 +1221,7 @@ fn generate_control_block(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_bounded_loop(
     graph: &Graph,
     control: ControlId,
@@ -1049,6 +1229,7 @@ fn generate_bounded_loop(
     initial: &[NodeId],
     body: &ControlRegion,
     read_only: bool,
+    event: Option<usize>,
     codegen: &mut Codegen,
 ) -> (ValueRegisters, Instruction) {
     let length = word_input(codegen.registers[&length]);
@@ -1118,6 +1299,7 @@ fn generate_bounded_loop(
     (
         ValueRegisters::Unit,
         Instruction::BoundedLoop {
+            control: control.index(),
             length,
             index,
             initial,
@@ -1125,6 +1307,7 @@ fn generate_bounded_loop(
             next,
             body,
             read_only,
+            event,
         },
     )
 }

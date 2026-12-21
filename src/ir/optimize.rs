@@ -106,6 +106,12 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             }
         }
         NodeOp::SeqGet { index, .. } => visit(*index),
+        NodeOp::Emit { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::EventLength { .. } | NodeOp::EventRead { .. } | NodeOp::EmitResult { .. } => {}
         NodeOp::BoundedLoop {
             length,
             initial,
@@ -349,6 +355,7 @@ pub(crate) fn remap_op(
             initial,
             body,
             read_only,
+            event,
         } => NodeOp::BoundedLoop {
             control: *control,
             length: remap(*length)?,
@@ -358,6 +365,28 @@ pub(crate) fn remap_op(
                 .collect::<Result<_, _>>()?,
             body: remap_control_region(body, &mut remap)?,
             read_only: *read_only,
+            event: *event,
+        },
+        NodeOp::EventLength { stream } => NodeOp::EventLength { stream: *stream },
+        NodeOp::EventRead { control, leaf } => NodeOp::EventRead {
+            control: *control,
+            leaf: *leaf,
+        },
+        NodeOp::Emit {
+            call,
+            stream,
+            values,
+        } => NodeOp::Emit {
+            call: *call,
+            stream: *stream,
+            values: values
+                .iter()
+                .map(|value| remap(*value))
+                .collect::<Result<_, _>>()?,
+        },
+        NodeOp::EmitResult { call, leaf } => NodeOp::EmitResult {
+            call: *call,
+            leaf: *leaf,
         },
         NodeOp::LoopIndex { control } => NodeOp::LoopIndex { control: *control },
         NodeOp::LoopAccumulator { control, leaf } => NodeOp::LoopAccumulator {
@@ -478,6 +507,7 @@ fn compact(graph: Graph) -> Result<Graph, IrVerifyError> {
         render_samples: graph.render_samples,
         stores,
         sequences: graph.sequences,
+        events: graph.events,
         event_memory_bytes: graph.event_memory_bytes,
     })
 }
@@ -578,6 +608,7 @@ fn eliminate_common_subexpressions(graph: Graph) -> Result<Graph, IrVerifyError>
         render_samples: graph.render_samples,
         stores,
         sequences: graph.sequences,
+        events: graph.events,
         event_memory_bytes: graph.event_memory_bytes,
     })
 }

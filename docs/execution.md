@@ -85,9 +85,9 @@ Stage 8A adds the general checked predicate `ensure(Bool): Bool` and explicit `s
 
 Stage 8B adds source `pm_sine`, stationary two-operator PM, modulator envelopes, and explicit delayed feedback without new Kernel operations. Root debug/release each pass 607 tests, and the adapter passes 29 tests; the real PM workload passes required A/A, absolute, and same-source gates.
 
-### Planned expanded 8C execution
+### Current expanded 8C execution
 
-[ADR 0046](adr/0046-expanded-offline-events-scheduler-sequencer.md) specifies typed events, bounded `Seq`/`Store`/`Timed`, compile-time generics, bounded CFG folds/effect iteration, current/future schedulers, policies, event/control rollback, bounded traces, and source sequencer algorithms. Implementation has not started; the next stage is 8C.1. Every event-capable stage must preserve reference VM/safe/Cranelift traces, audio, diagnostics, resources, and zero steady-state allocations. Event/control rollback does not introduce a full DSP-frame journal, and trace overflow does not change execution semantics.
+[ADR 0046](adr/0046-expanded-offline-events-scheduler-sequencer.md) specifies typed events, bounded `Seq`/`Store`/`Timed`, compile-time generics, bounded CFG folds/effect iteration, current/future schedulers, policies, event/control rollback, bounded traces, and source sequencer algorithms. Production 8C.2–8C.4 are complete: bounded values/CFG, current streams, offline input/output, same-frame `emit`, typed results, policies, rollback, bounded `EventReport`/`EventTrace`, and zero-allocation execution work on the reference VM, safe interpreter, and Cranelift. Full scheduler is the next stage, 8C.5. Every event-capable stage must preserve reference VM/safe/Cranelift traces, audio, diagnostics, resources, and zero steady-state allocations. Event/control rollback does not introduce a full DSP-frame journal, and trace overflow does not change execution semantics.
 
 ### Limits
 

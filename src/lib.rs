@@ -27,6 +27,7 @@ pub mod bytecode;
 pub mod diagnostic;
 pub mod dsp;
 pub mod engine;
+pub mod event;
 pub mod ir;
 pub mod kernel;
 pub mod module;
@@ -50,6 +51,12 @@ pub use diagnostic::{
 pub use engine::{
     CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineExecutor, EngineRuntimeError,
     ExecutableProgram, OwnedEngine, RenderConfig, RenderConfigError,
+};
+pub use event::{
+    EventAffected, EventConfig, EventConfigError, EventDirection, EventError, EventLoopDescriptor,
+    EventPolicy, EventPolicyCounters, EventPolicyEntry, EventPolicyReason, EventReport,
+    EventReportEntry, EventScalar, EventScalarType, EventState, EventStreamDescriptor, EventTrace,
+    EventTraceRecord, HostEvent, OfflineEventInput, QueueId,
 };
 pub use module::{ModulePath, ModuleProviderError, ModuleSourceProvider};
 pub use realtime::{

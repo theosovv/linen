@@ -2,18 +2,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     SourceSpan,
+    event::{
+        EVENT_METADATA_LEAVES, EventDirection, EventScalarType, EventStreamDescriptor, QueueId,
+    },
     ir::{
         CallOrigin, CompareOp, ControlId, ControlRegion, Node, NodeId, NodeOp, NodeOrigin,
         RuntimeMatchArm, SequenceDescriptor, StateGroupId, StoreDescriptor, ValueType, WordOp,
     },
     module::ModuleId,
     sema::{
-        BindingId, BuiltinId, ConstArgument, ConstParameterId, ContainerType, EventField, FieldId,
-        FunctionId, GenericArgument, LayoutContext, OptionType, StreamId, SymbolStorage,
-        TimedField, TimedType, Type, TypeId, TypeParameterId, TypedBinding, TypedEventDecl,
-        TypedExpr, TypedExprKind, TypedFunction, TypedInlineReducer, TypedModuleGraph,
-        TypedPattern, TypedPatternKind, TypedProgram, TypedTopDecl, VariantId, batch_live_bytes,
-        checked_delay_frames, event_layout, layout_of, seq_live_bytes, store_live_bytes,
+        BindingId, BuiltinId, CURSOR_BYTES, ConstArgument, ConstParameterId, ContainerType,
+        EMIT_RESULT_BYTES, EventField, FieldId, FunctionId, GenericArgument, LayoutContext,
+        OptionType, StreamId, SymbolStorage, TRACE_METADATA_BYTES, TimedField, TimedType, Type,
+        TypeId, TypeParameterId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind,
+        TypedFunction, TypedInlineReducer, TypedModuleGraph, TypedPattern, TypedPatternKind,
+        TypedProgram, TypedTopDecl, VariantId, batch_live_bytes, checked_delay_frames,
+        event_layout, layout_of, report_bytes, seq_live_bytes, store_live_bytes,
     },
     syntax::BinaryOp,
 };
@@ -48,7 +52,7 @@ enum LoweredValue {
         id: usize,
         elements: Vec<LoweredValue>,
     },
-    Events(StreamId),
+    Events(usize),
     Event {
         id: NodeId,
         at: NodeId,
@@ -93,6 +97,9 @@ struct Lowering<'a> {
     stores: Vec<StoreDescriptor>,
     sequence_templates: Vec<LoweredValue>,
     sequences: Vec<SequenceDescriptor>,
+    events: Vec<EventStreamDescriptor>,
+    event_indices: BTreeMap<StreamId, usize>,
+    next_emit: usize,
     event_memory_bytes: usize,
     control_bytes: usize,
 }
@@ -171,7 +178,57 @@ fn push_roots(value: &LoweredValue, lowering: &mut Lowering) {
     }
 }
 
-fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Lowering) {
+fn event_payload_leaves(ty: Type, symbols: &SymbolStorage, leaves: &mut Vec<EventScalarType>) {
+    match ty {
+        Type::Sig => leaves.push(EventScalarType::Sig),
+        Type::Sig64 => leaves.push(EventScalarType::Sig64),
+        Type::U64 | Type::EventId => leaves.push(EventScalarType::U64),
+        Type::Bool => leaves.push(EventScalarType::Bool),
+        Type::Record(id) => {
+            let declaration = symbols.get_type(id).expect("event record declaration");
+            let crate::sema::TypedTypeDeclKind::Record(fields) = &declaration.kind else {
+                panic!("event record type must have record fields")
+            };
+            for field in fields {
+                event_payload_leaves(field.ty, symbols, leaves);
+            }
+        }
+        Type::Variant(id) => {
+            leaves.push(EventScalarType::U64);
+            let declaration = symbols.get_type(id).expect("event variant declaration");
+            let crate::sema::TypedTypeDeclKind::Variant(variants) = &declaration.kind else {
+                panic!("event variant type must have constructors")
+            };
+            for variant in variants {
+                for field in variant.fields.as_deref().unwrap_or(&[]) {
+                    event_payload_leaves(field.ty, symbols, leaves);
+                }
+            }
+        }
+        Type::Option(id) => {
+            leaves.push(EventScalarType::U64);
+            event_payload_leaves(
+                symbols
+                    .option(id)
+                    .expect("event Option declaration")
+                    .payload,
+                symbols,
+                leaves,
+            );
+        }
+        Type::Float
+        | Type::Stereo
+        | Type::Unit
+        | Type::Parameter(_)
+        | Type::Seq(_)
+        | Type::Store(_)
+        | Type::Events(_)
+        | Type::Event(_)
+        | Type::Timed(_) => panic!("checked event payload must have runtime leaves"),
+    }
+}
+
+fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Lowering) -> usize {
     let definition = context_container(declaration.ty, lowering);
     let ConstArgument::Value(capacity) = definition.capacity else {
         panic!("event declaration capacity must be concrete")
@@ -182,10 +239,41 @@ fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Loweri
         &lowering.symbols,
     )
     .expect("checked event payload layout");
+    let batch_bytes = batch_live_bytes(payload, capacity).expect("checked event batch bytes");
     lowering.event_memory_bytes = lowering
         .event_memory_bytes
-        .checked_add(batch_live_bytes(payload, capacity).expect("checked event batch bytes"))
+        .checked_add(
+            batch_bytes
+                .checked_mul(2)
+                .expect("checked event checkpoint bytes"),
+        )
         .expect("checked event memory");
+    if declaration.direction == crate::syntax::EventDirection::Input {
+        lowering.event_memory_bytes = lowering
+            .event_memory_bytes
+            .checked_add(2 * CURSOR_BYTES)
+            .expect("checked input watermark memory");
+    }
+    let index = lowering.events.len();
+    lowering.event_indices.insert(declaration.id, index);
+    let mut payload_leaves = Vec::new();
+    event_payload_leaves(definition.element, &lowering.symbols, &mut payload_leaves);
+    let direction = match declaration.direction {
+        crate::syntax::EventDirection::Input => EventDirection::Input,
+        crate::syntax::EventDirection::Output => EventDirection::Output,
+        crate::syntax::EventDirection::Stream => EventDirection::Internal,
+    };
+    lowering.events.push(EventStreamDescriptor {
+        id: QueueId::new(
+            u32::try_from(declaration.id.index()).expect("checked event queue identity"),
+        ),
+        name: declaration.name.name.clone(),
+        direction,
+        capacity,
+        payload_layout_bytes: payload.size,
+        payload_leaves,
+    });
+    index
 }
 
 fn ensure_module(id: ModuleId, entry_program: &TypedProgram, lowering: &mut Lowering) {
@@ -208,10 +296,10 @@ fn ensure_module(id: ModuleId, entry_program: &TypedProgram, lowering: &mut Lowe
                 push_roots(&value, lowering);
             }
             TypedTopDecl::Event(declaration) => {
-                account_event_declaration(declaration, lowering);
+                let stream = account_event_declaration(declaration, lowering);
                 lowering
                     .bindings
-                    .insert(declaration.binding, LoweredValue::Events(declaration.id));
+                    .insert(declaration.binding, LoweredValue::Events(stream));
             }
             TypedTopDecl::Function(_) | TypedTopDecl::Type(_) => {}
         }
@@ -1361,6 +1449,9 @@ fn lower_lazy_region(
         stores: Vec::new(),
         sequence_templates: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
+        event_indices: BTreeMap::new(),
+        next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
     };
@@ -1567,6 +1658,9 @@ fn nested_control_lowering<'a>(lowering: &Lowering<'a>) -> Lowering<'a> {
         stores: lowering.stores.clone(),
         sequence_templates: lowering.sequence_templates.clone(),
         sequences: lowering.sequences.clone(),
+        events: lowering.events.clone(),
+        event_indices: lowering.event_indices.clone(),
+        next_emit: lowering.next_emit,
         event_memory_bytes: 0,
         control_bytes: 0,
     }
@@ -1595,6 +1689,9 @@ fn merge_control_lowering<'a>(
     lowering.stores = nested.stores;
     lowering.sequence_templates = nested.sequence_templates;
     lowering.sequences = nested.sequences;
+    lowering.events = nested.events;
+    lowering.event_indices = nested.event_indices;
+    lowering.next_emit = nested.next_emit;
     lowering.event_memory_bytes = lowering
         .event_memory_bytes
         .checked_add(nested.event_memory_bytes)
@@ -1691,6 +1788,136 @@ fn replace_leaves_with_nodes(
     }
 }
 
+fn replace_event_payload_leaves(
+    value: LoweredValue,
+    control: ControlId,
+    leaf: &mut usize,
+    span: SourceSpan,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    match value {
+        LoweredValue::Node(previous) => {
+            let result_type = node_result_type(lowering, previous);
+            let node = push_node(
+                lowering,
+                NodeOp::EventRead {
+                    control,
+                    leaf: *leaf,
+                },
+                result_type,
+                span,
+            );
+            *leaf += 1;
+            LoweredValue::Node(node)
+        }
+        LoweredValue::Record { record, fields } => LoweredValue::Record {
+            record,
+            fields: fields
+                .into_iter()
+                .map(|(id, value)| {
+                    (
+                        id,
+                        replace_event_payload_leaves(value, control, leaf, span, lowering),
+                    )
+                })
+                .collect(),
+        },
+        LoweredValue::Variant { variant, fields } => LoweredValue::Variant {
+            variant,
+            fields: fields
+                .into_iter()
+                .map(|(id, value)| {
+                    (
+                        id,
+                        replace_event_payload_leaves(value, control, leaf, span, lowering),
+                    )
+                })
+                .collect(),
+        },
+        LoweredValue::RuntimeVariant {
+            parent,
+            tag: _,
+            constructors,
+        } => {
+            let tag = push_node(
+                lowering,
+                NodeOp::EventRead {
+                    control,
+                    leaf: *leaf,
+                },
+                ValueType::U64,
+                span,
+            );
+            *leaf += 1;
+            LoweredValue::RuntimeVariant {
+                parent,
+                tag,
+                constructors: constructors
+                    .into_iter()
+                    .map(|(variant, fields)| {
+                        (
+                            variant,
+                            fields
+                                .into_iter()
+                                .map(|(id, value)| {
+                                    (
+                                        id,
+                                        replace_event_payload_leaves(
+                                            value, control, leaf, span, lowering,
+                                        ),
+                                    )
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            }
+        }
+        LoweredValue::Option { tag: _, payload } => {
+            let tag = push_node(
+                lowering,
+                NodeOp::EventRead {
+                    control,
+                    leaf: *leaf,
+                },
+                ValueType::U64,
+                span,
+            );
+            *leaf += 1;
+            LoweredValue::Option {
+                tag,
+                payload: Box::new(replace_event_payload_leaves(
+                    *payload, control, leaf, span, lowering,
+                )),
+            }
+        }
+        LoweredValue::Timed { at: _, payload } => {
+            let at = push_node(
+                lowering,
+                NodeOp::EventRead {
+                    control,
+                    leaf: *leaf,
+                },
+                ValueType::U64,
+                span,
+            );
+            *leaf += 1;
+            LoweredValue::Timed {
+                at,
+                payload: Box::new(replace_event_payload_leaves(
+                    *payload, control, leaf, span, lowering,
+                )),
+            }
+        }
+        LoweredValue::Sequence { .. }
+        | LoweredValue::Events(_)
+        | LoweredValue::Event { .. }
+        | LoweredValue::Store(_) => {
+            panic!("event payload cannot contain nested control or container values")
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_inline_loop(
     value: &TypedExpr,
@@ -1704,7 +1931,7 @@ fn lower_inline_loop(
 ) -> LoweredValue {
     let event_container = events.then(|| context_container(collection.ty, lowering));
     let collection = lower_expr(collection, program, lowering);
-    let (length, sequence) = match collection {
+    let (length, sequence, event_stream) = match collection {
         LoweredValue::Sequence { id, .. } if !events => {
             let capacity = lowering.sequences[id].capacity;
             let length = push_node(
@@ -1713,12 +1940,16 @@ fn lower_inline_loop(
                 ValueType::U64,
                 value.span,
             );
-            (length, Some(id))
+            (length, Some(id), None)
         }
         LoweredValue::Events(stream) if events => {
-            let _ = stream;
-            let length = push_node(lowering, NodeOp::ConstU64(0), ValueType::U64, value.span);
-            (length, None)
+            let length = push_node(
+                lowering,
+                NodeOp::EventLength { stream },
+                ValueType::U64,
+                value.span,
+            );
+            (length, None, Some(stream))
         }
         _ => panic!("checked bounded loop collection must match its lowering"),
     };
@@ -1751,27 +1982,37 @@ fn lower_inline_loop(
         let payload = nested.symbols.event(id).expect("interned Event").payload;
         let id_node = push_node(
             &mut nested,
-            NodeOp::ConstU64(0),
+            NodeOp::EventRead { control, leaf: 0 },
             ValueType::U64,
             reducer.span,
         );
         let at = push_node(
             &mut nested,
-            NodeOp::ConstU64(0),
+            NodeOp::EventRead { control, leaf: 1 },
             ValueType::U64,
             reducer.span,
         );
         let sequence = push_node(
             &mut nested,
-            NodeOp::ConstU64(0),
+            NodeOp::EventRead { control, leaf: 2 },
             ValueType::U64,
             reducer.span,
+        );
+        let payload = zero_value(payload, reducer.span, &mut nested);
+        push_roots(&payload, &mut nested);
+        let mut payload_leaf = EVENT_METADATA_LEAVES;
+        let payload = replace_event_payload_leaves(
+            payload,
+            control,
+            &mut payload_leaf,
+            reducer.span,
+            &mut nested,
         );
         LoweredValue::Event {
             id: id_node,
             at,
             sequence,
-            payload: Box::new(zero_value(payload, reducer.span, &mut nested)),
+            payload: Box::new(payload),
         }
     };
     let accumulator_nodes = initial_leaves.as_ref().map(|leaves| {
@@ -1828,6 +2069,7 @@ fn lower_inline_loop(
             initial: initial_leaves.unwrap_or_default(),
             body,
             read_only,
+            event: event_stream,
         },
         ValueType::Unit,
         value.span,
@@ -2112,6 +2354,92 @@ fn lower_runtime_match(
     replace_leaves_with_nodes(result, &result_nodes, &mut 0)
 }
 
+fn lower_emit(
+    value: &TypedExpr,
+    output: &TypedExpr,
+    payload: &TypedExpr,
+    program: &TypedProgram,
+    lowering: &mut Lowering,
+) -> LoweredValue {
+    let output = lower_expr(output, program, lowering);
+    let LoweredValue::Events(stream) = output else {
+        panic!("checked emit output must be an event stream")
+    };
+    let payload = lower_expr(payload, program, lowering);
+    let payload = store_compatible(payload, value.span, lowering);
+    push_roots(&payload, lowering);
+    let mut values = Vec::new();
+    flatten_leaves(&payload, &mut values);
+    let call = lowering.next_emit;
+    lowering.next_emit += 1;
+    let emit = push_node(
+        lowering,
+        NodeOp::Emit {
+            call,
+            stream,
+            values,
+        },
+        ValueType::Unit,
+        value.span,
+    );
+    lowering.roots.push(emit);
+    lowering.event_memory_bytes = lowering
+        .event_memory_bytes
+        .checked_add(EMIT_RESULT_BYTES)
+        .expect("checked emit result memory");
+    let result = [0, 1, 2, 3, 4].map(|leaf| {
+        push_node(
+            lowering,
+            NodeOp::EmitResult { call, leaf },
+            ValueType::U64,
+            value.span,
+        )
+    });
+    let intrinsics = lowering.symbols.ensure_event_intrinsics(value.span);
+    let reason = |tag| LoweredValue::RuntimeVariant {
+        parent: intrinsics.reason,
+        tag,
+        constructors: [
+            intrinsics.late,
+            intrinsics.out_of_order,
+            intrinsics.current_overflow,
+            intrinsics.pending_overflow,
+        ]
+        .into_iter()
+        .map(|variant| (variant, Vec::new()))
+        .collect(),
+    };
+    let disposition = LoweredValue::RuntimeVariant {
+        parent: intrinsics.schedule_disposition,
+        tag: result[1],
+        constructors: vec![
+            (intrinsics.pending, Vec::new()),
+            (intrinsics.current, Vec::new()),
+            (
+                intrinsics.clamped,
+                vec![
+                    (intrinsics.clamped_reason, reason(result[2])),
+                    (
+                        intrinsics.clamped_original_at,
+                        LoweredValue::Node(result[3]),
+                    ),
+                ],
+            ),
+            (
+                intrinsics.dropped,
+                vec![(intrinsics.dropped_reason, reason(result[4]))],
+            ),
+        ],
+    };
+    LoweredValue::Record {
+        record: intrinsics.schedule_result,
+        fields: vec![
+            (intrinsics.schedule_result_id, LoweredValue::Node(result[0])),
+            (intrinsics.schedule_result_disposition, disposition),
+        ],
+    }
+}
+
 fn lower_structured_expression(
     value: &TypedExpr,
     program: &TypedProgram,
@@ -2202,6 +2530,9 @@ fn lower_structured_expression(
                 id,
                 elements: lowered_elements,
             }
+        }
+        TypedExprKind::Emit { output, payload } => {
+            lower_emit(value, output, payload, program, lowering)
         }
         TypedExprKind::At { at, payload } => LoweredValue::Timed {
             at: lower_primitive_expr(at, program, lowering),
@@ -2436,6 +2767,7 @@ fn lower_expr(value: &TypedExpr, program: &TypedProgram, lowering: &mut Lowering
         | TypedExprKind::Match { .. }
         | TypedExprKind::Sequence(_)
         | TypedExprKind::At { .. }
+        | TypedExprKind::Emit { .. }
         | TypedExprKind::OptionSome(_)
         | TypedExprKind::OptionNone => lower_structured_expression(value, program, lowering),
         TypedExprKind::Identifier { .. }
@@ -2694,11 +3026,27 @@ fn lower_primitive_expr(
         | crate::sema::TypedExprKind::Match { .. }
         | crate::sema::TypedExprKind::Sequence(_)
         | crate::sema::TypedExprKind::At { .. }
+        | crate::sema::TypedExprKind::Emit { .. }
         | crate::sema::TypedExprKind::OptionSome(_)
         | crate::sema::TypedExprKind::OptionNone => {
             lower_structured_expression(value, program, lowering).into_node()
         }
     }
+}
+
+fn fixed_current_event_memory(lowering: &Lowering) -> usize {
+    if lowering.events.is_empty() {
+        return 0;
+    }
+    let report = report_bytes(
+        lowering
+            .events
+            .len()
+            .checked_mul(4)
+            .expect("checked report entries"),
+    )
+    .expect("checked event report bytes");
+    2 * CURSOR_BYTES + 2 * report + 2 * TRACE_METADATA_BYTES
 }
 
 pub fn lower_modules(
@@ -2753,6 +3101,9 @@ pub fn lower_modules(
         stores: Vec::new(),
         sequence_templates: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
+        event_indices: BTreeMap::new(),
+        next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
     };
@@ -2764,6 +3115,11 @@ pub fn lower_modules(
         .expect("typed module output must be lowered")
         .into_node();
 
+    let event_memory_bytes = lowering
+        .event_memory_bytes
+        .checked_add(lowering.control_bytes)
+        .and_then(|bytes| bytes.checked_add(fixed_current_event_memory(&lowering)))
+        .expect("checked control memory");
     Graph {
         nodes: lowering.nodes,
         roots: lowering.roots,
@@ -2771,10 +3127,8 @@ pub fn lower_modules(
         render_samples: program.render.render_samples,
         stores: lowering.stores,
         sequences: lowering.sequences,
-        event_memory_bytes: lowering
-            .event_memory_bytes
-            .checked_add(lowering.control_bytes)
-            .expect("checked control memory"),
+        events: lowering.events,
+        event_memory_bytes,
     }
 }
 
@@ -2798,6 +3152,9 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         stores: Vec::new(),
         sequence_templates: Vec::new(),
         sequences: Vec::new(),
+        events: Vec::new(),
+        event_indices: BTreeMap::new(),
+        next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
     };
@@ -2810,10 +3167,10 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
                 push_roots(&value, &mut lowering);
             }
             TypedTopDecl::Event(declaration) => {
-                account_event_declaration(declaration, &mut lowering);
+                let stream = account_event_declaration(declaration, &mut lowering);
                 lowering
                     .bindings
-                    .insert(declaration.binding, LoweredValue::Events(declaration.id));
+                    .insert(declaration.binding, LoweredValue::Events(stream));
             }
             TypedTopDecl::Function(_) | TypedTopDecl::Type(_) => {}
         }
@@ -2826,6 +3183,11 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         .expect("typed output must already be lowered")
         .into_node();
 
+    let event_memory_bytes = lowering
+        .event_memory_bytes
+        .checked_add(lowering.control_bytes)
+        .and_then(|bytes| bytes.checked_add(fixed_current_event_memory(&lowering)))
+        .expect("checked control memory");
     Graph {
         nodes: lowering.nodes,
         roots: lowering.roots,
@@ -2833,9 +3195,7 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         render_samples: program.render.render_samples,
         stores: lowering.stores,
         sequences: lowering.sequences,
-        event_memory_bytes: lowering
-            .event_memory_bytes
-            .checked_add(lowering.control_bytes)
-            .expect("checked control memory"),
+        events: lowering.events,
+        event_memory_bytes,
     }
 }

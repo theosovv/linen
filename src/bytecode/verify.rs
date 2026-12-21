@@ -10,6 +10,7 @@ use crate::{
         FeedbackGroupField, FeedbackInitial, FeedbackOperand, Instruction, Operand, OutputLayout,
         StoreValueType,
     },
+    event::EventScalarType,
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -103,6 +104,14 @@ pub enum BytecodeVerifyError {
     },
     InvalidControlFlow {
         instruction: usize,
+    },
+    InvalidEvent {
+        instruction: usize,
+        stream: usize,
+    },
+    InvalidEmit {
+        instruction: usize,
+        call: usize,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -601,6 +610,9 @@ fn verify_lazy_block(
         state_count: 0,
         stores: Vec::new(),
         sequences: Vec::new(),
+        events: bytecode.events.clone(),
+        event_loops: bytecode.event_loops.clone(),
+        emit_payloads: bytecode.emit_payloads.clone(),
         event_memory_bytes: 0,
         output: OutputLayout::Mono(output),
         debug_origins: None,
@@ -638,7 +650,9 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         | Instruction::BinaryWord { dst, .. }
         | Instruction::WordBinary { dst, .. }
         | Instruction::SelectWord { dst, .. }
-        | Instruction::BoundsCheck { dst, .. } => Some(GroupOperand::Word(*dst)),
+        | Instruction::BoundsCheck { dst, .. }
+        | Instruction::EventLength { dst, .. }
+        | Instruction::EmitResult { dst, .. } => Some(GroupOperand::Word(*dst)),
         Instruction::ConstPredicate { dst, .. }
         | Instruction::Ensure { dst, .. }
         | Instruction::CompareWide { dst, .. }
@@ -649,7 +663,8 @@ fn instruction_output(instruction: &Instruction) -> Option<GroupOperand> {
         Instruction::FeedbackGroupRead { dst, .. }
         | Instruction::FeedbackGroupWrite { dst, .. }
         | Instruction::StoreGet { dst, .. }
-        | Instruction::SeqGet { dst, .. } => Some(*dst),
+        | Instruction::SeqGet { dst, .. }
+        | Instruction::EventRead { dst, .. } => Some(*dst),
         _ => None,
     }
 }
@@ -729,6 +744,186 @@ pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     verify_with_initializers(bytecode, &RegisterInitialization::default(), true)
 }
 
+fn event_store_type(ty: EventScalarType) -> StoreValueType {
+    match ty {
+        EventScalarType::Sig => StoreValueType::Audio,
+        EventScalarType::Sig64 => StoreValueType::Wide,
+        EventScalarType::U64 => StoreValueType::Word,
+        EventScalarType::Bool => StoreValueType::Predicate,
+    }
+}
+
+fn verify_event_instructions(
+    bytecode: &Bytecode,
+    instructions: &[Instruction],
+    loops: &BTreeMap<usize, usize>,
+    emits: &mut BTreeSet<usize>,
+) -> Result<(), BytecodeVerifyError> {
+    for (instruction, operation) in instructions.iter().enumerate() {
+        match operation {
+            Instruction::EventLength { stream, .. } => {
+                if stream >= &bytecode.events.len() {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: *stream,
+                    });
+                }
+            }
+            Instruction::EventRead {
+                dst, control, leaf, ..
+            } => {
+                let Some(descriptor) = loops
+                    .get(control)
+                    .map(|index| &bytecode.event_loops[*index])
+                else {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: usize::MAX,
+                    });
+                };
+                if descriptor
+                    .leaf_types
+                    .get(*leaf)
+                    .copied()
+                    .map(event_store_type)
+                    != group_store_type(*dst)
+                {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: descriptor.stream,
+                    });
+                }
+            }
+            Instruction::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                let Some(descriptor) = bytecode.events.get(*stream) else {
+                    return Err(BytecodeVerifyError::InvalidEvent {
+                        instruction,
+                        stream: *stream,
+                    });
+                };
+                let Some(payload) = bytecode.emit_payloads.get(*call) else {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                };
+                if !emits.insert(*call)
+                    || values.len() != payload.len()
+                    || payload.as_slice() != descriptor.payload_leaves.as_slice()
+                    || values
+                        .iter()
+                        .zip(payload)
+                        .any(|(value, ty)| feedback_store_type(*value) != event_store_type(*ty))
+                {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+            }
+            Instruction::EmitResult { call, leaf, .. } => {
+                if *leaf >= crate::event::EVENT_RESULT_LEAVES || !emits.contains(call) {
+                    return Err(BytecodeVerifyError::InvalidEmit {
+                        instruction,
+                        call: *call,
+                    });
+                }
+            }
+            Instruction::BoundedLoop {
+                control,
+                event,
+                body,
+                ..
+            } => {
+                match event {
+                    Some(stream) => {
+                        let Some(descriptor) = loops
+                            .get(control)
+                            .map(|index| &bytecode.event_loops[*index])
+                        else {
+                            return Err(BytecodeVerifyError::InvalidEvent {
+                                instruction,
+                                stream: *stream,
+                            });
+                        };
+                        if descriptor.stream != *stream
+                            || descriptor.control != *control
+                            || bytecode.events.get(*stream).is_none_or(|event| {
+                                event.capacity != descriptor.capacity
+                                    || event.leaves_per_event() != descriptor.leaves_per_event
+                                    || event.leaf_types().collect::<Vec<_>>()
+                                        != descriptor.leaf_types
+                            })
+                        {
+                            return Err(BytecodeVerifyError::InvalidEvent {
+                                instruction,
+                                stream: *stream,
+                            });
+                        }
+                    }
+                    None if loops.contains_key(control) => {
+                        return Err(BytecodeVerifyError::InvalidEvent {
+                            instruction,
+                            stream: usize::MAX,
+                        });
+                    }
+                    None => {}
+                }
+                verify_event_instructions(bytecode, &body.instructions, loops, emits)?;
+            }
+            Instruction::RuntimeMatch { arms, .. } => {
+                for arm in arms {
+                    verify_event_instructions(bytecode, &arm.body.instructions, loops, emits)?;
+                }
+            }
+            Instruction::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                verify_event_instructions(bytecode, &when_true.instructions, loops, emits)?;
+                verify_event_instructions(bytecode, &when_false.instructions, loops, emits)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn verify_events(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
+    let mut queues = BTreeSet::new();
+    for descriptor in &bytecode.events {
+        if !queues.insert(descriptor.id) {
+            return Err(BytecodeVerifyError::InvalidEvent {
+                instruction: 0,
+                stream: descriptor.id.index(),
+            });
+        }
+    }
+    let mut loops = BTreeMap::new();
+    for (index, descriptor) in bytecode.event_loops.iter().enumerate() {
+        if loops.insert(descriptor.control, index).is_some()
+            || descriptor.stream >= bytecode.events.len()
+            || descriptor.leaves_per_event != descriptor.leaf_types.len()
+        {
+            return Err(BytecodeVerifyError::InvalidEvent {
+                instruction: 0,
+                stream: descriptor.stream,
+            });
+        }
+    }
+    verify_event_instructions(
+        bytecode,
+        &bytecode.instructions,
+        &loops,
+        &mut BTreeSet::new(),
+    )
+}
+
 fn verify_sequences(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
     for (sequence_index, sequence) in bytecode.sequences.iter().enumerate() {
         if sequence.leaves_per_element != sequence.leaf_types.len() {
@@ -793,7 +988,8 @@ fn read_only_instruction(instruction: &Instruction) -> bool {
         | Instruction::FeedbackGroupRead { .. }
         | Instruction::FeedbackGroupWrite { .. }
         | Instruction::FeedbackGroupCommit { .. }
-        | Instruction::StoreSet { .. } => false,
+        | Instruction::StoreSet { .. }
+        | Instruction::Emit { .. } => false,
         Instruction::BoundedLoop {
             body, read_only, ..
         } => *read_only && body.instructions.iter().all(read_only_instruction),
@@ -872,6 +1068,9 @@ fn verify_control_block(
         state_count: bytecode.state_count,
         stores,
         sequences: bytecode.sequences.clone(),
+        events: bytecode.events.clone(),
+        event_loops: bytecode.event_loops.clone(),
+        emit_payloads: bytecode.emit_payloads.clone(),
         event_memory_bytes: 0,
         output: OutputLayout::Mono(AudioRegister::new(audio.index() + 1)),
         debug_origins: None,
@@ -973,6 +1172,7 @@ fn verify_with_initializers(
 
     verify_stores(bytecode)?;
     verify_sequences(bytecode)?;
+    verify_events(bytecode)?;
     check_output_registers(bytecode)?;
     check_final_output(bytecode)?;
 
@@ -1516,6 +1716,56 @@ fn verify_with_initializers(
                     &mut predicate_initialized,
                 );
             }
+            Instruction::EventLength { dst, .. } => {
+                check_word_dst(bytecode, instruction_index, *dst)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::EventRead { dst, index, .. } => {
+                check_group_dst(bytecode, instruction_index, *dst)?;
+                check_word(bytecode, &word_initialized, instruction_index, *index)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
+            Instruction::Emit { values, .. } => {
+                for value in values {
+                    check_feedback_operand(
+                        bytecode,
+                        FeedbackRegisters {
+                            scalar: &scalar_initialized,
+                            audio: &audio_initialized,
+                            wide: &wide_initialized,
+                            word: &word_initialized,
+                            predicate: &predicate_initialized,
+                        },
+                        instruction_index,
+                        *value,
+                    )?;
+                }
+            }
+            Instruction::EmitResult { dst, .. } => {
+                check_word_dst(bytecode, instruction_index, *dst)?;
+                initialize_instruction_outputs(
+                    instruction,
+                    &mut scalar_initialized,
+                    &mut audio_initialized,
+                    &mut wide_initialized,
+                    &mut word_initialized,
+                    &mut predicate_initialized,
+                );
+            }
             Instruction::BoundedLoop {
                 length,
                 index,
@@ -1524,6 +1774,7 @@ fn verify_with_initializers(
                 next,
                 body,
                 read_only,
+                ..
             } => {
                 check_word(bytecode, &word_initialized, instruction_index, *length)?;
                 check_word_dst(bytecode, instruction_index, *index)?;

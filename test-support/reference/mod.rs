@@ -420,6 +420,7 @@ fn lower_expr(
         | TypedExprKind::EventFieldAccess { .. }
         | TypedExprKind::Sequence(_)
         | TypedExprKind::At { .. }
+        | TypedExprKind::Emit { .. }
         | TypedExprKind::OptionSome(_)
         | TypedExprKind::OptionNone
         | TypedExprKind::Match { .. } => {

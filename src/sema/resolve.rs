@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
-use crate::source::SourceSpan;
+use crate::{
+    source::SourceSpan,
+    syntax::{EventDirection, Identifier, TypeAnnotation, TypeName},
+};
 
 use super::{
-    BindingId, ConstParameterId, ContainerType, ContainerTypeId, EventType, EventTypeId,
-    ExportedSymbol, FieldId, FunctionId, OptionType, OptionTypeId, StreamId, TimedType,
-    TimedTypeId, Type, TypeId, TypeParameterId, TypedFieldDecl, TypedGenericParameter,
-    TypedTypeDecl, TypedVariantDecl, VariantId,
+    BindingId, ConstParameterId, ContainerType, ContainerTypeId, EventIntrinsicTypes, EventType,
+    EventTypeId, ExportedSymbol, FieldId, FunctionId, OptionType, OptionTypeId, StreamId,
+    TimedType, TimedTypeId, Type, TypeId, TypeParameterId, TypedFieldDecl, TypedGenericParameter,
+    TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId,
 };
 
 #[derive(Clone, Debug)]
@@ -196,6 +199,8 @@ pub struct SymbolStorage {
     type_parameter_count: usize,
     const_parameter_count: usize,
     stream_count: usize,
+    event_streams: BTreeMap<BindingId, (StreamId, EventDirection)>,
+    event_intrinsics: Option<EventIntrinsicTypes>,
 }
 
 fn intern_container(
@@ -230,6 +235,8 @@ impl SymbolStorage {
             type_parameter_count: 0,
             const_parameter_count: 0,
             stream_count: 0,
+            event_streams: BTreeMap::new(),
+            event_intrinsics: None,
         }
     }
 
@@ -243,6 +250,10 @@ impl SymbolStorage {
 
     pub fn get_type(&self, id: TypeId) -> Option<&TypedTypeDecl> {
         self.types.get(id.index())
+    }
+
+    pub fn get_type_mut(&mut self, id: TypeId) -> Option<&mut TypedTypeDecl> {
+        self.types.get_mut(id.index())
     }
 
     pub fn get_variant(&self, id: VariantId) -> Option<&TypedVariantDecl> {
@@ -302,6 +313,8 @@ impl SymbolStorage {
         self.type_parameter_count = 0;
         self.const_parameter_count = 0;
         self.stream_count = 0;
+        self.event_streams.clear();
+        self.event_intrinsics = None;
     }
 
     pub fn define_type_parameter(&mut self) -> TypeParameterId {
@@ -320,6 +333,209 @@ impl SymbolStorage {
         let id = StreamId::new(self.stream_count);
         self.stream_count += 1;
         id
+    }
+
+    pub fn define_event_stream(
+        &mut self,
+        binding: BindingId,
+        direction: EventDirection,
+    ) -> StreamId {
+        let id = self.define_stream();
+        self.event_streams.insert(binding, (id, direction));
+        id
+    }
+
+    pub fn event_stream_direction(&self, binding: BindingId) -> Option<EventDirection> {
+        self.event_streams
+            .get(&binding)
+            .map(|(_, direction)| *direction)
+    }
+
+    pub fn event_intrinsic_type(&self, name: &str) -> Option<TypeId> {
+        let intrinsics = self.event_intrinsics?;
+        match name {
+            "ScheduleResult" => Some(intrinsics.schedule_result),
+            "ScheduleDisposition" => Some(intrinsics.schedule_disposition),
+            "EventReason" => Some(intrinsics.reason),
+            _ => None,
+        }
+    }
+
+    pub fn event_intrinsic_variant(&self, name: &str) -> Option<VariantId> {
+        let intrinsics = self.event_intrinsics?;
+        match name {
+            "Pending" => Some(intrinsics.pending),
+            "Current" => Some(intrinsics.current),
+            "Clamped" => Some(intrinsics.clamped),
+            "Dropped" => Some(intrinsics.dropped),
+            "Late" => Some(intrinsics.late),
+            "OutOfOrder" => Some(intrinsics.out_of_order),
+            "CurrentOverflow" => Some(intrinsics.current_overflow),
+            "PendingOverflow" => Some(intrinsics.pending_overflow),
+            _ => None,
+        }
+    }
+
+    pub fn ensure_event_intrinsics(&mut self, span: SourceSpan) -> EventIntrinsicTypes {
+        if let Some(intrinsics) = self.event_intrinsics {
+            return intrinsics;
+        }
+        macro_rules! field {
+            ($name:literal, $ty:expr, $annotation:expr) => {
+                self.define_field(TypedFieldDecl {
+                    id: FieldId::new(self.field_len()),
+                    name: Identifier::new($name, span),
+                    annotation: $annotation,
+                    ty: $ty,
+                    span,
+                })
+            };
+        }
+        macro_rules! unit_variant {
+            ($parent:expr, $name:literal) => {
+                self.define_variant(TypedVariantDecl {
+                    id: VariantId::new(self.variant_len()),
+                    parent: $parent,
+                    name: Identifier::new($name, span),
+                    fields: None,
+                    span,
+                })
+            };
+        }
+        let reason = self.define_type(TypedTypeDecl {
+            id: TypeId::new(self.type_len()),
+            name: Identifier::new("EventReason", span),
+            kind: TypedTypeDeclKind::Variant(Vec::new()),
+            span,
+        });
+        let late = unit_variant!(reason, "Late");
+        let out_of_order = unit_variant!(reason, "OutOfOrder");
+        let current_overflow = unit_variant!(reason, "CurrentOverflow");
+        let pending_overflow = unit_variant!(reason, "PendingOverflow");
+        let reason_annotation = || TypeAnnotation {
+            kind: TypeName::Named(Identifier::new("EventReason", span)),
+            span,
+        };
+        let u64_annotation = || TypeAnnotation {
+            kind: TypeName::U64,
+            span,
+        };
+        let reason_variants = vec![late, out_of_order, current_overflow, pending_overflow];
+        let declaration = self
+            .get_type(reason)
+            .expect("intrinsic reason declaration was inserted");
+        let TypedTypeDeclKind::Variant(declarations) = &declaration.kind else {
+            unreachable!()
+        };
+        let mut declarations = declarations.clone();
+        declarations.extend(reason_variants.into_iter().map(|id| {
+            self.get_variant(id)
+                .expect("intrinsic reason variant was inserted")
+                .clone()
+        }));
+        self.get_type_mut(reason).expect("intrinsic reason").kind =
+            TypedTypeDeclKind::Variant(declarations);
+
+        let schedule_disposition = self.define_type(TypedTypeDecl {
+            id: TypeId::new(self.type_len()),
+            name: Identifier::new("ScheduleDisposition", span),
+            kind: TypedTypeDeclKind::Variant(Vec::new()),
+            span,
+        });
+        let pending = unit_variant!(schedule_disposition, "Pending");
+        let current = unit_variant!(schedule_disposition, "Current");
+        let clamped_reason = field!("reason", Type::Variant(reason), reason_annotation());
+        let clamped_original_at = field!("original_at", Type::U64, u64_annotation());
+        let dropped_reason = field!("reason", Type::Variant(reason), reason_annotation());
+        let clamped = self.define_variant(TypedVariantDecl {
+            id: VariantId::new(self.variant_len()),
+            parent: schedule_disposition,
+            name: Identifier::new("Clamped", span),
+            fields: Some(vec![
+                self.get_field(clamped_reason)
+                    .expect("intrinsic clamped reason")
+                    .clone(),
+                self.get_field(clamped_original_at)
+                    .expect("intrinsic original at")
+                    .clone(),
+            ]),
+            span,
+        });
+        let dropped = self.define_variant(TypedVariantDecl {
+            id: VariantId::new(self.variant_len()),
+            parent: schedule_disposition,
+            name: Identifier::new("Dropped", span),
+            fields: Some(vec![
+                self.get_field(dropped_reason)
+                    .expect("intrinsic dropped reason")
+                    .clone(),
+            ]),
+            span,
+        });
+        let schedule_variants = [pending, current, clamped, dropped];
+        let declaration = self
+            .get_type(schedule_disposition)
+            .expect("intrinsic disposition declaration");
+        let TypedTypeDeclKind::Variant(declarations) = &declaration.kind else {
+            unreachable!()
+        };
+        let mut declarations = declarations.clone();
+        declarations.extend(schedule_variants.into_iter().map(|id| {
+            self.get_variant(id)
+                .expect("intrinsic disposition variant")
+                .clone()
+        }));
+        self.get_type_mut(schedule_disposition)
+            .expect("intrinsic disposition")
+            .kind = TypedTypeDeclKind::Variant(declarations);
+
+        let schedule_result = self.define_type(TypedTypeDecl {
+            id: TypeId::new(self.type_len()),
+            name: Identifier::new("ScheduleResult", span),
+            kind: TypedTypeDeclKind::Record(Vec::new()),
+            span,
+        });
+        let schedule_result_id = field!(
+            "id",
+            Type::EventId,
+            TypeAnnotation {
+                kind: TypeName::EventId,
+                span,
+            }
+        );
+        let schedule_result_disposition = field!(
+            "disposition",
+            Type::Variant(schedule_disposition),
+            TypeAnnotation {
+                kind: TypeName::Named(Identifier::new("ScheduleDisposition", span)),
+                span,
+            }
+        );
+        let result_fields = [schedule_result_id, schedule_result_disposition]
+            .map(|id| self.get_field(id).expect("intrinsic result field").clone());
+        self.get_type_mut(schedule_result)
+            .expect("intrinsic result")
+            .kind = TypedTypeDeclKind::Record(result_fields.into_iter().collect());
+        let intrinsics = EventIntrinsicTypes {
+            schedule_result,
+            schedule_result_id,
+            schedule_result_disposition,
+            schedule_disposition,
+            pending,
+            current,
+            clamped,
+            dropped,
+            clamped_reason,
+            clamped_original_at,
+            dropped_reason,
+            reason,
+            late,
+            out_of_order,
+            current_overflow,
+            pending_overflow,
+        };
+        self.event_intrinsics = Some(intrinsics);
+        intrinsics
     }
 
     pub fn intern_sequence(&mut self, definition: ContainerType) -> ContainerTypeId {
