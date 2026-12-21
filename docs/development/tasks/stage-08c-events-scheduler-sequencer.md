@@ -1,6 +1,6 @@
 # Этап 8C — Typed offline events, scheduler и source sequencer
 
-- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; preparatory **8C.1** и production **8C.2–8C.6 завершены** по `SPEC.md` 0.37.0 и ADR 0046–0051/0054. Следующий production подэтап — **8C.7** по отдельной задаче и allowlist.
+- Статус: архитектура принята 2026-12-18 по `SPEC.md` 0.31.0 и ADR 0046; preparatory **8C.1** и production **8C.2–8C.7 завершены** по `SPEC.md` 0.38.0 и ADR 0046–0055. Следующий production подэтап — **8C.8** по отдельной задаче и allowlist.
 - Источники: `SPEC.md` §4.9, §4.11, §5.10, §5.13, §6.2, §7.12, §8, §9 (8C), §10; ADR 0018–0020, 0030, 0037–0041, 0045, 0046.
 - Детальная архитектура: `docs/Linen 8C — события, scheduler и секвенсор — спека.md` 0.2.
 - Основной stage document: `docs/development/stages/stage-08c-events-scheduler-sequencer.md`.
@@ -85,7 +85,7 @@ Release и performance acceptance относятся к production 8C.x и не 
 4. **8C.4 (завершён):** current events, emit, policies, offline trace и rollback; [acceptance report](../stages/stage-08c4-current-events.md).
 5. **8C.5 (завершён):** full bounded scheduler и `clear`; [acceptance report](../stages/stage-08c5-full-scheduler.md).
 6. **8C.6 (завершён):** stdlib events/notes/automation, source repeat и trigger APIs; [acceptance report](../stages/stage-08c6-stdlib-algorithms.md).
-7. **8C.7:** source pattern+automation sequencer и source reset.
+7. **8C.7 (завершён):** source pattern+automation sequencer и source reset; [acceptance report](../stages/stage-08c7-source-sequencer.md).
 8. **8C.8:** integrated hardening, performance и разблокировка 8D.
 
 Каждая задача начинается только после закрытия предыдущего DoD и получает собственный точный allowlist. Этот umbrella task не разрешает их production changes.

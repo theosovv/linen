@@ -41,6 +41,10 @@ pub fn stdlib_sources(logical_name: &str, source: &str) -> ModuleSourceSet {
             include_str!("../../stdlib/automation.ln"),
         ),
         (
+            "stdlib/sequencers.ln",
+            include_str!("../../stdlib/sequencers.ln"),
+        ),
+        (
             "stdlib/oscillators.ln",
             include_str!("../../stdlib/oscillators.ln"),
         ),

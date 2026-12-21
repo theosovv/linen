@@ -1,0 +1,23 @@
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/notes.ln" as notes;
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/sequencers.ln" as sequencers;
+
+event stream control: Events<sequencers.SequencerControl, 1>;
+
+let pending = scheduler<notes.NoteEvent, 8>();
+let score: Seq<Timed<sequencers.NoteStep>, 7> = [
+  at(u64(0), sequencers.Note { frequency_hz: notes.C4, velocity: 0.8, duration: u64(2400) }),
+  at(u64(1200), sequencers.Rest),
+  at(u64(4800), sequencers.Note { frequency_hz: notes.E4, velocity: 0.7, duration: u64(2400) }),
+  at(u64(6000), sequencers.Rest),
+  at(u64(9600), sequencers.Note { frequency_hz: notes.G4, velocity: 0.6, duration: u64(2400) }),
+  at(u64(12000), sequencers.Rest),
+  at(u64(14400), sequencers.Note { frequency_hz: notes.A4, velocity: 0.5, duration: u64(2400) })
+];
+let note_events = sequencers.play_notes(pending, control, u64(0), sequencers.OneShot, score);
+let state = notes.latch_mono(note_events, notes.mono_idle(notes.C4));
+let envelope = envelopes.adsr_with_trigger(state.gate, state.trigger, 0.005, 0.01, 0.6, 0.02);
+let out = oscillators.pm_sine_with_trigger(state.trigger, state.frequency_hz, envelope * 0.5, 0.25) * envelope * state.velocity * 0.2;
+
+render 400ms;

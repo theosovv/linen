@@ -503,6 +503,10 @@ const STDLIB_MODULES: &[(&str, &str)] = &[
         include_str!("../stdlib/automation.ln"),
     ),
     (
+        "stdlib/sequencers.ln",
+        include_str!("../stdlib/sequencers.ln"),
+    ),
+    (
         "stdlib/oscillators.ln",
         include_str!("../stdlib/oscillators.ln"),
     ),

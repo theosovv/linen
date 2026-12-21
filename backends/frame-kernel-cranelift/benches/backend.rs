@@ -1,3 +1,5 @@
+#[path = "../../../test-support/reference/event/control.rs"]
+mod control;
 #[allow(dead_code)]
 #[path = "../../../test-support/reference/envelope.rs"]
 mod envelope;
@@ -80,7 +82,7 @@ struct Workload {
     source_call: &'static str,
 }
 
-const WORKLOADS: [Workload; 16] = [
+const WORKLOADS: [Workload; 17] = [
     Workload {
         name: "gain",
         family: Some(Family::Mixing),
@@ -157,6 +159,11 @@ const WORKLOADS: [Workload; 16] = [
         source_call: "oscillators.pm_sine(480, 1.5, oscillators.sine(960))",
     },
     Workload {
+        name: "pattern_automation",
+        family: None,
+        source_call: "",
+    },
+    Workload {
         name: "source_dsp_stress_16",
         family: None,
         source_call: "",
@@ -188,7 +195,48 @@ struct ProgramPair {
     source: CompiledProgram,
 }
 
+fn pattern_sources() -> ModuleSourceSet {
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08c7-pattern-automation.ln"),
+    )
+    .unwrap();
+    for (path, module) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
+        (
+            "stdlib/automation.ln",
+            include_str!("../../../stdlib/automation.ln"),
+        ),
+        (
+            "stdlib/envelopes.ln",
+            include_str!("../../../stdlib/envelopes.ln"),
+        ),
+        (
+            "stdlib/events.ln",
+            include_str!("../../../stdlib/events.ln"),
+        ),
+        ("stdlib/notes.ln", include_str!("../../../stdlib/notes.ln")),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/sequencers.ln",
+            include_str!("../../../stdlib/sequencers.ln"),
+        ),
+    ] {
+        sources.add_module(path, module).unwrap();
+    }
+    sources
+}
+
 fn sources(workload: &Workload) -> ModuleSourceSet {
+    if workload.name == "pattern_automation" {
+        return pattern_sources();
+    }
     if workload.family.is_none() {
         return stress::sources();
     }
@@ -209,6 +257,21 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
 }
 
 fn graph_text(workload: &Workload) -> String {
+    if workload.name == "pattern_automation" {
+        let mut text = sources(workload).entry_source().to_owned();
+        for module in [
+            include_str!("../../../stdlib/constants.ln"),
+            include_str!("../../../stdlib/automation.ln"),
+            include_str!("../../../stdlib/envelopes.ln"),
+            include_str!("../../../stdlib/events.ln"),
+            include_str!("../../../stdlib/notes.ln"),
+            include_str!("../../../stdlib/oscillators.ln"),
+            include_str!("../../../stdlib/sequencers.ln"),
+        ] {
+            text.push_str(module);
+        }
+        return text;
+    }
     if workload.family.is_none() {
         return stress::graph_text();
     }
@@ -603,9 +666,84 @@ fn optimization_name(optimization: OptimizationLevel) -> &'static str {
     }
 }
 
+fn pattern_values() -> Vec<f32> {
+    let mut notes = control::MonoLatch::new(440.0);
+    let cutoff = control::ParameterId(1);
+    let mut parameters = control::ParameterBank::new(&[(cutoff, 1000.0)]);
+    let mut adsr = envelope::Adsr::new();
+    let mut pm = pm::PmSine::new();
+    (0..9_600_u64)
+        .map(|frame| {
+            let iteration = frame / 4800;
+            let offset = frame % 4800;
+            let mut note_events = Vec::new();
+            if offset == 0 {
+                if iteration > 0 {
+                    note_events.push(control::NoteEvent::NoteOff {
+                        note_id: control::NoteId(2 * iteration),
+                    });
+                }
+                note_events.push(control::NoteEvent::NoteOn {
+                    note_id: control::NoteId(2 * iteration + 1),
+                    frequency_hz: 440.0,
+                    velocity: 0.8,
+                });
+            } else if offset == 2400 {
+                note_events.push(control::NoteEvent::NoteOff {
+                    note_id: control::NoteId(2 * iteration + 1),
+                });
+                note_events.push(control::NoteEvent::NoteOn {
+                    note_id: control::NoteId(2 * iteration + 2),
+                    frequency_hz: 660.0,
+                    velocity: 0.7,
+                });
+            }
+            let state = notes.next_batch(frame, &note_events).unwrap();
+
+            let parameter_events = if offset == 0 {
+                vec![control::ParameterEvent::Set {
+                    parameter: cutoff,
+                    value: 1000.0,
+                }]
+            } else if offset == 2400 {
+                vec![control::ParameterEvent::LinearTo {
+                    parameter: cutoff,
+                    target: 3000.0,
+                    duration: 2400,
+                }]
+            } else {
+                Vec::new()
+            };
+            let parameter = parameters.next_frame(frame, &parameter_events).unwrap()[0].1;
+            let envelope = adsr
+                .next_sample_with_trigger(
+                    state.gate,
+                    state.trigger,
+                    envelope::Parameters {
+                        attack: 0.005,
+                        decay: 0.01,
+                        sustain: 0.6,
+                        release: 0.02,
+                    },
+                    SAMPLE_RATE,
+                )
+                .unwrap();
+            let repeated = if frame % 4800 == 0 { 0.25_f32 } else { 0.0 };
+            let index = envelope + parameter as f32 / 12_000.0 + repeated;
+            pm.next_sample_with_trigger(state.trigger, state.frequency_hz, index, 0.25, SAMPLE_RATE)
+                .unwrap()
+                * state.velocity
+                * 0.15
+        })
+        .collect()
+}
+
 fn native_values(workload: &Workload) -> Vec<f32> {
     use stress::native::{BiquadLowpass, Noise, OnePoleLowpass, Oscillator, OscillatorKind, pan};
 
+    if workload.name == "pattern_automation" {
+        return pattern_values();
+    }
     if workload.family.is_none() {
         return stress::native_samples(9_600);
     }
@@ -673,6 +811,7 @@ fn main() {
         return;
     }
     environment();
+    let filter = env::var("LINEN_BACKEND_BENCH_FILTER").ok();
     let mut aggregate: BTreeMap<(&'static str, Backend), (f64, f64)> = BTreeMap::new();
     let common = [OptimizationLevel::None, OptimizationLevel::Baseline]
         .into_iter()
@@ -680,6 +819,7 @@ fn main() {
             WORKLOADS
                 .iter()
                 .filter(|workload| workload.name != "pm_two_operator")
+                .filter(|workload| filter.as_deref().is_none_or(|name| name == workload.name))
                 .map(move |workload| (optimization, workload))
         });
     let pm = [OptimizationLevel::None, OptimizationLevel::Baseline]
@@ -688,6 +828,7 @@ fn main() {
             WORKLOADS
                 .iter()
                 .filter(|workload| workload.name == "pm_two_operator")
+                .filter(|workload| filter.as_deref().is_none_or(|name| name == workload.name))
                 .map(move |workload| (optimization, workload))
         });
     for (optimization, workload) in common.chain(pm) {
@@ -791,7 +932,12 @@ fn main() {
             );
             if matches!(
                 workload.name,
-                "gain" | "mix" | "one_pole_lowpass" | "pm_two_operator" | "source_dsp_stress_16"
+                "gain"
+                    | "mix"
+                    | "one_pole_lowpass"
+                    | "pm_two_operator"
+                    | "pattern_automation"
+                    | "source_dsp_stress_16"
             ) {
                 let repeated = execution(&pair.source, &ir, backend, batch);
                 let block_aa = aa_percent(measured.block.median, repeated.block.median);

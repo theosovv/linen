@@ -2,13 +2,13 @@
 
 > Детальный architectural contract расширенного 8C. Единый нормативный источник правды для языка, diagnostics, execution и roadmap — корневой `SPEC.md`. Этот документ фиксирует согласованную с пользователем целевую архитектуру и декомпозицию; перенос деталей в `SPEC.md` и detailed ADR выполняется при старте соответствующего 8C.x. До отдельной задачи и точного allowlist документ не разрешает production-изменения.
 
-- Версия документа: 0.6.
+- Версия документа: 0.7.
 - Дата: 2026-12-21.
 - Репозиторий: `https://github.com/theosovv/linen`.
 - Проверенный baseline: `1fcac3d8c3259d444ccd8dcc2a8800b8a6eb84de`, `SPEC.md` 0.30.0.
-- Текущая нормативная редакция: `SPEC.md` 0.37.0 и ADR 0046–0051/0054.
+- Текущая нормативная редакция: `SPEC.md` 0.38.0 и ADR 0046–0055.
 - Baseline implementation: 8A, 8B и production 8C.2–8C.6 завершены; stdlib events/notes/automation и trigger APIs реализованы и приняты.
-- Статус: 8C.1 semantics/oracle и production 8C.2–8C.6 завершены. Следующий production подэтап — 8C.7.
+- Статус: 8C.1 semantics/oracle и production 8C.2–8C.7 завершены. Следующий production подэтап — 8C.8 по отдельной задаче и allowlist.
 
 ## 1. Зафиксированные решения
 
@@ -823,6 +823,16 @@ Engine reset независимо и одновременно возвращае
 
 После Engine reset event trace и audio совпадают с fresh Engine при одинаковых inputs/config. Host external input trace не изменяется; повторная подача происходит явно.
 
+### 11.4. Concrete canonical API 8C.7 — ADR 0055
+
+`stdlib/sequencers.ln` использует explicit imports events/notes/automation и не добавляет Kernel operations. `PatternMode` содержит OneShot/Loop, `SequencerControl` — Cancel/Reset/Restart, `NoteStep` — Rest/Note с frequency/velocity/duration. `schedule_score` регистрирует absolute score один раз; `play` добавляет controlled playback, а `play_notes` создаёт NoteOn/NoteOff и выдаёт per-instance NoteId с 1 без reuse. Loop offsets относительны к iteration start; one-shot сохраняет absolute `Timed.at` и использует declared start как registration frame.
+
+Cancel очищает только собственный scheduler и останавливает pattern до Restart без musical reset. Reset дополнительно возвращает registration/iteration/NoteId к initial. `note_resets` и `parameter_resets` материализуют NoteReset и ParameterReset для declared parameters; pattern stream объединяется первым, reset stream — вторым, поэтому reset является последним reducer input при сохранении current/dispatched history. Restart принимает только current/future absolute start, очищает собственный pending и восстанавливает NoteId, но не создаёт musical reset controls.
+
+Zero period, out-of-period offset, past restart и wrapping time/duration additions получают checked source `E4001`. Zero note duration создаёт ordered On→Off. Rest не создаёт events. NoteId MAX допустим один раз; следующая попытка получает source `E4001`. `transpose` использует canonical map: NoteId/velocity/time сохраняются, frequency умножается на ratio, derived output получает новые EventId/sequence. Absolute playback clock реализован как `feedback(previous: U64, 0) { previous + 1 } - 1` и не сбрасывается source reset; Engine reset восстанавливает его вместе со Stores.
+
+Полные signatures, rejected alternatives, fixed workload и execution acceptance находятся в ADR 0055 и `docs/development/tasks/stage-08c7-source-sequencer.md`.
+
 ## 12. Diagnostics
 
 ### 12.1. Категории
@@ -1261,6 +1271,8 @@ DoD:
 - `pattern_automation` benchmark и zero-allocation gates зелёные.
 - Ни одна sequencer pattern не зашита в Rust production.
 
+**Приёмка 8C.7:** ADR 0055 и `SPEC.md` 0.38.0 реализованы. Absolute score, one-shot/loop, rests, independent note/automation lanes, typed controls, NoteId/reset streams, transpose и canonical traces работают на VM/safe/Cranelift. Root debug/release по **783/783**, adapter по **63/63**, serial allocations **21/21**, 0 failed/ignored; static/doctest/rustdoc зелёные. Working-tree `pattern_automation` проходит parity и required supported Engine AA/absolute budgets; direct compiled Baseline A/A offline 5.085% и safe absolute failures задокументированы. Integrated commit-bound verdict остаётся на 8C.8. Отчёты: `docs/development/tasks/stage-08c7-source-sequencer.md` и `docs/development/stages/stage-08c7-source-sequencer.md`.
+
 ### 8C.8 — Integrated hardening и разблокировка 8D
 
 **Результат:** расширенный 8C принят как единая subsystem, а не набор несвязанных primitives.
@@ -1389,6 +1401,11 @@ git diff --check
 Только этот полный результат разблокирует 8D. Более ранний working step sequencer сам по себе не означает завершение расширенного 8C.
 
 ## Changelog документа
+
+### 0.7 — 2026-12-21
+
+- Принят ADR 0055 и concrete source API 8C.7: absolute/relative playback, typed commands, NoteStep/Rest, NoteId lifecycle, reset streams и transpose.
+- Зафиксированы dedicated scheduler/Store ownership, checked time arithmetic, reset/merge ordering и fixed `pattern_automation` workload.
 
 ### 0.3 — 2026-12-18
 

@@ -71,10 +71,11 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0048 — bounded CFG folds/each и selected-arm runtime match](0048-bounded-cfg-and-runtime-match.md); реализован и принят для production 8C.3.
 - [0049 — bounded scheduler, zero-based identity и first-touch rollback](0049-scheduler-identity-and-rollback.md); Store/current-event rollback реализован в 8C.2/8C.4, full scheduler — в 8C.5.
 - [0050 — host input policies, bounded report и deterministic EventTrace](0050-event-policies-and-observability.md); реализован в production 8C.4.
-- [0051 — source notes, position automation, trigger APIs и reset](0051-source-notes-automation-and-reset.md); notes/automation/trigger APIs реализованы в 8C.6, source sequencer/reset назначен 8C.7.
+- [0051 — source notes, position automation, trigger APIs и reset](0051-source-notes-automation-and-reset.md); notes/automation/trigger APIs реализованы в 8C.6, source sequencer/reset — в 8C.7.
 - [0052 — current-event execution, emit results и offline host boundary](0052-current-event-execution-and-offline-host.md); реализован в production 8C.4.
 - [0053 — full scheduler execution, queue descriptors и shared result scratch](0053-full-scheduler-execution-and-queue-layout.md); реализован и принят в production 8C.5.
 - [0054 — inline-only source parameters, `wide_u64` и resettable phase](0054-inline-parameters-wide-u64-resettable-phase.md); реализован и принят в production 8C.6.
+- [0055 — source pattern sequencer, typed playback controls и reset streams](0055-source-pattern-sequencer-and-reset-controls.md); реализован и принят в production 8C.7.
 
 ### Решения о направлении Core 0.1 и продукта
 

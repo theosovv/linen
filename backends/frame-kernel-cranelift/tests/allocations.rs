@@ -451,3 +451,87 @@ fn spec_4_11_compiled_scheduler_has_zero_steady_state_allocations() {
     );
     assert_eq!(measure(|| kernel.reset()), 0);
 }
+
+#[test]
+fn spec_4_11_compiled_pattern_automation_has_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08c7-pattern-automation.ln"),
+    )
+    .unwrap();
+    for (path, source) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/envelopes.ln",
+            include_str!("../../../stdlib/envelopes.ln"),
+        ),
+        (
+            "stdlib/events.ln",
+            include_str!("../../../stdlib/events.ln"),
+        ),
+        ("stdlib/notes.ln", include_str!("../../../stdlib/notes.ln")),
+        (
+            "stdlib/automation.ln",
+            include_str!("../../../stdlib/automation.ln"),
+        ),
+        (
+            "stdlib/sequencers.ln",
+            include_str!("../../../stdlib/sequencers.ln"),
+        ),
+    ] {
+        sources.add_module(path, source).unwrap();
+    }
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(128),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+}

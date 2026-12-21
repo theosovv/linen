@@ -1,0 +1,39 @@
+use "stdlib/automation.ln" as automation;
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/events.ln" as events;
+use "stdlib/notes.ln" as notes;
+use "stdlib/oscillators.ln" as oscillators;
+use "stdlib/sequencers.ln" as sequencers;
+
+event stream control: Events<sequencers.SequencerControl, 1>;
+
+let note_pending = scheduler<notes.NoteEvent, 8>();
+let note_pattern: Seq<Timed<sequencers.NoteStep>, 4> = [
+  at(u64(0), sequencers.Note { frequency_hz: 440.0, velocity: 0.8, duration: u64(2400) }),
+  at(u64(1200), sequencers.Rest),
+  at(u64(2400), sequencers.Note { frequency_hz: 660.0, velocity: 0.7, duration: u64(2400) }),
+  at(u64(3600), sequencers.Rest)
+];
+let note_events = sequencers.play_notes(note_pending, control, u64(0), sequencers.Loop { period: u64(4800) }, note_pattern);
+let state = notes.latch_mono(note_events, notes.mono_idle(notes.A4));
+
+let cutoff = automation.ParameterId { value: u64(1) };
+let parameter_pending = scheduler<automation.ParameterEvent, 4>();
+let parameter_pattern: Seq<Timed<automation.ParameterEvent>, 2> = [
+  at(u64(0), automation.Set { parameter: cutoff, value: 1000.0 }),
+  at(u64(2400), automation.LinearTo { parameter: cutoff, target: 3000.0, duration: u64(2400) })
+];
+let parameter_events = sequencers.play(parameter_pending, control, u64(0), sequencers.Loop { period: u64(4800) }, parameter_pattern);
+let initial: Seq<automation.ParameterState, 1> = [automation.parameter(cutoff, 1000.0)];
+let bank = automation.parameter_bank(initial);
+let updated = automation.apply(bank, initial, parameter_events);
+
+let repeat_pending = scheduler<Sig, 1>();
+let repeated = events.repeat(repeat_pending, u64(0), u64(4800), 0.25);
+let repeated_sum: Sig = fold_events(repeated, 0.0, (sum, occurrence) => sum + occurrence.payload);
+
+let envelope = envelopes.adsr_with_trigger(state.gate, state.trigger, 0.005, 0.01, 0.6, 0.02);
+let index = envelope + narrow(automation.value(bank, initial, cutoff)) / 12000 + repeated_sum;
+let out = oscillators.pm_sine_with_trigger(state.trigger, state.frequency_hz, index, 0.25) * state.velocity * 0.15;
+
+render 200ms;
