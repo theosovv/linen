@@ -10,7 +10,11 @@ use crate::{
         FeedbackGroupField, FeedbackInitial, FeedbackOperand, Instruction, Operand, OutputLayout,
         StoreValueType,
     },
-    event::{EventDirection, EventScalarType},
+    event::{
+        EventDirection, EventScalarType, EventStreamDescriptor, event_budget_sum,
+        loop_frame_budget_bytes, loop_snapshot_budget_bytes, record_budget_layout,
+        scalar_budget_layout, seq_budget_bytes, store_budget_bytes,
+    },
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -744,7 +748,8 @@ struct BytecodeGroupProtocol {
 }
 
 pub fn verify(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
-    verify_with_initializers(bytecode, &RegisterInitialization::default(), true)
+    verify_with_initializers(bytecode, &RegisterInitialization::default(), true)?;
+    verify_event_loop_scoping_and_metadata(bytecode)
 }
 
 fn event_store_type(ty: EventScalarType) -> StoreValueType {
@@ -1040,6 +1045,11 @@ fn verify_events(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
         if loops.insert(descriptor.control, index).is_some()
             || descriptor.stream >= bytecode.events.len()
             || descriptor.leaves_per_event != descriptor.leaf_types.len()
+            || bytecode.events.get(descriptor.stream).is_none_or(|stream| {
+                stream.capacity != descriptor.capacity
+                    || stream.leaves_per_event() != descriptor.leaves_per_event
+                    || stream.leaf_types().collect::<Vec<_>>() != descriptor.leaf_types
+            })
         {
             return Err(BytecodeVerifyError::InvalidEvent {
                 instruction: 0,
@@ -1054,6 +1064,341 @@ fn verify_events(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
         &mut BTreeSet::new(),
         &mut BTreeMap::new(),
     )
+}
+
+pub(crate) fn store_value_budget_pair(ty: StoreValueType) -> (usize, usize) {
+    let scalar = match ty {
+        StoreValueType::Audio => EventScalarType::Sig,
+        StoreValueType::Wide => EventScalarType::Sig64,
+        StoreValueType::Word => EventScalarType::U64,
+        StoreValueType::Predicate => EventScalarType::Bool,
+    };
+    scalar_budget_layout(scalar)
+}
+
+pub(crate) fn group_operand_budget_pair(operand: GroupOperand) -> (usize, usize) {
+    match operand {
+        GroupOperand::Scalar(_) => (8, 8),
+        GroupOperand::Audio(_) => scalar_budget_layout(EventScalarType::Sig),
+        GroupOperand::Wide(_) => scalar_budget_layout(EventScalarType::Sig64),
+        GroupOperand::Word(_) => scalar_budget_layout(EventScalarType::U64),
+        GroupOperand::Predicate(_) => scalar_budget_layout(EventScalarType::Bool),
+    }
+}
+
+pub(crate) fn bytecode_store_budget_terms(stores: &[super::BytecodeStore]) -> Vec<Option<usize>> {
+    stores
+        .iter()
+        .map(|store| {
+            let pairs = store
+                .leaf_types
+                .iter()
+                .map(|ty| store_value_budget_pair(*ty))
+                .collect::<Vec<_>>();
+            record_budget_layout(&pairs).and_then(|pair| store_budget_bytes(pair.0, store.capacity))
+        })
+        .collect()
+}
+
+pub(crate) fn bytecode_sequence_budget_terms(
+    sequences: &[super::BytecodeSequence],
+) -> Vec<Option<usize>> {
+    sequences
+        .iter()
+        .map(|sequence| {
+            let pairs = sequence
+                .leaf_types
+                .iter()
+                .map(|ty| store_value_budget_pair(*ty))
+                .collect::<Vec<_>>();
+            record_budget_layout(&pairs)
+                .and_then(|pair| seq_budget_bytes(pair.0, sequence.capacity))
+        })
+        .collect()
+}
+
+pub(crate) fn bytecode_loop_control_bytes(
+    instructions: &[Instruction],
+    events: &[EventStreamDescriptor],
+) -> Option<usize> {
+    let mut maximum = 0_usize;
+    for instruction in instructions {
+        match instruction {
+            Instruction::BoundedLoop {
+                accumulators,
+                next,
+                body,
+                event,
+                ..
+            } => {
+                let acc_pairs = accumulators
+                    .iter()
+                    .map(|operand| group_operand_budget_pair(*operand))
+                    .collect::<Vec<_>>();
+                let next_sizes = next.iter().try_fold(0_usize, |sum, operand| {
+                    sum.checked_add(group_operand_budget_pair(*operand).0)
+                })?;
+                let snapshot = match event {
+                    Some(stream) => loop_snapshot_budget_bytes(events.get(*stream)?)?,
+                    None => 0,
+                };
+                let frame = loop_frame_budget_bytes(snapshot, &acc_pairs, next_sizes)?;
+                let nested = bytecode_loop_control_bytes(&body.instructions, events)?;
+                maximum = maximum.max(frame.checked_add(nested)?);
+            }
+            Instruction::RuntimeMatch { arms, .. } => {
+                let mut match_max = 0_usize;
+                for arm in arms {
+                    match_max =
+                        match_max.max(bytecode_loop_control_bytes(&arm.body.instructions, events)?);
+                }
+                maximum = maximum.max(match_max);
+            }
+            Instruction::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                let left = bytecode_loop_control_bytes(&when_true.instructions, events)?;
+                let right = bytecode_loop_control_bytes(&when_false.instructions, events)?;
+                maximum = maximum.max(left.max(right));
+            }
+            _ => {}
+        }
+    }
+    Some(maximum)
+}
+
+pub(crate) fn bytecode_event_memory_budget(bytecode: &Bytecode) -> Option<usize> {
+    let control_bytes = bytecode_loop_control_bytes(&bytecode.instructions, &bytecode.events)?;
+    let store_terms = bytecode_store_budget_terms(&bytecode.stores);
+    let sequence_terms = bytecode_sequence_budget_terms(&bytecode.sequences);
+    event_budget_sum(
+        &bytecode.events,
+        store_terms.into_iter(),
+        sequence_terms.into_iter(),
+        bytecode.emit_payloads.len(),
+        control_bytes,
+    )
+}
+
+struct EventLoopScope {
+    control: usize,
+    index_word: usize,
+    stream: usize,
+}
+
+fn operand_writes_active_word(operand: GroupOperand, active_indices: &[usize]) -> bool {
+    matches!(operand, GroupOperand::Word(register) if active_indices.contains(&register.index()))
+}
+
+fn instruction_writes_active_word(instruction: &Instruction, active_indices: &[usize]) -> bool {
+    match instruction {
+        Instruction::ConstWord { dst, .. }
+        | Instruction::WordFromScalar { dst, .. }
+        | Instruction::SelectWord { dst, .. }
+        | Instruction::NegWord { dst, .. }
+        | Instruction::BinaryWord { dst, .. }
+        | Instruction::WordBinary { dst, .. }
+        | Instruction::FeedbackWordRead { dst, .. }
+        | Instruction::FeedbackWordWrite { dst, .. }
+        | Instruction::BoundsCheck { dst, .. }
+        | Instruction::EventLength { dst, .. }
+        | Instruction::EmitResult { dst, .. }
+        | Instruction::Clear { dst, .. } => active_indices.contains(&dst.index()),
+        Instruction::FeedbackGroupRead { dst, .. }
+        | Instruction::FeedbackGroupWrite { dst, .. }
+        | Instruction::LazySelect { dst, .. }
+        | Instruction::StoreGet { dst, .. }
+        | Instruction::SeqGet { dst, .. }
+        | Instruction::EventRead { dst, .. }
+        | Instruction::EventResultPayload { dst, .. } => {
+            operand_writes_active_word(*dst, active_indices)
+        }
+        _ => false,
+    }
+}
+
+fn verify_real_event_tree(
+    instructions: &[Instruction],
+    loops_map: &BTreeMap<usize, usize>,
+    active_loops: &mut Vec<EventLoopScope>,
+    active_indices: &mut Vec<usize>,
+    seen_controls: &mut BTreeSet<usize>,
+    result_instructions: &mut usize,
+) -> Result<(), BytecodeVerifyError> {
+    for instruction in instructions {
+        match instruction {
+            Instruction::BoundedLoop {
+                control,
+                index,
+                accumulators,
+                next,
+                body,
+                event,
+                ..
+            } => {
+                if active_indices.contains(&index.index())
+                    || accumulators
+                        .iter()
+                        .chain(next)
+                        .any(|operand| operand_writes_active_word(*operand, active_indices))
+                {
+                    return Err(BytecodeVerifyError::InvalidControlFlow { instruction: 0 });
+                }
+                match event {
+                    Some(stream) => {
+                        if !seen_controls.insert(*control) || !loops_map.contains_key(control) {
+                            return Err(BytecodeVerifyError::InvalidEvent {
+                                instruction: 0,
+                                stream: *stream,
+                            });
+                        }
+                        active_loops.push(EventLoopScope {
+                            control: *control,
+                            index_word: index.index(),
+                            stream: *stream,
+                        });
+                        active_indices.push(index.index());
+                        let nested = verify_real_event_tree(
+                            &body.instructions,
+                            loops_map,
+                            active_loops,
+                            active_indices,
+                            seen_controls,
+                            result_instructions,
+                        );
+                        active_loops.pop();
+                        active_indices.pop();
+                        nested?;
+                    }
+                    None => {
+                        active_indices.push(index.index());
+                        let nested = verify_real_event_tree(
+                            &body.instructions,
+                            loops_map,
+                            active_loops,
+                            active_indices,
+                            seen_controls,
+                            result_instructions,
+                        );
+                        active_indices.pop();
+                        nested?;
+                    }
+                }
+            }
+            Instruction::RuntimeMatch { arms, results } => {
+                if results
+                    .iter()
+                    .any(|operand| operand_writes_active_word(*operand, active_indices))
+                {
+                    return Err(BytecodeVerifyError::InvalidControlFlow { instruction: 0 });
+                }
+                for arm in arms {
+                    verify_real_event_tree(
+                        &arm.body.instructions,
+                        loops_map,
+                        active_loops,
+                        active_indices,
+                        seen_controls,
+                        result_instructions,
+                    )?;
+                }
+            }
+            Instruction::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                verify_real_event_tree(
+                    &when_true.instructions,
+                    loops_map,
+                    active_loops,
+                    active_indices,
+                    seen_controls,
+                    result_instructions,
+                )?;
+                verify_real_event_tree(
+                    &when_false.instructions,
+                    loops_map,
+                    active_loops,
+                    active_indices,
+                    seen_controls,
+                    result_instructions,
+                )?;
+            }
+            other => {
+                if instruction_writes_active_word(other, active_indices) {
+                    return Err(BytecodeVerifyError::InvalidControlFlow { instruction: 0 });
+                }
+                if matches!(
+                    other,
+                    Instruction::Emit { .. }
+                        | Instruction::Schedule { .. }
+                        | Instruction::Reschedule { .. }
+                        | Instruction::Find { .. }
+                ) {
+                    *result_instructions += 1;
+                }
+                if let Instruction::EventRead { control, index, .. } = other {
+                    let matching = active_loops.iter().find(|entry| entry.control == *control);
+                    let Some(entry) = matching else {
+                        return Err(BytecodeVerifyError::InvalidEvent {
+                            instruction: 0,
+                            stream: *control,
+                        });
+                    };
+                    if entry.index_word != index.index() {
+                        return Err(BytecodeVerifyError::InvalidEvent {
+                            instruction: 0,
+                            stream: entry.stream,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_event_loop_scoping_and_metadata(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {
+    let loops_map = bytecode
+        .event_loops
+        .iter()
+        .enumerate()
+        .map(|(index, descriptor)| (descriptor.control, index))
+        .collect::<BTreeMap<_, _>>();
+    let mut active_loops = Vec::new();
+    let mut active_indices = Vec::new();
+    let mut seen_controls = BTreeSet::new();
+    let mut result_instructions = 0_usize;
+    verify_real_event_tree(
+        &bytecode.instructions,
+        &loops_map,
+        &mut active_loops,
+        &mut active_indices,
+        &mut seen_controls,
+        &mut result_instructions,
+    )?;
+    if seen_controls.len() != bytecode.event_loops.len() {
+        return Err(BytecodeVerifyError::InvalidEvent {
+            instruction: 0,
+            stream: usize::MAX,
+        });
+    }
+    if result_instructions != bytecode.emit_payloads.len() {
+        return Err(BytecodeVerifyError::InvalidEmit {
+            instruction: 0,
+            call: bytecode.emit_payloads.len(),
+        });
+    }
+    if bytecode_event_memory_budget(bytecode) != Some(bytecode.event_memory_bytes) {
+        return Err(BytecodeVerifyError::InvalidEvent {
+            instruction: 0,
+            stream: usize::MAX,
+        });
+    }
+    Ok(())
 }
 
 fn verify_sequences(bytecode: &Bytecode) -> Result<(), BytecodeVerifyError> {

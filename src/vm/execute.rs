@@ -588,6 +588,9 @@ impl<'program> Vm<'program> {
     ) -> Result<Self, VmCreateError> {
         config.validate()?;
         let program = source.get();
+        crate::event::validate_event_config(&program.events, event_config)?;
+        let event_memory_bytes = crate::bytecode::bytecode_event_memory_budget(program)
+            .ok_or(VmCreateError::SizeOverflow)?;
         let scalar_bytes =
             checked_allocation_bytes(program.scalar_register_count, size_of::<f64>())?;
         let audio_buffer_bytes = checked_allocation_bytes(config.block_size, size_of::<f32>())?;
@@ -621,9 +624,9 @@ impl<'program> Vm<'program> {
             checked_allocation_bytes(program.stores.len(), size_of::<bool>())?;
         let sequence_header_bytes =
             checked_allocation_bytes(program.sequences.len(), size_of::<Vec<StoreValue>>())?;
-        if program.event_memory_bytes > config.max_event_memory_bytes {
+        if event_memory_bytes > config.max_event_memory_bytes {
             return Err(VmCreateError::EventMemoryLimit {
-                requested: program.event_memory_bytes,
+                requested: event_memory_bytes,
                 limit: config.max_event_memory_bytes,
             });
         }
@@ -642,7 +645,7 @@ impl<'program> Vm<'program> {
             store_checkpoint_header_bytes,
             store_checkpoint_touched_bytes,
             sequence_header_bytes,
-            program.event_memory_bytes,
+            event_memory_bytes,
         ]
         .into_iter()
         .try_fold(0_usize, |total, bytes| total.checked_add(bytes))

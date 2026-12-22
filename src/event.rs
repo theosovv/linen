@@ -1,6 +1,10 @@
 use std::{error::Error, fmt};
 
 use crate::diagnostic::ErrorCode;
+use crate::sema::{
+    BATCH_HEADER_BYTES, CURSOR_BYTES, EMIT_RESULT_BYTES, REPORT_COUNTER_BYTES,
+    REPORT_FIRST_AFFECTED_BYTES, SCHEDULER_HEADER_BYTES, TRACE_METADATA_BYTES, align_up,
+};
 
 pub const EVENT_RESULT_LEAVES: usize = 5;
 pub const EVENT_METADATA_LEAVES: usize = 3;
@@ -167,9 +171,11 @@ pub fn validate_event_config(
     descriptors: &[EventStreamDescriptor],
     config: &EventConfig,
 ) -> Result<(), EventConfigError> {
-    let mut configured = Vec::with_capacity(config.policies.len());
-    for entry in &config.policies {
-        if configured.contains(&(entry.queue, entry.reason)) {
+    for (index, entry) in config.policies.iter().enumerate() {
+        if config.policies[..index]
+            .iter()
+            .any(|prior| prior.queue == entry.queue && prior.reason == entry.reason)
+        {
             return Err(EventConfigError::DuplicatePolicy {
                 queue: entry.queue,
                 reason: entry.reason,
@@ -193,7 +199,6 @@ pub fn validate_event_config(
         {
             return Err(EventConfigError::UnknownQueue(entry.queue));
         }
-        configured.push((entry.queue, entry.reason));
     }
     Ok(())
 }
@@ -211,6 +216,8 @@ pub enum EventConfigError {
         policy: EventPolicy,
     },
     SizeOverflow,
+    InvalidQueue(QueueId),
+    InvalidLoop(usize),
     UnsupportedExecutor,
 }
 
@@ -303,7 +310,59 @@ impl EventError {
 
 impl fmt::Display for EventError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "event execution failed: {self:?}")
+        match self {
+            Self::Direction { queue, .. } => write!(
+                formatter,
+                "event direction mismatch on queue {}",
+                queue.index()
+            ),
+            Self::Payload { queue, .. } => write!(
+                formatter,
+                "event payload mismatch on queue {}",
+                queue.index()
+            ),
+            Self::Rejected {
+                queue,
+                reason,
+                at,
+                capacity,
+                ..
+            } => {
+                let reason_label = match reason {
+                    EventPolicyReason::Late => "late",
+                    EventPolicyReason::OutOfOrder => "out-of-order",
+                    EventPolicyReason::CurrentOverflow => "current capacity",
+                    EventPolicyReason::PendingOverflow => "pending capacity",
+                };
+                write!(
+                    formatter,
+                    "event on queue {} rejected by {reason_label} policy at {at}",
+                    queue.index()
+                )?;
+                if let Some(capacity) = capacity {
+                    write!(formatter, " (capacity {capacity})")?;
+                }
+                Ok(())
+            }
+            Self::MutationLimit { queue, at, .. } => {
+                write!(formatter, "event mutation budget exceeded at {at}")?;
+                if let Some(queue) = queue {
+                    write!(formatter, " on queue {}", queue.index())?;
+                }
+                Ok(())
+            }
+            Self::IdentityExhausted {
+                queue, sequence, ..
+            } => write!(
+                formatter,
+                "event {} exhausted on queue {}",
+                if *sequence { "sequence" } else { "identity" },
+                queue.index()
+            ),
+            Self::UnsupportedExecutor { .. } => {
+                write!(formatter, "event operation is unsupported by this executor")
+            }
+        }
     }
 }
 
@@ -460,6 +519,20 @@ struct TraceCursor {
     counter_overflow: bool,
 }
 
+fn fallible_vec_with_capacity<T>(len: usize) -> Result<Vec<T>, EventConfigError> {
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| EventConfigError::SizeOverflow)?;
+    Ok(values)
+}
+
+fn fallible_filled_vec<T: Copy>(len: usize, value: T) -> Result<Vec<T>, EventConfigError> {
+    let mut values = fallible_vec_with_capacity(len)?;
+    values.resize(len, value);
+    Ok(values)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EventTrace {
     records: Vec<EventTraceRecord>,
@@ -471,7 +544,10 @@ pub struct EventTrace {
 }
 
 impl EventTrace {
-    fn new(config: &EventConfig, descriptors: &[EventStreamDescriptor]) -> Self {
+    fn new(
+        config: &EventConfig,
+        descriptors: &[EventStreamDescriptor],
+    ) -> Result<Self, EventConfigError> {
         let enabled = config.trace_capacity.is_some();
         let capacity = config.trace_capacity.unwrap_or(0);
         let maximum_payload_leaves = descriptors
@@ -479,24 +555,25 @@ impl EventTrace {
             .map(|descriptor| descriptor.payload_leaves.len())
             .max()
             .unwrap_or(0);
-        let records = (0..capacity)
-            .map(|_| EventTraceRecord {
+        let mut records = fallible_vec_with_capacity(capacity)?;
+        for _ in 0..capacity {
+            records.push(EventTraceRecord {
                 queue: QueueId::new(0),
                 id: 0,
                 at: 0,
                 sequence: 0,
-                payload: vec![EventScalar::U64(0); maximum_payload_leaves],
+                payload: fallible_filled_vec(maximum_payload_leaves, EventScalar::U64(0))?,
                 payload_len: 0,
-            })
-            .collect();
-        Self {
+            });
+        }
+        Ok(Self {
             records,
             records_len: 0,
             enabled,
             capacity,
             maximum_payload_leaves,
             cursor: TraceCursor::default(),
-        }
+        })
     }
 
     pub fn records(&self) -> &[EventTraceRecord] {
@@ -585,6 +662,7 @@ pub enum HostDisposition {
 struct HostClassification {
     at: u64,
     disposition: HostDisposition,
+    prior_clamp: Option<EventPolicyReason>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -718,7 +796,7 @@ pub struct EventState {
     streams: Vec<EventBatch>,
     checkpoints: Vec<EventBatchCheckpoint>,
     stream_touched: Vec<bool>,
-    queue_slots: Vec<Option<usize>>,
+    queue_map: Vec<(QueueId, usize)>,
     event_cursor: EventCursor,
     event_cursor_checkpoint: EventCursor,
     watermarks: Vec<Option<u64>>,
@@ -732,7 +810,7 @@ pub struct EventState {
     emit_payloads: Vec<Vec<EventScalar>>,
     emit_results: Vec<[u64; EVENT_RESULT_LEAVES]>,
     dispatch_payload: Vec<EventScalar>,
-    loops: Vec<Option<EventLoop>>,
+    loops: Vec<(usize, EventLoop)>,
     mutation_limit: u64,
     mutation_used: u64,
 }
@@ -745,19 +823,23 @@ impl EventState {
         config: &EventConfig,
     ) -> Result<Self, EventConfigError> {
         validate_event_config(descriptors, config)?;
-        let mut queue_slots = Vec::new();
-        for descriptor in descriptors {
-            let slot = descriptor.id.index();
-            if slot >= queue_slots.len() {
-                queue_slots.resize(slot + 1, None);
-            }
-            queue_slots[slot] = Some(
-                descriptors
-                    .iter()
-                    .position(|candidate| candidate.id == descriptor.id)
-                    .expect("descriptor exists"),
-            );
+        let mut queue_map = descriptors
+            .iter()
+            .enumerate()
+            .map(|(index, descriptor)| (descriptor.id, index))
+            .collect::<Vec<_>>();
+        queue_map.sort_by_key(|entry| entry.0);
+        if queue_map
+            .windows(2)
+            .any(|window| window[0].0 == window[1].0)
+        {
+            let duplicate = queue_map
+                .windows(2)
+                .find(|window| window[0].0 == window[1].0)
+                .map_or(QueueId::new(0), |window| window[0].0);
+            return Err(EventConfigError::InvalidQueue(duplicate));
         }
+
         let mut report = EventReport {
             entries: descriptors
                 .iter()
@@ -774,117 +856,129 @@ impl EventState {
                 .collect(),
             first_affected: None,
         };
-        let mut configured = Vec::with_capacity(config.policies.len());
         for entry in &config.policies {
-            if configured.contains(&(entry.queue, entry.reason)) {
-                return Err(EventConfigError::DuplicatePolicy {
-                    queue: entry.queue,
-                    reason: entry.reason,
-                });
-            }
-            if entry.policy == EventPolicy::Clamp
-                && !matches!(
-                    entry.reason,
-                    EventPolicyReason::Late | EventPolicyReason::OutOfOrder
-                )
-            {
-                return Err(EventConfigError::InvalidPolicy {
-                    queue: entry.queue,
-                    reason: entry.reason,
-                    policy: entry.policy,
-                });
-            }
             let Some(report_entry) = report.entries.iter_mut().find(|candidate| {
                 candidate.queue == entry.queue && candidate.reason == entry.reason
             }) else {
                 return Err(EventConfigError::UnknownQueue(entry.queue));
             };
             report_entry.policy = entry.policy;
-            configured.push((entry.queue, entry.reason));
         }
-        let streams = descriptors
-            .iter()
-            .map(|descriptor| {
-                let capacity = usize::try_from(descriptor.capacity)
-                    .map_err(|_| EventConfigError::SizeOverflow)?;
-                let leaves = capacity
-                    .checked_mul(descriptor.leaves_per_event())
-                    .ok_or(EventConfigError::SizeOverflow)?;
-                let mut values = Vec::with_capacity(leaves);
-                for _ in 0..capacity {
-                    values.extend(descriptor.leaf_types().map(EventScalar::zero));
-                }
-                let pending_values = if descriptor.direction == EventDirection::Scheduler {
-                    values.clone()
-                } else {
-                    Vec::new()
-                };
-                Ok(EventBatch {
-                    len: 0,
-                    sequence: EventCursor::default(),
-                    values,
-                    pending_len: 0,
-                    pending_values,
-                })
-            })
-            .collect::<Result<Vec<_>, EventConfigError>>()?;
-        let checkpoints = streams
-            .iter()
-            .map(|stream| EventBatchCheckpoint {
+
+        let mut streams = Vec::new();
+        streams
+            .try_reserve_exact(descriptors.len())
+            .map_err(|_| EventConfigError::SizeOverflow)?;
+        for descriptor in descriptors {
+            let capacity =
+                usize::try_from(descriptor.capacity).map_err(|_| EventConfigError::SizeOverflow)?;
+            let leaves = capacity
+                .checked_mul(descriptor.leaves_per_event())
+                .ok_or(EventConfigError::SizeOverflow)?;
+            let mut values = fallible_vec_with_capacity(leaves)?;
+            for _ in 0..capacity {
+                values.extend(descriptor.leaf_types().map(EventScalar::zero));
+            }
+            let pending_values = if descriptor.direction == EventDirection::Scheduler {
+                let mut pending = fallible_vec_with_capacity(leaves)?;
+                pending.extend_from_slice(&values);
+                pending
+            } else {
+                Vec::new()
+            };
+            streams.push(EventBatch {
                 len: 0,
                 sequence: EventCursor::default(),
-                values: stream.values.clone(),
+                values,
                 pending_len: 0,
-                pending_values: stream.pending_values.clone(),
-            })
-            .collect();
-        let emit_payloads = emit_payloads
-            .iter()
-            .map(|payload| {
-                payload
-                    .iter()
-                    .copied()
-                    .map(EventScalar::zero)
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        let emit_count = emit_payloads.len();
-        let mut loop_slots = Vec::new();
+                pending_values,
+            });
+        }
+
+        let mut checkpoints = Vec::new();
+        checkpoints
+            .try_reserve_exact(streams.len())
+            .map_err(|_| EventConfigError::SizeOverflow)?;
+        for stream in &streams {
+            let mut values = fallible_vec_with_capacity(stream.values.len())?;
+            values.extend_from_slice(&stream.values);
+            let mut pending_values = fallible_vec_with_capacity(stream.pending_values.len())?;
+            pending_values.extend_from_slice(&stream.pending_values);
+            checkpoints.push(EventBatchCheckpoint {
+                len: 0,
+                sequence: EventCursor::default(),
+                values,
+                pending_len: 0,
+                pending_values,
+            });
+        }
+
+        let mut emit_payload_values = Vec::new();
+        emit_payload_values
+            .try_reserve_exact(emit_payloads.len())
+            .map_err(|_| EventConfigError::SizeOverflow)?;
+        for payload in emit_payloads {
+            let mut values = fallible_vec_with_capacity(payload.len())?;
+            values.extend(payload.iter().copied().map(EventScalar::zero));
+            emit_payload_values.push(values);
+        }
+
+        let mut loop_entries = Vec::new();
+        loop_entries
+            .try_reserve_exact(loops.len())
+            .map_err(|_| EventConfigError::SizeOverflow)?;
         for descriptor in loops {
+            let stream_descriptor = descriptors
+                .get(descriptor.stream)
+                .ok_or(EventConfigError::InvalidLoop(descriptor.control))?;
+            if descriptor.leaves_per_event != descriptor.leaf_types.len()
+                || descriptor.leaves_per_event != stream_descriptor.leaves_per_event()
+                || descriptor.capacity != stream_descriptor.capacity
+                || descriptor.leaf_types != stream_descriptor.leaf_types().collect::<Vec<_>>()
+            {
+                return Err(EventConfigError::InvalidLoop(descriptor.control));
+            }
             let capacity =
                 usize::try_from(descriptor.capacity).map_err(|_| EventConfigError::SizeOverflow)?;
             let length = capacity
                 .checked_mul(descriptor.leaves_per_event)
                 .ok_or(EventConfigError::SizeOverflow)?;
-            let mut values = Vec::with_capacity(length);
+            let mut values = fallible_vec_with_capacity(length)?;
             for _ in 0..capacity {
                 values.extend(descriptor.leaf_types.iter().copied().map(EventScalar::zero));
             }
-            if descriptor.stream >= descriptors.len() {
-                return Err(EventConfigError::UnknownQueue(QueueId::new(
-                    descriptor.stream as u32,
-                )));
-            }
-            if descriptor.control >= loop_slots.len() {
-                loop_slots.resize(descriptor.control + 1, None);
-            }
-            loop_slots[descriptor.control] = Some(EventLoop {
-                stream: descriptor.stream,
-                len: 0,
-                values,
-            });
+            loop_entries.push((
+                descriptor.control,
+                EventLoop {
+                    stream: descriptor.stream,
+                    len: 0,
+                    values,
+                },
+            ));
         }
-        let loops = loop_slots;
+        loop_entries.sort_by_key(|entry| entry.0);
+        if loop_entries
+            .windows(2)
+            .any(|window| window[0].0 == window[1].0)
+        {
+            let duplicate = loop_entries
+                .windows(2)
+                .find(|window| window[0].0 == window[1].0)
+                .map_or(0, |window| window[0].0);
+            return Err(EventConfigError::InvalidLoop(duplicate));
+        }
+
         let input_count = descriptors
             .iter()
             .filter(|descriptor| descriptor.direction == EventDirection::Input)
             .count();
+        let trace = EventTrace::new(config, descriptors)?;
         Ok(Self {
             descriptors: descriptors.to_vec(),
             streams,
             checkpoints,
             stream_touched: vec![false; descriptors.len()],
-            queue_slots,
+            queue_map,
             event_cursor: EventCursor::default(),
             event_cursor_checkpoint: EventCursor::default(),
             watermarks: vec![None; input_count],
@@ -893,10 +987,10 @@ impl EventState {
             staging_counts: vec![0; descriptors.len()],
             report_checkpoint: report.clone(),
             report,
-            trace: EventTrace::new(config, descriptors),
+            trace,
             trace_checkpoint: (0, TraceCursor::default()),
-            emit_payloads,
-            emit_results: vec![[0; EVENT_RESULT_LEAVES]; emit_count],
+            emit_payloads: emit_payload_values,
+            emit_results: vec![[0; EVENT_RESULT_LEAVES]; emit_payloads.len()],
             dispatch_payload: descriptors
                 .iter()
                 .max_by_key(|descriptor| descriptor.payload_leaves.len())
@@ -909,7 +1003,7 @@ impl EventState {
                         .collect()
                 })
                 .unwrap_or_default(),
-            loops,
+            loops: loop_entries,
             mutation_limit: config.max_event_mutations_per_frame,
             mutation_used: 0,
         })
@@ -961,7 +1055,10 @@ impl EventState {
     }
 
     fn queue_slot(&self, queue: QueueId) -> Option<usize> {
-        self.queue_slots.get(queue.index()).copied().flatten()
+        self.queue_map
+            .binary_search_by_key(&queue, |entry| entry.0)
+            .ok()
+            .map(|position| self.queue_map[position].1)
     }
 
     fn watermark_slot(&self, stream: usize) -> Option<usize> {
@@ -1106,7 +1203,7 @@ impl EventState {
         self.trace.reset();
         self.trace_checkpoint = self.trace.checkpoint();
         self.emit_results.fill([0; EVENT_RESULT_LEAVES]);
-        for event_loop in self.loops.iter_mut().flatten() {
+        for (_, event_loop) in &mut self.loops {
             event_loop.len = 0;
         }
         self.mutation_used = 0;
@@ -1163,56 +1260,40 @@ impl EventState {
         if input.dispatched {
             return Ok(());
         }
-        let previous = input.classification;
-        let mut watermark_update = None;
-        let mut classification = if let Some(existing) = previous {
-            let stream = self.queue_slot(input.queue).ok_or(EventError::Direction {
-                operation: None,
-                queue: input.queue,
-                sample_index,
-            })?;
-            self.watermark_slot(stream).ok_or(EventError::Direction {
-                operation: None,
-                queue: input.queue,
-                sample_index,
-            })?;
-            if existing.at < sample_index {
-                self.classify_host_reason(
-                    input,
-                    EventPolicyReason::Late,
-                    sample_index,
-                    sample_index,
-                )?
-            } else {
-                existing
-            }
-        } else {
-            let (classification, watermark) = self.classify_input(input, sample_index)?;
-            watermark_update = watermark;
-            classification
-        };
         let stream = self.queue_slot(input.queue).ok_or(EventError::Direction {
             operation: None,
             queue: input.queue,
             sample_index,
         })?;
-        if let Some(watermark) = watermark_update
-            && let Some(slot) = self.watermark_slot(stream)
-        {
-            self.staging_watermarks[slot] = Some(watermark);
-        }
-        if classification.at == sample_index
-            && !matches!(classification.disposition, HostDisposition::Dropped { .. })
+        let watermark_slot = self.watermark_slot(stream).ok_or(EventError::Direction {
+            operation: None,
+            queue: input.queue,
+            sample_index,
+        })?;
+
+        let (mut classification, mut fresh_watermark) = match input.classification {
+            Some(existing) if existing.at >= sample_index => (existing, None),
+            _ => self.classify_fresh_host_input(input, sample_index, stream, watermark_slot)?,
+        };
+
+        if !matches!(classification.disposition, HostDisposition::Dropped { .. })
+            && classification.at == sample_index
         {
             let capacity = self.descriptors[stream].capacity;
             if self.staging_counts[stream] as u64 >= capacity {
                 let reason = EventPolicyReason::CurrentOverflow;
                 let policy = self.policy(input.queue, reason);
                 if policy == EventPolicy::Drop {
+                    let prior_clamp = match classification.disposition {
+                        HostDisposition::Clamped { reason, .. } => Some(reason),
+                        _ => classification.prior_clamp,
+                    };
                     classification = HostClassification {
                         at: input.at,
                         disposition: HostDisposition::Dropped { reason },
+                        prior_clamp,
                     };
+                    fresh_watermark = None;
                 } else {
                     return Err(Self::reject(
                         None,
@@ -1229,26 +1310,27 @@ impl EventState {
                 self.staging_counts[stream] += 1;
             }
         }
-        if previous != Some(classification) {
-            input.staged_previous = previous;
+
+        if !matches!(classification.disposition, HostDisposition::Dropped { .. })
+            && let Some(watermark) = fresh_watermark
+        {
+            self.staging_watermarks[watermark_slot] = Some(watermark);
+        }
+        if input.classification != Some(classification) {
+            input.staged_previous = input.classification;
             input.staged = true;
             input.classification = Some(classification);
         }
         Ok(())
     }
 
-    fn classify_input(
+    fn classify_fresh_host_input(
         &self,
         input: &HostEvent,
         sample_index: u64,
+        stream: usize,
+        watermark_slot: usize,
     ) -> Result<(HostClassification, Option<u64>), EventError> {
-        let Some(stream) = self.queue_slot(input.queue) else {
-            return Err(EventError::Direction {
-                operation: None,
-                queue: input.queue,
-                sample_index,
-            });
-        };
         let descriptor = &self.descriptors[stream];
         if descriptor.direction != EventDirection::Input {
             return Err(EventError::Direction {
@@ -1269,57 +1351,84 @@ impl EventState {
                 sample_index,
             });
         }
-        let watermark_slot = self.watermark_slot(stream).expect("input watermark");
+
         let watermark = self.staging_watermarks[watermark_slot];
-        let classification = if input.at < sample_index {
-            self.classify_host_reason(input, EventPolicyReason::Late, sample_index, sample_index)?
-        } else if watermark.is_some_and(|previous| input.at < previous) {
-            self.classify_host_reason(input, EventPolicyReason::OutOfOrder, sample_index, input.at)?
-        } else {
+        if input.at < sample_index {
+            let reason = EventPolicyReason::Late;
+            return match self.policy(input.queue, reason) {
+                EventPolicy::Reject => Err(Self::reject(
+                    None,
+                    input.queue,
+                    reason,
+                    EventPolicy::Reject,
+                    input.at,
+                    None,
+                    None,
+                    sample_index,
+                )),
+                EventPolicy::Clamp => Ok((
+                    HostClassification {
+                        at: sample_index,
+                        disposition: HostDisposition::Clamped {
+                            reason,
+                            original_at: input.at,
+                        },
+                        prior_clamp: None,
+                    },
+                    Some(watermark.map_or(input.at, |previous| previous.max(input.at))),
+                )),
+                EventPolicy::Drop => Ok((
+                    HostClassification {
+                        at: input.at,
+                        disposition: HostDisposition::Dropped { reason },
+                        prior_clamp: None,
+                    },
+                    None,
+                )),
+            };
+        }
+        if watermark.is_some_and(|previous| input.at < previous) {
+            let reason = EventPolicyReason::OutOfOrder;
+            return match self.policy(input.queue, reason) {
+                EventPolicy::Reject => Err(Self::reject(
+                    None,
+                    input.queue,
+                    reason,
+                    EventPolicy::Reject,
+                    input.at,
+                    None,
+                    None,
+                    sample_index,
+                )),
+                EventPolicy::Clamp => Ok((
+                    HostClassification {
+                        at: input.at,
+                        disposition: HostDisposition::Clamped {
+                            reason,
+                            original_at: input.at,
+                        },
+                        prior_clamp: None,
+                    },
+                    Some(watermark.map_or(input.at, |previous| previous.max(input.at))),
+                )),
+                EventPolicy::Drop => Ok((
+                    HostClassification {
+                        at: input.at,
+                        disposition: HostDisposition::Dropped { reason },
+                        prior_clamp: None,
+                    },
+                    None,
+                )),
+            };
+        }
+        Ok((
             HostClassification {
                 at: input.at,
                 disposition: HostDisposition::Accepted,
-            }
-        };
-        let watermark = if matches!(classification.disposition, HostDisposition::Dropped { .. }) {
-            watermark
-        } else {
-            Some(watermark.map_or(input.at, |previous| previous.max(input.at)))
-        };
-        Ok((classification, watermark))
-    }
-
-    fn classify_host_reason(
-        &self,
-        input: &HostEvent,
-        reason: EventPolicyReason,
-        sample_index: u64,
-        actual_at: u64,
-    ) -> Result<HostClassification, EventError> {
-        let policy = self.policy(input.queue, reason);
-        match policy {
-            EventPolicy::Reject => Err(Self::reject(
-                None,
-                input.queue,
-                reason,
-                policy,
-                input.at,
-                None,
-                None,
-                sample_index,
-            )),
-            EventPolicy::Clamp => Ok(HostClassification {
-                at: actual_at,
-                disposition: HostDisposition::Clamped {
-                    reason,
-                    original_at: input.at,
-                },
-            }),
-            EventPolicy::Drop => Ok(HostClassification {
-                at: input.at,
-                disposition: HostDisposition::Dropped { reason },
-            }),
-        }
+                prior_clamp: None,
+            },
+            Some(watermark.map_or(input.at, |previous| previous.max(input.at))),
+        ))
     }
 
     fn apply_staged_inputs(
@@ -1379,6 +1488,10 @@ impl EventState {
         self.consume_mutation(None, Some(queue), input.at, sample_index)?;
         match classification.disposition {
             HostDisposition::Dropped { reason } => {
+                if let Some(prior_clamp) = classification.prior_clamp {
+                    self.report
+                        .record(queue, prior_clamp, EventPolicy::Clamp, sample_index);
+                }
                 self.report
                     .record(queue, reason, EventPolicy::Drop, sample_index);
                 return Ok(());
@@ -2028,29 +2141,220 @@ impl EventState {
     }
 
     pub fn begin_loop(&mut self, control: usize) {
-        let stream = self.loops[control]
-            .as_ref()
-            .expect("verified event loop")
-            .stream;
+        let position = self
+            .loops
+            .binary_search_by_key(&control, |entry| entry.0)
+            .expect("verified event loop");
+        let stream = self.loops[position].1.stream;
         let len = self.streams[stream].len;
         let values = len * self.descriptors[stream].leaves_per_event();
-        let event_loop = self.loops[control].as_mut().expect("verified event loop");
+        let event_loop = &mut self.loops[position].1;
         event_loop.len = len;
         event_loop.values[..values].copy_from_slice(&self.streams[stream].values[..values]);
     }
 
     pub fn loop_len(&self, control: usize) -> usize {
-        self.loops[control]
-            .as_ref()
-            .expect("verified event loop")
-            .len
+        let position = self
+            .loops
+            .binary_search_by_key(&control, |entry| entry.0)
+            .expect("verified event loop");
+        self.loops[position].1.len
     }
 
     pub fn loop_read(&self, control: usize, index: u64, leaf: usize) -> EventScalar {
-        let event_loop = self.loops[control].as_ref().expect("verified event loop");
+        let position = self
+            .loops
+            .binary_search_by_key(&control, |entry| entry.0)
+            .expect("verified event loop");
+        let event_loop = &self.loops[position].1;
         let leaves = self.descriptors[event_loop.stream].leaves_per_event();
         event_loop.values[index as usize * leaves + leaf]
     }
+}
+
+impl EventError {
+    pub(crate) fn with_operation(self, operation: Option<usize>) -> Self {
+        match self {
+            Self::Direction {
+                queue,
+                sample_index,
+                ..
+            } => Self::Direction {
+                operation,
+                queue,
+                sample_index,
+            },
+            Self::Rejected {
+                queue,
+                reason,
+                policy,
+                at,
+                id,
+                capacity,
+                sample_index,
+                ..
+            } => Self::Rejected {
+                operation,
+                queue,
+                reason,
+                policy,
+                at,
+                id,
+                capacity,
+                sample_index,
+            },
+            Self::MutationLimit {
+                queue,
+                at,
+                sample_index,
+                ..
+            } => Self::MutationLimit {
+                operation,
+                queue,
+                at,
+                sample_index,
+            },
+            Self::IdentityExhausted {
+                queue,
+                at,
+                id,
+                sequence,
+                sample_index,
+                ..
+            } => Self::IdentityExhausted {
+                operation,
+                queue,
+                at,
+                id,
+                sequence,
+                sample_index,
+            },
+            other => other,
+        }
+    }
+}
+
+pub(crate) fn scalar_budget_layout(ty: EventScalarType) -> (usize, usize) {
+    match ty {
+        EventScalarType::Bool => (1, 1),
+        EventScalarType::Sig => (4, 4),
+        EventScalarType::Sig64 | EventScalarType::U64 => (8, 8),
+    }
+}
+
+pub(crate) fn record_budget_layout(pairs: &[(usize, usize)]) -> Option<(usize, usize)> {
+    record_budget_layout_from(pairs.iter().copied())
+}
+
+fn record_budget_layout_from(
+    pairs: impl Iterator<Item = (usize, usize)>,
+) -> Option<(usize, usize)> {
+    let mut offset = 0_usize;
+    let mut alignment = 1_usize;
+    for (size, align) in pairs {
+        if align == 0 || !align.is_power_of_two() {
+            return None;
+        }
+        alignment = alignment.max(align);
+        offset = align_up(offset, align).ok()?.checked_add(size)?;
+    }
+    Some((align_up(offset, alignment).ok()?, alignment))
+}
+
+pub(crate) fn event_slot_budget_size(payload_leaves: &[EventScalarType]) -> Option<usize> {
+    let metadata = [(8_usize, 8_usize); 3].into_iter();
+    let leaves = payload_leaves.iter().map(|ty| scalar_budget_layout(*ty));
+    record_budget_layout_from(metadata.chain(leaves)).map(|pair| pair.0)
+}
+
+pub(crate) fn queue_descriptor_budget(descriptor: &EventStreamDescriptor) -> Option<usize> {
+    let capacity = usize::try_from(descriptor.capacity).ok()?;
+    let size_event = event_slot_budget_size(&descriptor.payload_leaves)?;
+    match descriptor.direction {
+        EventDirection::Scheduler => {
+            let current = capacity.checked_mul(size_event)?;
+            let pending_and_current = current.checked_mul(2)?;
+            let live = SCHEDULER_HEADER_BYTES.checked_add(pending_and_current)?;
+            live.checked_mul(2)
+        }
+        _ => {
+            let current = capacity.checked_mul(size_event)?;
+            let live = BATCH_HEADER_BYTES.checked_add(current)?;
+            let pair = live.checked_mul(2)?;
+            if descriptor.direction == EventDirection::Input {
+                pair.checked_add(2 * CURSOR_BYTES)
+            } else {
+                Some(pair)
+            }
+        }
+    }
+}
+
+pub(crate) fn store_budget_bytes(element_size: usize, capacity: u64) -> Option<usize> {
+    let capacity = usize::try_from(capacity).ok()?;
+    capacity.checked_mul(element_size)?.checked_mul(3)
+}
+
+pub(crate) fn seq_budget_bytes(element_size: usize, capacity: u64) -> Option<usize> {
+    let capacity = usize::try_from(capacity).ok()?;
+    capacity.checked_mul(element_size)
+}
+
+pub(crate) fn loop_snapshot_budget_bytes(stream: &EventStreamDescriptor) -> Option<usize> {
+    let capacity = usize::try_from(stream.capacity).ok()?;
+    capacity.checked_mul(event_slot_budget_size(&stream.payload_leaves)?)
+}
+
+pub(crate) fn loop_frame_budget_bytes(
+    snapshot_bytes: usize,
+    acc_pairs: &[(usize, usize)],
+    next_sizes_sum: usize,
+) -> Option<usize> {
+    let (acc_size, acc_align) = record_budget_layout(acc_pairs)?;
+    let with_snapshot = 16_usize.checked_add(snapshot_bytes)?;
+    let with_accumulator = align_up(with_snapshot, acc_align)
+        .ok()?
+        .checked_add(acc_size)?;
+    align_up(with_accumulator, 8)
+        .ok()?
+        .checked_add(next_sizes_sum)
+}
+
+pub(crate) fn fixed_current_budget_bytes(event_descriptor_count: usize) -> Option<usize> {
+    if event_descriptor_count == 0 {
+        return Some(0);
+    }
+    let entries = event_descriptor_count.checked_mul(4)?;
+    let report = entries
+        .checked_mul(REPORT_COUNTER_BYTES)?
+        .checked_add(REPORT_FIRST_AFFECTED_BYTES)?;
+    let cursor_pair = CURSOR_BYTES.checked_mul(2)?;
+    let report_pair = report.checked_mul(2)?;
+    let trace_pair = TRACE_METADATA_BYTES.checked_mul(2)?;
+    cursor_pair
+        .checked_add(report_pair)?
+        .checked_add(trace_pair)
+}
+
+pub(crate) fn event_budget_sum(
+    descriptors: &[EventStreamDescriptor],
+    store_terms: impl Iterator<Item = Option<usize>>,
+    sequence_terms: impl Iterator<Item = Option<usize>>,
+    result_call_count: usize,
+    control_bytes: usize,
+) -> Option<usize> {
+    let mut total = control_bytes;
+    for descriptor in descriptors {
+        total = total.checked_add(queue_descriptor_budget(descriptor)?)?;
+    }
+    for term in store_terms {
+        total = total.checked_add(term?)?;
+    }
+    for term in sequence_terms {
+        total = total.checked_add(term?)?;
+    }
+    total = total.checked_add(result_call_count.checked_mul(EMIT_RESULT_BYTES)?)?;
+    total.checked_add(fixed_current_budget_bytes(descriptors.len())?)
 }
 
 #[cfg(test)]
@@ -2099,7 +2403,8 @@ mod tests {
                 ..EventConfig::default()
             },
             &[descriptor],
-        );
+        )
+        .unwrap();
         trace.cursor.omitted_count = u64::MAX;
         trace.push(QueueId::new(0), 7, 3, 2, &[EventScalar::sig(1.0)]);
         assert!(trace.records().is_empty());

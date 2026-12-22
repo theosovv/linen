@@ -45,6 +45,10 @@ Loop имеет actual length `0..N`, ascending index для Seq и ascending `(
 
 `fold_events` read-only и наблюдает тот же logical snapshot. Для каждого active event-loop frame ресурсы включают index/length header (16 bytes), `N × size(Event<T>)` snapshot storage, accumulator и reducer locals. Seq loop использует header, accumulator/locals и уже материализованную immutable Seq storage; скрытого growing iteration stack нет. Static loop nesting определяет максимальное число одновременно active frames.
 
+### Уточнение loop resources и verifiers в ADR 0058 (`SPEC.md` 0.39.0)
+
+Точная формула `frame_bytes` для проверяемого `event_memory_bytes` зафиксирована в ADR 0058: `snapshot` (только event loop; materialized Seq учтён отдельно), accumulator как `record_layout` его leaf layouts и `reducer_locals` как сумма logical размеров `next` slots итерации по шагам независимого `layout::event_loop_bytes`. `EventRead` в bytecode/kernel verifiers принимается только внутри lexical enclosing event loop с тем же `control` и `index` этого цикла; перезапись активного loop `index` register в `Bytecode` теле запрещена. IR `read_only_region` также отвергает `PhaseWithReset`.
+
 ### Runtime match
 
 Runtime match использует существующий surface syntax и checked nominal `TypeId`/`VariantId`/`FieldId`:

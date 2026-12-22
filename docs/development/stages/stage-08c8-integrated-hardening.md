@@ -63,6 +63,51 @@ ADR 0057 spike проверил JIT stack snapshots, read-mask и fused single-l
 
 Исторические failing measurements выше сохранены как diagnostic evidence и не являются текущим verdict.
 
+
+## Review hardening (SPEC 0.39.0, ADR 0058) — implementation
+
+Базовый commit review hardening — `67099d5b6d98f6f293c980d1e2b286b01a1e4b3a` (последний коммит ветки `stage-8C` на момент ревью; до него базовый 8C.8 входной commit — `ba7396ef86a5aaff4c6f9ae60a6dd5614a3e3093`). Фиксируемый implementation commit `C1` и doc-only acceptance commit `C2` заполняются ниже после выполнения.
+
+Исправленные группы дефектов ревью:
+
+1. `EventError.operation` на safe interpreter и Cranelift переводится из kernel `OperationId` в bytecode source instruction index через `ir.source_instructions` (`src/kernel/execute.rs::map_runtime_error` и `pub(crate) EventError::with_operation`); `map_vm_runtime_error` строит source `Diagnostic` только для `operation = Some` и не-`E4013` ошибок с exact `origin.primary`, `inlined_from` и `sample_index`, а label — человекочитаемый `Display` без Debug dump и без instruction/operation index. `E4013` (`EventConfigError`, `EventMemoryLimit`, `UnsupportedExecutor`) остаётся source-free typed error с CLI `error[E4013]: ...` и exit code `2`.
+2. `bytecode::verify` и `kernel::verify` связывают `EventRead` с активным enclosing event loop и его точным `index` register/`ValueId`, запрещают запись в word register/`ValueId` активного loop index и дубликаты вложенных event loop `control`, требуют биекции `event_loops`/`emit_payloads` с инструкциями и совпадения descriptor полей со stream. `ir::verify` `read_only_region` включает `PhaseWithReset`. Мономорфизированный `emit` на Input остаётся runtime `E2309` с exact origin (подтверждено существующим тестом 8C.4).
+3. Capacity/checkpoint и суммарные byte-size вычисления checked без `.expect` паник в lowering; sema проверяет и `2 ×` live+checkpoint на capacity literal span; оба compile pipeline (`src/api.rs`) вызывают `lower_checked`/`lower_modules_checked` и возвращают `E2308` с первым capacity/loop span переполнения.
+4. `event_memory_bytes` пересчитывается детерминированно из descriptors/blocks (canonical flattened slot layouts, Store `3 × N × size` вкл. journal, Seq `N × size`, `40 ×` result calls, точный `loop_frame_bytes` с accumulator и `next` reducer locals и fixed cursor/report/trace) и проверяется на точное равенство в bytecode/kernel verifiers; `Vm::from_source` и `KernelMemoryRequirements` используют пересчитанный checked бюджет. `payload_layout_bytes` информационное и в бюджете не используется.
+5. `EventState::new` и `EventTrace::new` используют `try_reserve_exact` (`E4013`/`SizeOverflow` без panic/OOM abort на huge capacities), `EventConfig` валидируется до рабочих allocations в `Vm`/`KernelState`/`EventState`, поиск queues/loops — по отсортированным индексам без sparse `resize` по `control = usize::MAX`.
+6. Host policies: current capacity проверяется после Late/OutOfOrder Clamp для всех current-bound non-dropped входов; `current_len <= N`; watermark обновляют только итоговые non-dropped inputs; при Clamp→CurrentOverflow Drop записываются оба применённых policy counter (`prior_clamp` + Drop); future non-dropped inputs расходуют mutation/report/ID при фактической current insertion. Независимая `model.rs` синхронизирована; добавлен многокадровый differential на non-reject Late/OutOfOrder + Drop CurrentOverflow с `input.at` из `{s-2, s-1, s, 64}` и сравнением current/trace/report/metadata.
+7. Generic `(T) => U` inference с deferral лямбд с несвязанными типами параметров после остальных аргументов, выводом `U` из тела и `ExpansionEvaluator` раскрытием привязанных inline-лямбд; `ReadOnlyCheck` с подстановкой лямбд разрешает чистые inline-параметры в `fold` и сохраняет `E2310` на мутации/`emit`.
+8. Canonical `automation.apply` и `notes.latch_mono` не вызывают `store_set` на кадрах без изменения Store (0 idle Store mutation budget, отсутствие cursor Store в `automation.apply`).
+9. `RealtimeCallback` аддитивно получает read-only `event_trace()`/`event_report()`; fake-realtime `tests/realtime_event_observability.rs` проверяет samples/`EventTrace`/`EventReport` parity с offline `Engine` и reset.
+
+### Red-phase evidence до production fixes
+
+На pre-fix коде (`67099d5` + только regression-тесты/model/fixtures):
+- Root целевые targets дали **19 failing tests** (2 `bounded_cfg` loop budget + 9 `event_review_hardening` + 2 `generics_review_hardening` + 6 `host_policy_review`), каждый на целевом дефекте ревью; overflow проверены отдельно через `catch_unwind` (`ir/lower.rs` `checked event checkpoint bytes` panic).
+- Adapter новый target дал **3/3 failing tests** (raw error `Some(19)` vs `Some(14)` и mapped `Diagnostic` mismatch на VM reference vs Cranelift, принятие mutated `EventRead` в kernel IR/`CompiledKernel::new`).
+- `realtime_event_observability` не компилировался с `E0599` (отсутствующие `RealtimeCallback::event_trace`/`event_report`) — это его pre-fix red proof.
+
+### Уточнения к первоначальным новым тестам в ходе green-фазы
+
+По сравнению с первой версией новых тестов (не удаляя и не ослабляя покрытие дефектов):
+- Из проверки verifier-ов убрана только ветка, требовавшая отклонять `Emit` на Input verifier-ом: существующий тест `tests/current_events.rs::spec_4_11_monomorphized_emit_input_direction_preserves_operation_origin` и §4.11 фиксируют runtime `E2309` с exact origin. Остальные 8 проверок `event_review_hardening.rs` и все бюджет/verifier проверки сохранены.
+- В `host_policy_review.rs` для `automation` активного ramp теста одноразовый `LinearTo` подаётся одним host input (`event input`) вместо безусловного source `emit` (который исполняется каждый сэмпл и ретриггерит ramp); payload передан полными 7 flattened leaves variant ABI. Ожидаемый ряд независимо аналитический `[0, 1]` + 30 × `2` на 32 сэмпла.
+- В `realtime_event_observability.rs` offline сравнение подаётся теми же chunk-ами `min(64, remaining)` (`Engine::render_into` принимает `len <= block_size`), что делает и `RealtimeCallback::render_output` через `chunks_mut(chunk_samples)`.
+
+### Functional/static результаты до `C1` (рабочее дерево)
+
+- Root debug/release `--all-targets --locked`: по **810 passed, 0 failed, 0 ignored**.
+- Adapter debug/release `--all-targets --locked`: по **69 passed, 0 failed, 0 ignored**.
+- Serial allocations (`--test-threads=1`): root **22/22** (debug и release), adapter **9/9** (debug и release).
+- `cargo fmt --check` (root и adapter), `cargo clippy --all-targets --locked -- -D warnings` (root и adapter), `cargo test --doc --locked` (root 1, adapter 0), `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` (root и adapter), `git diff --check` — PASS.
+
+### Commit-bound идентификаторы (заполняются в `C2`)
+
+- Implementation commit `C1`: `TBD_C1`.
+- Doc-only acceptance commit `C2`: `TBD_C2` (code/bench/tests tree идентичен `C1`).
+- Полный commit-bound benchmark, same-source A/B и финальный вердикт по gates 8C.8: заполняются после прогонов на чистом `C1` ниже; до этого 8C остаётся в работе и 8D не разблокирована.
+
+
 ## Оставшиеся ограничения
 
 - Commit-bound implementation и final performance verdict не получены; локальных commits в рабочем дереве не создано.

@@ -1,5 +1,8 @@
 mod common;
 
+#[path = "../test-support/reference/event/layout.rs"]
+mod independent_layout;
+
 use linen::ir::NodeOp;
 use linen::kernel::{FrameKernel, FrameKernelIr};
 use linen::vm::{VmConfig, VmRuntimeError};
@@ -169,7 +172,16 @@ fn spec_4_11_empty_loops_return_initial_and_skip_effectful_body() {
     );
     assert_eq!(common::vm_values(&program), [0.4]);
     assert_eq!(safe_values(&program), [0.4]);
-    assert_eq!(program.ir.event_memory_bytes, 16);
+    let expected = independent_layout::seq_live_bytes(&independent_layout::LayoutType::Sig, 0)
+        .unwrap()
+        + independent_layout::event_loop_bytes(
+            &independent_layout::LayoutType::Sig,
+            0,
+            independent_layout::Layout::new(4, 4),
+            4,
+        )
+        .unwrap();
+    assert_eq!(program.ir.event_memory_bytes, expected);
 }
 
 #[test]
@@ -252,18 +264,27 @@ fn spec_4_11_optimizer_and_debug_stripping_preserve_cfg_samples() {
 #[test]
 fn spec_4_11_loop_frame_memory_has_exact_and_over_limit_outcomes() {
     let source = "let values: Seq<Sig, 3> = [0.1, 0.2, 0.3];\nlet result: Sig = fold_seq(values, 0.0, (state, element) => state + element);\nlet out = result;\nrender 0.125ms;";
+    let expected = independent_layout::seq_live_bytes(&independent_layout::LayoutType::Sig, 3)
+        .unwrap()
+        + independent_layout::event_loop_bytes(
+            &independent_layout::LayoutType::Sig,
+            0,
+            independent_layout::Layout::new(4, 4),
+            4,
+        )
+        .unwrap();
     let program = common::compile_with_stdlib(
         source,
         RenderConfig {
             sample_rate: 8_000,
             block_size: 2,
-            max_event_memory_bytes: 28,
+            max_event_memory_bytes: expected,
             ..RenderConfig::default()
         },
     )
     .result
     .expect("exact loop memory must compile");
-    assert_eq!(program.ir.event_memory_bytes, 28);
+    assert_eq!(program.ir.event_memory_bytes, expected);
     assert_eq!(common::vm_values(&program), [0.6]);
 
     let over = common::compile_with_stdlib(
@@ -271,7 +292,7 @@ fn spec_4_11_loop_frame_memory_has_exact_and_over_limit_outcomes() {
         RenderConfig {
             sample_rate: 8_000,
             block_size: 2,
-            max_event_memory_bytes: 27,
+            max_event_memory_bytes: expected - 1,
             ..RenderConfig::default()
         },
     )
@@ -281,9 +302,9 @@ fn spec_4_11_loop_frame_memory_has_exact_and_over_limit_outcomes() {
     assert!(matches!(
         error,
         linen::vm::VmCreateError::EventMemoryLimit {
-            requested: 28,
-            limit: 27,
-        }
+            requested,
+            limit,
+        } if requested == expected && limit == expected - 1
     ));
 }
 

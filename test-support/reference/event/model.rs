@@ -224,6 +224,7 @@ pub struct HostClassification {
     pub at: u64,
     pub disposition: HostDisposition,
     pub watermark: Option<u64>,
+    pub prior_clamp: Option<PolicyReason>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -394,82 +395,70 @@ pub fn classify_host_input(
     input: &HostInput,
     policies: &Policies,
 ) -> Result<HostClassification, EventError> {
-    if input.at < current_sample {
-        return classify_host_reason(
-            input,
-            PolicyReason::Late,
-            current_sample,
-            current_sample,
-            watermark,
-            policies,
-        );
-    }
-    if watermark.is_some_and(|previous| input.at < previous) {
-        return classify_host_reason(
-            input,
-            PolicyReason::OutOfOrder,
-            current_sample,
-            input.at,
-            watermark,
-            policies,
-        );
-    }
-    if input.at == current_sample && current_len >= capacity {
-        let policy = policies.get(input.queue, PolicyReason::CurrentOverflow);
-        let error = EventError::new(ErrorCode::E4009, current_sample)
-            .queue(input.queue)
-            .at(input.at)
-            .capacity(capacity);
-        return match policy {
-            Policy::Reject | Policy::Clamp => Err(error),
-            Policy::Drop => Ok(HostClassification {
-                at: input.at,
-                disposition: HostDisposition::Dropped {
-                    reason: PolicyReason::CurrentOverflow,
+    let primary = if input.at < current_sample {
+        Some((PolicyReason::Late, ErrorCode::E4007, current_sample))
+    } else if watermark.is_some_and(|previous| input.at < previous) {
+        Some((PolicyReason::OutOfOrder, ErrorCode::E4008, input.at))
+    } else {
+        None
+    };
+    let (at, disposition, prior_clamp) = match primary {
+        Some((reason, code, actual_at)) => match policies.get(input.queue, reason) {
+            Policy::Reject => {
+                return Err(EventError::new(code, current_sample)
+                    .queue(input.queue)
+                    .at(input.at));
+            }
+            Policy::Clamp => (
+                actual_at,
+                HostDisposition::Clamped {
+                    reason,
+                    original_at: input.at,
                 },
-                watermark,
-            }),
+                None,
+            ),
+            Policy::Drop => {
+                return Ok(HostClassification {
+                    at: input.at,
+                    disposition: HostDisposition::Dropped { reason },
+                    watermark,
+                    prior_clamp: None,
+                });
+            }
+        },
+        None => (input.at, HostDisposition::Accepted, None),
+    };
+    if at == current_sample && current_len >= capacity {
+        let reason = PolicyReason::CurrentOverflow;
+        let policy = policies.get(input.queue, reason);
+        return match policy {
+            Policy::Reject | Policy::Clamp => {
+                Err(EventError::new(ErrorCode::E4009, current_sample)
+                    .queue(input.queue)
+                    .at(input.at)
+                    .capacity(capacity))
+            }
+            Policy::Drop => {
+                let applied_prior = match disposition {
+                    HostDisposition::Clamped { reason, .. } => Some(reason),
+                    _ => prior_clamp,
+                };
+                Ok(HostClassification {
+                    at: input.at,
+                    disposition: HostDisposition::Dropped { reason },
+                    watermark,
+                    prior_clamp: applied_prior,
+                })
+            }
         };
     }
+    let watermark = Some(watermark.map_or(input.at, |previous| previous.max(input.at)));
     Ok(HostClassification {
-        at: input.at,
-        disposition: HostDisposition::Accepted,
-        watermark: Some(watermark.map_or(input.at, |previous| previous.max(input.at))),
+        at,
+        disposition,
+        watermark,
+        prior_clamp,
     })
-}
-
-fn classify_host_reason(
-    input: &HostInput,
-    reason: PolicyReason,
-    current_sample: u64,
-    actual_at: u64,
-    watermark: Option<u64>,
-    policies: &Policies,
-) -> Result<HostClassification, EventError> {
-    let code = match reason {
-        PolicyReason::Late => ErrorCode::E4007,
-        PolicyReason::OutOfOrder => ErrorCode::E4008,
-        PolicyReason::CurrentOverflow | PolicyReason::PendingOverflow => ErrorCode::E4009,
-    };
-    let error = EventError::new(code, current_sample)
-        .queue(input.queue)
-        .at(input.at);
-    match policies.get(input.queue, reason) {
-        Policy::Reject => Err(error),
-        Policy::Clamp => Ok(HostClassification {
-            at: actual_at,
-            disposition: HostDisposition::Clamped {
-                reason,
-                original_at: input.at,
-            },
-            watermark: Some(watermark.map_or(input.at, |previous| previous.max(input.at))),
-        }),
-        Policy::Drop => Ok(HostClassification {
-            at: input.at,
-            disposition: HostDisposition::Dropped { reason },
-            watermark,
-        }),
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -762,19 +751,14 @@ impl EventEngine {
                 input,
                 &self.policies,
             )?;
-            watermarks.insert(
-                input.queue,
-                classification
-                    .watermark
-                    .unwrap_or_else(|| watermarks.get(&input.queue).copied().unwrap_or(input.at)),
-            );
-            if matches!(classification.disposition, HostDisposition::Dropped { .. }) {
-                if let Some(previous) = self.host_watermarks.get(&input.queue).copied() {
-                    watermarks.insert(input.queue, previous);
-                } else {
-                    watermarks.remove(&input.queue);
-                }
-            } else if classification.at == self.current_sample {
+            if let Some(watermark) = classification.watermark {
+                watermarks.insert(input.queue, watermark);
+            } else {
+                watermarks.remove(&input.queue);
+            }
+            if !matches!(classification.disposition, HostDisposition::Dropped { .. })
+                && classification.at == self.current_sample
+            {
                 *current_counts.entry(input.queue).or_default() += 1;
             }
             plans.push((input, classification));
@@ -792,28 +776,29 @@ impl EventEngine {
 
         for (input, classification) in plans {
             let queue_id = input.queue;
-            let reason = match &classification.disposition {
-                HostDisposition::Dropped { reason } | HostDisposition::Clamped { reason, .. } => {
-                    Some(*reason)
-                }
-                HostDisposition::Accepted => None,
-            };
+            let dropped = matches!(classification.disposition, HostDisposition::Dropped { .. });
+            if !dropped && classification.at != self.current_sample {
+                continue;
+            }
             if let Err(error) = self.consume_mutation(queue_id, input.at) {
                 return Err(self.fail_begin(checkpoint, error));
             }
-            if let Some(reason) = reason {
-                let policy =
-                    if matches!(classification.disposition, HostDisposition::Dropped { .. }) {
-                        Policy::Drop
-                    } else {
-                        Policy::Clamp
-                    };
-                self.report
-                    .record(queue_id, reason, policy, self.current_sample);
+            match classification.disposition {
+                HostDisposition::Clamped { reason, .. } => {
+                    self.report
+                        .record(queue_id, reason, Policy::Clamp, self.current_sample);
+                }
+                HostDisposition::Dropped { reason } => {
+                    if let Some(prior) = classification.prior_clamp {
+                        self.report
+                            .record(queue_id, prior, Policy::Clamp, self.current_sample);
+                    }
+                    self.report
+                        .record(queue_id, reason, Policy::Drop, self.current_sample);
+                }
+                HostDisposition::Accepted => {}
             }
-            if matches!(classification.disposition, HostDisposition::Dropped { .. })
-                || classification.at != self.current_sample
-            {
+            if dropped {
                 continue;
             }
             let id = match self.allocate_event_id(queue_id, input.at) {

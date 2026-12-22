@@ -4,6 +4,8 @@ use crate::{
     SourceSpan,
     event::{
         EVENT_METADATA_LEAVES, EventDirection, EventScalarType, EventStreamDescriptor, QueueId,
+        fixed_current_budget_bytes, loop_frame_budget_bytes, loop_snapshot_budget_bytes,
+        queue_descriptor_budget, record_budget_layout, seq_budget_bytes, store_budget_bytes,
     },
     ir::{
         CallOrigin, CompareOp, ControlId, ControlRegion, Node, NodeId, NodeOp, NodeOrigin,
@@ -11,16 +13,14 @@ use crate::{
     },
     module::ModuleId,
     sema::{
-        BindingId, BuiltinId, CURSOR_BYTES, ConstArgument, ConstParameterId, ContainerType,
-        EMIT_RESULT_BYTES, EventField, FieldId, FunctionId, GenericArgument, LayoutContext,
-        OptionType, StreamId, SymbolStorage, TRACE_METADATA_BYTES, TimedField, TimedType, Type,
-        TypeId, TypeParameterId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind,
-        TypedFunction, TypedInlineReducer, TypedModuleGraph, TypedPattern, TypedPatternKind,
-        TypedProgram, TypedTopDecl, VariantId, batch_live_bytes, checked_delay_frames,
-        event_layout, layout_of, report_bytes, scheduler_live_bytes, seq_live_bytes,
-        store_live_bytes,
+        BindingId, BuiltinId, ConstArgument, ConstParameterId, ContainerType, EMIT_RESULT_BYTES,
+        EventField, FieldId, FunctionId, GenericArgument, LayoutContext, OptionType, StreamId,
+        SymbolStorage, TimedField, TimedType, Type, TypeId, TypeParameterId, TypedBinding,
+        TypedEventDecl, TypedExpr, TypedExprKind, TypedFunction, TypedInlineReducer,
+        TypedModuleGraph, TypedPattern, TypedPatternKind, TypedProgram, TypedTopDecl, VariantId,
+        checked_delay_frames, layout_of,
     },
-    syntax::BinaryOp,
+    syntax::{BinaryOp, TypeName},
 };
 
 use super::{Graph, IrVerifyError, LazyRegion, graph::const_float_value};
@@ -113,6 +113,8 @@ struct Lowering<'a> {
     next_emit: usize,
     event_memory_bytes: usize,
     control_bytes: usize,
+    event_memory_overflow_span: Option<SourceSpan>,
+    last_capacity_span: Option<SourceSpan>,
 }
 
 fn push_node(
@@ -242,6 +244,75 @@ fn event_payload_leaves(ty: Type, symbols: &SymbolStorage, leaves: &mut Vec<Even
     }
 }
 
+fn value_type_budget_pair(ty: ValueType) -> (usize, usize) {
+    match ty {
+        ValueType::Float | ValueType::Sig64 | ValueType::U64 => (8, 8),
+        ValueType::Sig => (4, 4),
+        ValueType::Bool => (1, 1),
+        ValueType::Stereo => (16, 8),
+        ValueType::Unit => (0, 1),
+    }
+}
+
+fn leaf_types_budget_size(leaf_types: &[ValueType]) -> Option<usize> {
+    let pairs = leaf_types
+        .iter()
+        .map(|ty| value_type_budget_pair(*ty))
+        .collect::<Vec<_>>();
+    record_budget_layout(&pairs).map(|pair| pair.0)
+}
+
+fn add_event_memory(lowering: &mut Lowering, amount: Option<usize>, span: SourceSpan) {
+    match amount.and_then(|amount| lowering.event_memory_bytes.checked_add(amount)) {
+        Some(total) => lowering.event_memory_bytes = total,
+        None => {
+            if lowering.event_memory_overflow_span.is_none() {
+                lowering.event_memory_overflow_span = Some(span);
+            }
+            lowering.event_memory_bytes = usize::MAX;
+        }
+    }
+}
+
+fn finish_event_memory(
+    lowering: &Lowering,
+    fallback_span: SourceSpan,
+) -> (usize, Option<SourceSpan>) {
+    if let Some(span) = lowering.event_memory_overflow_span {
+        return (usize::MAX, Some(span));
+    }
+    let total = fixed_current_budget_bytes(lowering.events.len()).and_then(|fixed| {
+        lowering
+            .event_memory_bytes
+            .checked_add(lowering.control_bytes)?
+            .checked_add(fixed)
+    });
+    match total {
+        Some(total) => (total, None),
+        None => (
+            usize::MAX,
+            Some(lowering.last_capacity_span.unwrap_or(fallback_span)),
+        ),
+    }
+}
+
+fn event_size_overflow_diagnostic(span: SourceSpan) -> crate::Diagnostic {
+    crate::Diagnostic::error(
+        crate::ErrorCode::InvalidCapacity,
+        "bounded value layout size overflow",
+        crate::DiagnosticLabel::new(span, "bounded value layout size overflow"),
+    )
+}
+
+fn capacity_annotation_span(declaration: &TypedEventDecl) -> SourceSpan {
+    if let TypeName::Applied { arguments, .. } = &declaration.annotation.kind
+        && let Some(argument) = arguments.get(1)
+    {
+        return argument.span;
+    }
+    declaration.annotation.span
+}
+
 fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Lowering) -> usize {
     let definition = context_container(declaration.ty, lowering);
     let ConstArgument::Value(capacity) = definition.capacity else {
@@ -253,21 +324,8 @@ fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Loweri
         &lowering.symbols,
     )
     .expect("checked event payload layout");
-    let batch_bytes = batch_live_bytes(payload, capacity).expect("checked event batch bytes");
-    lowering.event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(
-            batch_bytes
-                .checked_mul(2)
-                .expect("checked event checkpoint bytes"),
-        )
-        .expect("checked event memory");
-    if declaration.direction == crate::syntax::EventDirection::Input {
-        lowering.event_memory_bytes = lowering
-            .event_memory_bytes
-            .checked_add(2 * CURSOR_BYTES)
-            .expect("checked input watermark memory");
-    }
+    let capacity_span = capacity_annotation_span(declaration);
+    lowering.last_capacity_span = Some(capacity_span);
     let index = lowering.events.len();
     lowering.event_indices.insert(declaration.id, index);
     let mut payload_leaves = Vec::new();
@@ -277,7 +335,7 @@ fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Loweri
         crate::syntax::EventDirection::Output => EventDirection::Output,
         crate::syntax::EventDirection::Stream => EventDirection::Internal,
     };
-    lowering.events.push(EventStreamDescriptor {
+    let descriptor = EventStreamDescriptor {
         id: QueueId::new(
             u32::try_from(declaration.id.index()).expect("checked event queue identity"),
         ),
@@ -286,7 +344,10 @@ fn account_event_declaration(declaration: &TypedEventDecl, lowering: &mut Loweri
         capacity,
         payload_layout_bytes: payload.size,
         payload_leaves,
-    });
+    };
+    let budget = queue_descriptor_budget(&descriptor);
+    lowering.events.push(descriptor);
+    add_event_memory(lowering, budget, capacity_span);
     index
 }
 
@@ -304,26 +365,20 @@ fn account_scheduler(value: &TypedExpr, lowering: &mut Lowering) -> LoweredValue
         &lowering.symbols,
     )
     .expect("checked scheduler payload layout");
-    let bytes = scheduler_live_bytes(payload, capacity).expect("checked scheduler bytes");
-    lowering.event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(
-            bytes
-                .checked_mul(2)
-                .expect("checked scheduler checkpoint bytes"),
-        )
-        .expect("checked event memory");
     let index = lowering.events.len();
     let mut payload_leaves = Vec::new();
     event_payload_leaves(definition.element, &lowering.symbols, &mut payload_leaves);
-    lowering.events.push(EventStreamDescriptor {
+    let descriptor = EventStreamDescriptor {
         id: QueueId::new(0),
         name: format!("scheduler{index}"),
         direction: EventDirection::Scheduler,
         capacity,
         payload_layout_bytes: payload.size,
         payload_leaves,
-    });
+    };
+    let budget = queue_descriptor_budget(&descriptor);
+    lowering.events.push(descriptor);
+    add_event_memory(lowering, budget, value.span);
     LoweredValue::Scheduler(index)
 }
 
@@ -1324,20 +1379,9 @@ fn lower_bounded_builtin(
                 initial: initial_nodes,
             });
             lowering.store_templates.push(template);
-            let layout = layout_of(
-                element_type,
-                LayoutContext::SequenceElement,
-                &lowering.symbols,
-            )
-            .expect("checked Store layout");
-            let live_bytes = store_live_bytes(layout, capacity).expect("checked Store bytes");
-            let journal_bytes =
-                seq_live_bytes(layout, capacity).expect("checked Store journal bytes");
-            lowering.event_memory_bytes = lowering
-                .event_memory_bytes
-                .checked_add(live_bytes)
-                .and_then(|bytes| bytes.checked_add(journal_bytes))
-                .expect("checked event memory");
+            let element_size = leaf_types_budget_size(&lowering.stores[store].leaf_types);
+            let budget = element_size.and_then(|size| store_budget_bytes(size, capacity));
+            add_event_memory(lowering, budget, value.span);
             LoweredValue::Store(store)
         }
         BuiltinId::STORE_GET => {
@@ -1706,6 +1750,8 @@ fn lower_lazy_region(
         next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
+        event_memory_overflow_span: None,
+        last_capacity_span: None,
     };
     let output = lower_expr(expression, program, &mut nested).into_node();
     let has_store = !nested.stores.is_empty()
@@ -1770,11 +1816,7 @@ fn lower_lazy_select(
             .chain(&when_false.nodes)
             .all(|node| node.op.optimization_class() == super::OptimizationClass::Pure);
     if pure {
-        lowering.event_memory_bytes = lowering
-            .event_memory_bytes
-            .checked_add(true_bytes)
-            .and_then(|bytes| bytes.checked_add(false_bytes))
-            .expect("checked lazy event memory");
+        add_event_memory(lowering, true_bytes.checked_add(false_bytes), value.span);
         lowering.roots.extend(true_roots);
         lowering.roots.extend(false_roots);
         lowering.next_id = start + lazy_region_len(&when_true) + lazy_region_len(&when_false);
@@ -1931,6 +1973,8 @@ fn nested_control_lowering<'a>(lowering: &Lowering<'a>) -> Lowering<'a> {
         next_emit: lowering.next_emit,
         event_memory_bytes: 0,
         control_bytes: 0,
+        event_memory_overflow_span: None,
+        last_capacity_span: None,
     }
 }
 
@@ -1947,6 +1991,7 @@ fn nested_result_type(outer: &Lowering, nested: &Lowering, id: NodeId) -> ValueT
 fn merge_control_lowering<'a>(
     lowering: &mut Lowering<'a>,
     nested: Lowering<'a>,
+    span: SourceSpan,
 ) -> (Vec<Node>, Vec<NodeId>) {
     lowering.next_id = nested.next_id;
     lowering.node_types = nested.node_types;
@@ -1961,10 +2006,14 @@ fn merge_control_lowering<'a>(
     lowering.events = nested.events;
     lowering.event_indices = nested.event_indices;
     lowering.next_emit = nested.next_emit;
-    lowering.event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(nested.event_memory_bytes)
-        .expect("checked control memory");
+    let nested_overflow = nested.event_memory_overflow_span;
+    if lowering.event_memory_overflow_span.is_none() {
+        lowering.event_memory_overflow_span = nested_overflow;
+    }
+    if nested.last_capacity_span.is_some() {
+        lowering.last_capacity_span = nested.last_capacity_span;
+    }
+    add_event_memory(lowering, Some(nested.event_memory_bytes), span);
     lowering.control_bytes = lowering.control_bytes.max(nested.control_bytes);
     (nested.nodes, nested.roots)
 }
@@ -2204,7 +2253,6 @@ fn lower_inline_loop(
     program: &TypedProgram,
     lowering: &mut Lowering,
 ) -> LoweredValue {
-    let event_container = events.then(|| context_container(collection.ty, lowering));
     let collection = lower_expr(collection, program, lowering);
     let (length, sequence, event_stream) = match collection {
         LoweredValue::Sequence { id, .. } if !events => {
@@ -2331,7 +2379,19 @@ fn lower_inline_loop(
         .collect::<Vec<_>>();
     let parent_control_bytes = lowering.control_bytes;
     let nested_control_bytes = nested.control_bytes;
-    let (nodes, roots) = merge_control_lowering(lowering, nested);
+    let acc_pairs = initial_leaves
+        .as_ref()
+        .map(|leaves| {
+            leaves
+                .iter()
+                .map(|leaf| value_type_budget_pair(node_result_type(lowering, *leaf)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let next_sizes_sum = output_types.iter().try_fold(0_usize, |sum, ty| {
+        sum.checked_add(value_type_budget_pair(*ty).0)
+    });
+    let (nodes, roots) = merge_control_lowering(lowering, nested, value.span);
     let body = ControlRegion {
         nodes,
         roots,
@@ -2351,31 +2411,22 @@ fn lower_inline_loop(
         value.span,
     );
     lowering.roots.push(loop_node);
-    let mut frame_bytes = 16_usize;
-    if let Some(container) = event_container {
-        let ConstArgument::Value(capacity) = container.capacity else {
-            panic!("event loop capacity must be concrete")
-        };
-        let payload = layout_of(
-            container.element,
-            LayoutContext::EventPayload,
-            &lowering.symbols,
-        )
-        .expect("checked event payload layout");
-        let snapshot = seq_live_bytes(
-            event_layout(payload).expect("checked Event layout"),
-            capacity,
-        )
-        .expect("checked event snapshot bytes");
-        frame_bytes = frame_bytes
-            .checked_add(snapshot)
-            .expect("checked event loop frame bytes");
+    let snapshot_bytes = match event_stream {
+        Some(stream) => loop_snapshot_budget_bytes(&lowering.events[stream]),
+        None => Some(0),
+    };
+    let frame_bytes = snapshot_bytes.and_then(|snapshot| {
+        next_sizes_sum.and_then(|locals| loop_frame_budget_bytes(snapshot, &acc_pairs, locals))
+    });
+    match frame_bytes.and_then(|frame| nested_control_bytes.checked_add(frame)) {
+        Some(sum) => lowering.control_bytes = parent_control_bytes.max(sum),
+        None => {
+            if lowering.event_memory_overflow_span.is_none() {
+                lowering.event_memory_overflow_span = Some(value.span);
+            }
+            lowering.control_bytes = usize::MAX;
+        }
     }
-    lowering.control_bytes = parent_control_bytes.max(
-        nested_control_bytes
-            .checked_add(frame_bytes)
-            .expect("checked bounded loop memory"),
-    );
     if initial.is_none() {
         return LoweredValue::Node(loop_node);
     }
@@ -2581,7 +2632,7 @@ fn lower_runtime_match(
                 .map(|output| nested_result_type(lowering, &nested, *output))
                 .collect::<Vec<_>>(),
         );
-        let (nodes, roots) = merge_control_lowering(lowering, nested);
+        let (nodes, roots) = merge_control_lowering(lowering, nested, value.span);
         restore_bindings(lowering, saved);
         lowered_arms.push(RuntimeMatchArm {
             condition,
@@ -2723,13 +2774,10 @@ fn lower_result_record(
     }
 }
 
-fn account_result_call(lowering: &mut Lowering) -> usize {
+fn account_result_call(lowering: &mut Lowering, span: SourceSpan) -> usize {
     let call = lowering.next_emit;
     lowering.next_emit += 1;
-    lowering.event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(EMIT_RESULT_BYTES)
-        .expect("checked event result memory");
+    add_event_memory(lowering, Some(EMIT_RESULT_BYTES), span);
     call
 }
 
@@ -2749,7 +2797,7 @@ fn lower_emit(
     push_roots(&payload, lowering);
     let mut values = Vec::new();
     flatten_leaves(&payload, &mut values);
-    let call = account_result_call(lowering);
+    let call = account_result_call(lowering, value.span);
     let emit = push_node(
         lowering,
         NodeOp::Emit {
@@ -2782,7 +2830,7 @@ fn lower_schedule(
     push_roots(&payload, lowering);
     let mut values = Vec::new();
     flatten_leaves(&payload, &mut values);
-    let call = account_result_call(lowering);
+    let call = account_result_call(lowering, value.span);
     let schedule = push_node(
         lowering,
         NodeOp::Schedule {
@@ -2832,7 +2880,7 @@ fn lower_reschedule(
     };
     let id = lower_primitive_expr(id, program, lowering);
     let new_at = lower_primitive_expr(new_at, program, lowering);
-    let call = account_result_call(lowering);
+    let call = account_result_call(lowering, value.span);
     let reschedule = push_node(
         lowering,
         NodeOp::Reschedule {
@@ -3005,7 +3053,7 @@ fn lower_find(
         panic!("checked find receiver must be a scheduler")
     };
     let id = lower_primitive_expr(id, program, lowering);
-    let call = account_result_call(lowering);
+    let call = account_result_call(lowering, value.span);
     let find = push_node(
         lowering,
         NodeOp::Find {
@@ -3134,16 +3182,9 @@ fn lower_structured_expression(
                 lowering.roots.push(write);
                 lowered_elements.push(element);
             }
-            let layout = layout_of(
-                definition.element,
-                LayoutContext::SequenceElement,
-                &lowering.symbols,
-            )
-            .expect("checked sequence layout");
-            lowering.event_memory_bytes = lowering
-                .event_memory_bytes
-                .checked_add(seq_live_bytes(layout, capacity).expect("checked sequence bytes"))
-                .expect("checked event memory");
+            let element_size = leaf_types_budget_size(&lowering.sequences[id].leaf_types);
+            let budget = element_size.and_then(|size| seq_budget_bytes(size, capacity));
+            add_event_memory(lowering, budget, value.span);
             LoweredValue::Sequence {
                 id,
                 elements: lowered_elements,
@@ -3738,26 +3779,31 @@ fn lower_primitive_expr(
     }
 }
 
-fn fixed_current_event_memory(lowering: &Lowering) -> usize {
-    if lowering.events.is_empty() {
-        return 0;
-    }
-    let report = report_bytes(
-        lowering
-            .events
-            .len()
-            .checked_mul(4)
-            .expect("checked report entries"),
-    )
-    .expect("checked event report bytes");
-    2 * CURSOR_BYTES + 2 * report + 2 * TRACE_METADATA_BYTES
-}
-
 pub fn lower_modules(
     program: &TypedModuleGraph,
     symbols: &SymbolStorage,
     sample_rate: u32,
 ) -> Graph {
+    lower_modules_impl(program, symbols, sample_rate).0
+}
+
+pub(crate) fn lower_modules_checked(
+    program: &TypedModuleGraph,
+    symbols: &SymbolStorage,
+    sample_rate: u32,
+) -> Result<Graph, crate::Diagnostic> {
+    let (graph, overflow) = lower_modules_impl(program, symbols, sample_rate);
+    match overflow {
+        Some(span) => Err(event_size_overflow_diagnostic(span)),
+        None => Ok(graph),
+    }
+}
+
+fn lower_modules_impl(
+    program: &TypedModuleGraph,
+    symbols: &SymbolStorage,
+    sample_rate: u32,
+) -> (Graph, Option<SourceSpan>) {
     let entry_program = program.entry_program();
     let mut binding_definitions = BTreeMap::new();
     let mut function_definitions = BTreeMap::new();
@@ -3811,6 +3857,8 @@ pub fn lower_modules(
         next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
+        event_memory_overflow_span: None,
+        last_capacity_span: None,
     };
     ensure_module(program.entry, &entry_program, &mut lowering);
     let output = lowering
@@ -3821,12 +3869,8 @@ pub fn lower_modules(
         .into_node();
 
     finalize_event_queues(&mut lowering.events);
-    let event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(lowering.control_bytes)
-        .and_then(|bytes| bytes.checked_add(fixed_current_event_memory(&lowering)))
-        .expect("checked control memory");
-    Graph {
+    let (event_memory_bytes, overflow_span) = finish_event_memory(&lowering, program.render.span);
+    let graph = Graph {
         nodes: lowering.nodes,
         roots: lowering.roots,
         output,
@@ -3835,10 +3879,31 @@ pub fn lower_modules(
         sequences: lowering.sequences,
         events: lowering.events,
         event_memory_bytes,
-    }
+    };
+    (graph, overflow_span)
 }
 
 pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) -> Graph {
+    lower_impl(program, symbols, sample_rate).0
+}
+
+pub(crate) fn lower_checked(
+    program: &TypedProgram,
+    symbols: &SymbolStorage,
+    sample_rate: u32,
+) -> Result<Graph, crate::Diagnostic> {
+    let (graph, overflow) = lower_impl(program, symbols, sample_rate);
+    match overflow {
+        Some(span) => Err(event_size_overflow_diagnostic(span)),
+        None => Ok(graph),
+    }
+}
+
+fn lower_impl(
+    program: &TypedProgram,
+    symbols: &SymbolStorage,
+    sample_rate: u32,
+) -> (Graph, Option<SourceSpan>) {
     let functions = program.functions().collect();
     let mut lowering = Lowering {
         nodes: Vec::new(),
@@ -3864,6 +3929,8 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         next_emit: 0,
         event_memory_bytes: 0,
         control_bytes: 0,
+        event_memory_overflow_span: None,
+        last_capacity_span: None,
     };
 
     for declaration in &program.declarations {
@@ -3891,12 +3958,8 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         .into_node();
 
     finalize_event_queues(&mut lowering.events);
-    let event_memory_bytes = lowering
-        .event_memory_bytes
-        .checked_add(lowering.control_bytes)
-        .and_then(|bytes| bytes.checked_add(fixed_current_event_memory(&lowering)))
-        .expect("checked control memory");
-    Graph {
+    let (event_memory_bytes, overflow_span) = finish_event_memory(&lowering, program.render.span);
+    let graph = Graph {
         nodes: lowering.nodes,
         roots: lowering.roots,
         output,
@@ -3905,5 +3968,6 @@ pub fn lower(program: &TypedProgram, symbols: &SymbolStorage, sample_rate: u32) 
         sequences: lowering.sequences,
         events: lowering.events,
         event_memory_bytes,
-    }
+    };
+    (graph, overflow_span)
 }

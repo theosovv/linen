@@ -129,7 +129,9 @@ fn map_engine_create_error(error: EngineCreateError) -> RenderError {
         mismatch @ EngineCreateError::SampleRateMismatch { .. } => {
             RenderError::EngineCreate(mismatch)
         }
-        error @ EngineCreateError::EventConfiguration(_) => RenderError::EngineCreate(error),
+        EngineCreateError::EventConfiguration(error) => {
+            RenderError::VmCreate(VmCreateError::EventConfiguration(error))
+        }
     }
 }
 
@@ -310,6 +312,9 @@ fn map_vm_runtime_error(
             return RenderError::Diagnostic(diagnostic);
         }
         VmRuntimeError::Event(error) => {
+            if error.code() == ErrorCode::EventConfiguration {
+                return RenderError::VmRuntime(VmRuntimeError::Event(error));
+            }
             let Some(instruction) = error.operation() else {
                 return RenderError::VmRuntime(VmRuntimeError::Event(error));
             };
@@ -319,7 +324,7 @@ fn map_vm_runtime_error(
             let mut diagnostic = Diagnostic::error(
                 error.code(),
                 "event operation was rejected",
-                DiagnosticLabel::new(origin.primary, format!("{error:?}")),
+                DiagnosticLabel::new(origin.primary, error.to_string()),
             )
             .with_sample_index(error.sample_index());
             for call in &origin.inlined_from {

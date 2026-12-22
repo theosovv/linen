@@ -381,7 +381,8 @@ impl CompileSession {
                         .expect("typed output must refer to a binding")
                         .value
                         .span;
-                    let graph = ir::lower(&typed, &self.symbols, render_config.sample_rate);
+                    let graph =
+                        ir::lower_checked(&typed, &self.symbols, render_config.sample_rate)?;
                     ir::verify(&graph, &self.sources)?;
                     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
                     let graph =
@@ -468,7 +469,8 @@ fn compile_typed_modules(
         .expect("typed module output must refer to an entry binding")
         .value
         .span;
-    let graph = ir::lower_modules(typed_graph, &session.symbols, render_config.sample_rate);
+    let graph =
+        ir::lower_modules_checked(typed_graph, &session.symbols, render_config.sample_rate)?;
     ir::verify(&graph, &session.sources)?;
     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
     let graph = ir::optimize(

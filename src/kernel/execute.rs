@@ -271,7 +271,15 @@ pub fn map_runtime_error(ir: &FrameKernelIr, error: super::KernelRuntimeError) -
             index,
             sample_index,
         },
-        KernelRuntimeError::Event(error) => VmRuntimeError::Event(error),
+        KernelRuntimeError::Event(error) => {
+            let operation = error.operation().map(|operation| {
+                ir.source_instructions
+                    .get(operation)
+                    .copied()
+                    .unwrap_or(operation)
+            });
+            VmRuntimeError::Event(error.with_operation(operation))
+        }
     }
 }
 

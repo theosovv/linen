@@ -24,6 +24,22 @@ Allowlist подтверждён пользователем при старте 
 
 Production compiler/VM/safe interpreter, `src/**`, `stdlib/**`, adapter production, Cargo manifests/lockfiles, dependencies, toolchain и CI не меняются. Подтверждённый production-дефект требует отдельного расширения allowlist. После failing `scheduler_dense` measurements пользователь отдельно разрешил `src/event.rs` для bulk due-prefix corrective по ADR 0056, затем `backends/frame-kernel-cranelift/src/compiler.rs` и `backends/frame-kernel-cranelift/src/helpers.rs` для JIT event-loop stack snapshots по ADR 0057; остальные production файлы остаются запрещёнными. Пользователь разрешил локальные commits для implementation и commit-bound acceptance evidence.
 
+## Review hardening scope и allowlist (подтверждён пользователем 2026-12-22)
+
+После read-only ревью ветки пользователь явно поручил исправить найденные дефекты и довести 8C до закрытия по `SPEC.md` 0.39.0 и ADR 0058, подтвердив четыре решения: полный corrective allowlist с перекрытием дефолта `SPEC.md` §8.1 (агенту разрешено править type checker/IR/VM/stdlib), capacity после Late/OutOfOrder Clamp, запись обеих применённых policy counters при Clamp→Drop, локальные коммиты в `stage-8C` с bump `SPEC.md` 0.39.0 и закрытием 8C только при фактически пройденных DoD (без push/PR).
+
+Дополнительный разрешённый allowlist этой фазы (объединён с базовым allowlist выше):
+
+- `src/sema/**`, `src/ir/**`, `src/bytecode/**`, `src/kernel/**`, `src/vm/**`, `src/event.rs`, `src/engine.rs`, `src/realtime.rs`, `src/render/**`, `src/main.rs`;
+- `src/api.rs` — только 2-строчная замена вызовов `ir::lower`/`ir::lower_modules` на `pub(crate)` checked варианты (`ir::lower_checked`/`ir::lower_modules_checked`), чтобы оба compile pipeline возвращали `E2308` `Diagnostic` вместо `BytecodeVerifyError`/panic при overflow (public сигнатуры `api` не меняются);
+- `stdlib/automation.ln`, `stdlib/notes.ln`;
+- `backends/frame-kernel-cranelift/src/**` (только если потребуется для verifier/error mapping, без изменения defaults/ABI);
+- `backends/frame-kernel-cranelift/benches/backend.rs` — только для точной identity/verdict metadata, если потребуется; фиксированные workload thresholds/batch не меняются;
+- ранее разрешённые `tests/**`, `fixtures/**`, `test-support/**`, `benches/**`, `backends/frame-kernel-cranelift/tests/**`;
+- `SPEC.md`, `CHANGELOG.md`, `README.md`, `AGENTS.md`, `docs/**` (новый ADR 0058, обновление 8C.8 task/report и current-state доков; исторические отчёты 8C.1–8C.7 не переписываются).
+
+Разрешены точечные обновления захардкоженных ожиданий ресурсных тестов (`tests/bounded_cfg.rs`) только с пересчётом через независимый `layout::event_loop_bytes`, а также обновление `model.rs` и явно описанных expected-векторов host policy/loop resources под согласованный контракт ADR 0058 — без удаления, ослабления или `#[ignore]` тестов. Существующие public сигнатуры и CLI flags не меняются; аддитивно разрешены только `RealtimeCallback::event_trace`/`event_report`. Локальные коммиты: сначала implementation commit, затем doc-only acceptance commit после clean commit-bound прогонов (без push).
+
 ## Нецели
 
 - MIDI, realtime device event input, voices/polyphony, probes, stable serialization, tempo maps, bars/beats/PPQN, GUI и полный DSP-frame rollback.

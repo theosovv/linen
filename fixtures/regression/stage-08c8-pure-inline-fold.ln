@@ -1,0 +1,7 @@
+let apply = <T, U>(value: T, mapper: (T) => U): U => mapper(value);
+let twice = (value: Sig, mapper: (Sig) => Sig): Sig => mapper(value);
+let values: Seq<Sig, 4> = [0.5, 1.0, 2.0, 4.0];
+let doubled: Sig = fold_seq(values, 0.0, (state, element) => state + apply<Sig, Sig>(element, (v) => v * 2.0));
+let inferred: Sig = fold_seq(values, 0.0, (state, element) => state + twice(element, (v) => v * 3.0));
+let out: Sig = doubled + inferred * 0.1;
+render 1ms;

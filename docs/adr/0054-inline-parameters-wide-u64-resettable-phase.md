@@ -38,6 +38,10 @@ let answer = apply(0.4, (input) => input * 2);
 
 Вызов inline parameter разрешается как named call внутри соответствующей функции. При graph-construction inlining фактическое тело подставляется в call site с обычными lexical immutable captures, source origins, left-to-right argument evaluation и fresh-state правилами. Runtime closure, function pointer, dynamic dispatch и allocation не создаются. Вложенные bounded loops получают уже конкретное typed тело. Read-only fold допускает подстановку только при доказанном read-only теле; mutations/stateful DSP сохраняют `E2310`.
 
+### Уточнение inference и read-only проверки в ADR 0058 (`SPEC.md` 0.39.0)
+
+При omitted generic arguments unresolved `Parameter` в позиции результата или параметров лямбды не передаётся как обязательный expected type до unification: несвязанный по параметрам лямбда-аргумент откладывается в inference pass после конкретных аргументов (runtime порядок left-to-right не меняется), а тело лямбды с несвязанным `U` выводит тип результата само. Read-only проверка fold подставляет фактическое тело лямбды для `(T) => U` parameter и учитывает read-only call arguments, поэтому чистое `twice(x, (v) => ...)` внутри `fold` разрешено, а `store_set`/DSP в подставленном теле получает `E2310`.
+
 ### Eager structured `select_value`
 
 ```text

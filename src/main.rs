@@ -249,6 +249,20 @@ fn render_from_options(options: OfflineOptions) -> ExitCode {
             );
             return ExitCode::from(2);
         }
+        (
+            Err(linen::RenderError::VmCreate(linen::vm::VmCreateError::EventConfiguration(error))),
+            _,
+        )
+        | (
+            Err(linen::RenderError::EngineCreate(linen::EngineCreateError::EventConfiguration(
+                error,
+            ))),
+            _,
+        ) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!("error[E4013]: {error}");
+            return ExitCode::from(2);
+        }
         (Err(linen::RenderError::VmMemoryLimit { requested, limit }), _) => {
             let _ = fs::remove_file(&temporary_path);
             eprintln!(
@@ -696,6 +710,11 @@ fn engine_create_error(sources: &SourceMap, error: EngineCreateError) -> ExitCod
             eprintln!(
                 "error[E4013]: event working memory requires {requested} bytes, exceeding the configured limit {limit}"
             );
+            ExitCode::from(2)
+        }
+        EngineCreateError::EventConfiguration(error)
+        | EngineCreateError::VmCreate(linen::vm::VmCreateError::EventConfiguration(error)) => {
+            eprintln!("error[E4013]: {error}");
             ExitCode::from(2)
         }
         EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {

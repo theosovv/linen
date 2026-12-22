@@ -15,4 +15,5 @@ pub use state::{
     KernelCreateError, KernelMemoryRequirements, KernelRuntimeError, KernelState, StoreOperation,
     event_to_scalar, scalar_to_event,
 };
+pub(crate) use verify::kernel_event_memory_budget;
 pub use verify::{KernelVerifyError, resources, verify, verify_origins};

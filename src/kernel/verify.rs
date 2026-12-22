@@ -6,8 +6,14 @@ use std::{
 
 use crate::{
     SourceMap, SourceSpan,
-    bytecode::{BinaryOp, FeedbackInitial, StateId, StoreValueType, UnaryMathOp},
-    event::{EventDirection, EventScalarType},
+    bytecode::{
+        BinaryOp, FeedbackInitial, StateId, StoreValueType, UnaryMathOp,
+        bytecode_sequence_budget_terms, bytecode_store_budget_terms,
+    },
+    event::{
+        EventDirection, EventScalarType, event_budget_sum, loop_frame_budget_bytes,
+        loop_snapshot_budget_bytes, scalar_budget_layout,
+    },
     ir::{NodeOrigin, StateGroupId},
 };
 
@@ -175,6 +181,8 @@ struct Verifier<'a> {
     states: Vec<StateProtocol>,
     groups: BTreeMap<StateGroupId, GroupProtocol>,
     event_loops: BTreeMap<usize, usize>,
+    active_event_loops: Vec<(usize, ValueId)>,
+    kernel_event_loop_controls: BTreeSet<usize>,
     emits: BTreeSet<usize>,
     find_calls: BTreeMap<usize, usize>,
     expected_operation: usize,
@@ -224,6 +232,8 @@ impl<'a> Verifier<'a> {
                 .enumerate()
                 .map(|(index, descriptor)| (descriptor.control, index))
                 .collect(),
+            active_event_loops: Vec::new(),
+            kernel_event_loop_controls: BTreeSet::new(),
             emits: BTreeSet::new(),
             find_calls: BTreeMap::new(),
             expected_operation: 0,
@@ -933,6 +943,18 @@ impl<'a> Verifier<'a> {
                         stream: usize::MAX,
                     });
                 };
+                if !self
+                    .active_event_loops
+                    .iter()
+                    .any(|(loop_control, loop_index)| {
+                        *loop_control == *control && *loop_index == *index
+                    })
+                {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: descriptor.stream,
+                    });
+                }
                 let Some(expected) = descriptor.leaf_types.get(*leaf) else {
                     return Err(KernelVerifyError::InvalidEvent {
                         operation,
@@ -1177,6 +1199,21 @@ impl<'a> Verifier<'a> {
                     }
                     None => {}
                 }
+                if let Some(stream) = event
+                    && !self.kernel_event_loop_controls.insert(*control)
+                {
+                    return Err(KernelVerifyError::InvalidEvent {
+                        operation,
+                        stream: *stream,
+                    });
+                }
+                if index.ty() != ScalarType::U64 {
+                    return Err(KernelVerifyError::TypeMismatch {
+                        operation,
+                        expected: ScalarType::U64,
+                        actual: index.ty(),
+                    });
+                }
                 self.check_value(scope, operation, *length, Some(ScalarType::U64))?;
                 if initial.len() != accumulators.len()
                     || accumulators.len() != next.len()
@@ -1195,9 +1232,15 @@ impl<'a> Verifier<'a> {
                 let mut body_scope = scope.clone();
                 body_scope.initialized.insert(*index);
                 body_scope.initialized.extend(accumulators.iter().copied());
-                let body_scope = self
-                    .verify_block(*body, &body_scope, operation, false, depth + 1)?
-                    .1;
+                if event.is_some() {
+                    self.active_event_loops.push((*control, *index));
+                }
+                let body_result =
+                    self.verify_block(*body, &body_scope, operation, false, depth + 1);
+                if event.is_some() {
+                    self.active_event_loops.pop();
+                }
+                let body_scope = body_result?.1;
                 for ((output, accumulator), next) in body_outputs.iter().zip(accumulators).zip(next)
                 {
                     self.check_value(&body_scope, operation, *output, Some(accumulator.ty()))?;
@@ -1533,7 +1576,115 @@ pub fn verify(kernel: &FrameKernelIr) -> Result<(), KernelVerifyError> {
         false,
         0,
     )?;
-    verifier.finish()
+    let emit_count = verifier.emits.len();
+    let loop_control_count = verifier.kernel_event_loop_controls.len();
+    verifier.finish()?;
+    if emit_count != kernel.emit_payloads.len() {
+        return Err(KernelVerifyError::InvalidEmit {
+            operation: OperationId::new(0),
+            call: kernel.emit_payloads.len(),
+        });
+    }
+    if loop_control_count != kernel.event_loops.len() {
+        return Err(KernelVerifyError::InvalidEvent {
+            operation: OperationId::new(0),
+            stream: usize::MAX,
+        });
+    }
+    if kernel_event_memory_budget(kernel) != Some(kernel.event_memory_bytes) {
+        return Err(KernelVerifyError::InvalidEvent {
+            operation: OperationId::new(0),
+            stream: usize::MAX,
+        });
+    }
+    Ok(())
+}
+
+fn scalar_event_budget_type(ty: ScalarType) -> EventScalarType {
+    match ty {
+        ScalarType::F32 => EventScalarType::Sig,
+        ScalarType::F64 => EventScalarType::Sig64,
+        ScalarType::U64 => EventScalarType::U64,
+        ScalarType::Bool => EventScalarType::Bool,
+    }
+}
+
+fn kernel_block_loop_control_bytes(
+    ir: &FrameKernelIr,
+    block: BlockId,
+    memo: &mut [Option<usize>],
+    depth: usize,
+) -> Option<usize> {
+    if depth > ir.blocks.len() {
+        return None;
+    }
+    if let Some(cached) = memo.get(block.index()).copied().flatten() {
+        return Some(cached);
+    }
+    let mut maximum = 0_usize;
+    for operation in &ir.blocks.get(block.index())?.operations {
+        match &operation.kind {
+            KernelOp::BoundedLoop {
+                accumulators,
+                next,
+                body,
+                event,
+                ..
+            } => {
+                let acc_pairs = accumulators
+                    .iter()
+                    .map(|value| scalar_budget_layout(scalar_event_budget_type(value.ty())))
+                    .collect::<Vec<_>>();
+                let next_sizes = next.iter().try_fold(0_usize, |sum, value| {
+                    sum.checked_add(scalar_budget_layout(scalar_event_budget_type(value.ty())).0)
+                })?;
+                let snapshot = match event {
+                    Some(stream) => loop_snapshot_budget_bytes(ir.events.get(*stream)?)?,
+                    None => 0,
+                };
+                let frame = loop_frame_budget_bytes(snapshot, &acc_pairs, next_sizes)?;
+                let nested = kernel_block_loop_control_bytes(ir, *body, memo, depth + 1)?;
+                maximum = maximum.max(frame.checked_add(nested)?);
+            }
+            KernelOp::RuntimeMatch { arms, .. } => {
+                for arm in arms {
+                    maximum = maximum.max(kernel_block_loop_control_bytes(
+                        ir,
+                        arm.body,
+                        memo,
+                        depth + 1,
+                    )?);
+                }
+            }
+            KernelOp::LazySelect {
+                when_true,
+                when_false,
+                ..
+            } => {
+                let left = kernel_block_loop_control_bytes(ir, *when_true, memo, depth + 1)?;
+                let right = kernel_block_loop_control_bytes(ir, *when_false, memo, depth + 1)?;
+                maximum = maximum.max(left.max(right));
+            }
+            _ => {}
+        }
+    }
+    if let Some(slot) = memo.get_mut(block.index()) {
+        *slot = Some(maximum);
+    }
+    Some(maximum)
+}
+
+pub(crate) fn kernel_event_memory_budget(ir: &FrameKernelIr) -> Option<usize> {
+    ir.blocks.get(ir.entry.index())?;
+    let mut memo = vec![None; ir.blocks.len()];
+    let control_bytes = kernel_block_loop_control_bytes(ir, ir.entry, &mut memo, 0)?;
+    event_budget_sum(
+        &ir.events,
+        bytecode_store_budget_terms(&ir.stores).into_iter(),
+        bytecode_sequence_budget_terms(&ir.sequences).into_iter(),
+        ir.emit_payloads.len(),
+        control_bytes,
+    )
 }
 
 pub fn resources(kernel: &FrameKernelIr) -> Result<KernelResources, KernelVerifyError> {

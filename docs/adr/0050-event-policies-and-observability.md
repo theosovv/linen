@@ -31,6 +31,10 @@ Late clamp устанавливает фактический `at = current_sampl
 
 Policy reject возвращает typed host error до Engine mutation: current sample, queues, IDs, report/trace и poison state остаются неизменными. Accepted/clamp/drop outcomes входят в текущую frame transaction и откатываются при последующей frame error. Dropped host input не получает EventId/sequence и не попадает в trace; accepted/clamped current inputs получают IDs в deterministic input order. Future accepted host occurrence остаётся host-owned до due dispatch и получает Engine identity при фактической вставке в current batch.
 
+### Уточнение ADR 0058 (`SPEC.md` 0.39.0)
+
+Формулировка «первую применимую причину» относится к выбору первичной причины `Late` → `OutOfOrder` → `Accepted`, после которой policy применяется до capacity. Для каждого итогового не-dropped input с factual `classification.at == current_sample` затем обязательно проверяется `CurrentOverflow` policy по уже занятым current slots этого dispatch, поэтому итоговый `current` не превышает `N`. Watermark обновляют только итоговые не-dropped inputs. При цепочке `Clamp` → `CurrentOverflow Drop` в report записываются обе применённые политики (применённый Clamp counter и итоговый Drop counter), одинаково для host и source `schedule`. Non-dropped future input расходует mutation/report/ID при фактической current insertion. Независимая модель `test-support/reference/event/model.rs` приведена к этому правилу.
+
 ### Policy matrix и config
 
 | Reason | Reject | Clamp | Drop |

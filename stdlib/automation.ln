@@ -25,8 +25,33 @@ type Lookup = {
   matches: U64,
 };
 
+type BankWrite =
+  | StoreUpdated
+  | KeepStored;
+
 let both = (left: Bool, right: Bool): Bool =>
   select_u64(left, select_u64(right, u64(1), u64(0)), u64(0)) == u64(1);
+
+let state_unchanged = (left: ParameterState, right: ParameterState): Bool => {
+  let left_param = left.parameter;
+  let right_param = right.parameter;
+  let ids_match = left_param.value == right_param.value;
+  let initial_match = left.initial == right.initial;
+  let output_match = left.output == right.output;
+  let current_match = left.current == right.current;
+  let start_match = left.start == right.start;
+  let target_match = left.target == right.target;
+  let position_match = left.position == right.position;
+  let duration_match = left.duration == right.duration;
+  let active_match = left.active == right.active;
+  both(
+    both(both(ids_match, initial_match), both(output_match, current_match)),
+    both(
+      both(start_match, target_match),
+      both(position_match, both(duration_match, active_match))
+    )
+  )
+};
 
 export let parameter = (parameter: ParameterId, initial: Sig64): ParameterState =>
   ParameterState {
@@ -118,11 +143,10 @@ export let apply = <const N: U64, const M: U64>(
     store_set(bank, found.index, transition(state, occurrence.payload))
   });
 
-  let cursor: Store<U64, 1> = store_from_seq([u64(0)]);
-  let reset_cursor = store_set(cursor, u64(0), u64(0));
   let advanced = each_seq(initial, (candidate) => {
-    let index = store_get(cursor, u64(0));
-    let advanced_cursor = store_set(cursor, u64(0), index + u64(1));
+    let candidate_param = candidate.parameter;
+    let found = lookup(initial, candidate_param.value);
+    let index = found.index;
     let state = store_get(bank, index);
     let checked_current = ensure_finite64(state.current);
     let active = state.active != u64(0);
@@ -151,7 +175,7 @@ export let apply = <const N: U64, const M: U64>(
     let checked_next = ensure_finite64(next_current);
     let checked_start = ensure_finite64(next_start);
     let checked_target = ensure_finite64(next_target);
-    store_set(bank, index, ParameterState {
+    let next_state = ParameterState {
       parameter: state.parameter,
       initial: checked_initial,
       output: checked_output,
@@ -161,7 +185,13 @@ export let apply = <const N: U64, const M: U64>(
       position: next_ramp_position,
       duration: next_duration,
       active: next_active,
-    })
+    };
+    let unchanged = both(found.matches == u64(1), state_unchanged(state, next_state));
+    let write_gate = select_value(unchanged, KeepStored, StoreUpdated);
+    match write_gate {
+      | KeepStored => next_state,
+      | StoreUpdated => store_set(bank, index, next_state),
+    }
   });
   bank
 };

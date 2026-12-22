@@ -15,6 +15,38 @@ export type MonoState = {
   trigger: Bool,
 };
 
+type MonoWrite =
+  | StoreMono
+  | KeepMono;
+
+let both_bool = (left: Bool, right: Bool): Bool =>
+  select_u64(left, select_u64(right, u64(1), u64(0)), u64(0)) == u64(1);
+
+let same_note_option = (left: Option<NoteId>, right: Option<NoteId>): Bool =>
+  match left {
+    | None => match right {
+        | None => true,
+        | Some(other_note) => false,
+      },
+    | Some(left_id) => match right {
+        | None => false,
+        | Some(right_id) => left_id.value == right_id.value,
+      },
+  };
+
+let same_mono = (left: MonoState, right: MonoState): Bool => {
+  let notes_match = same_note_option(left.active_note, right.active_note);
+  let frequency_match = left.frequency_hz == right.frequency_hz;
+  let velocity_match = left.velocity == right.velocity;
+  let gate_match = select_u64(left.gate, u64(1), u64(0)) == select_u64(right.gate, u64(1), u64(0));
+  let trigger_match =
+    select_u64(left.trigger, u64(1), u64(0)) == select_u64(right.trigger, u64(1), u64(0));
+  both_bool(
+    both_bool(notes_match, frequency_match),
+    both_bool(velocity_match, both_bool(gate_match, trigger_match))
+  )
+};
+
 export let A4: Float = 440;
 export let C4: Float = 261.6255653005986;
 export let E4: Float = 329.6275569128699;
@@ -98,5 +130,9 @@ export let latch_mono = <const N: U64>(
   let folded: MonoState = fold_events(input, transient, (state, occurrence) =>
     fold_mono(state, occurrence.payload)
   );
-  store_set(persistent, u64(0), folded)
+  let write_gate = select_value(same_mono(saved, folded), KeepMono, StoreMono);
+  match write_gate {
+    | StoreMono => store_set(persistent, u64(0), folded),
+    | KeepMono => folded,
+  }
 };

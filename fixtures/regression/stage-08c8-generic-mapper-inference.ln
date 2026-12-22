@@ -1,0 +1,6 @@
+let apply = <T, U>(value: T, mapper: (T) => U): U => mapper(value);
+let apply2 = <T, U>(mapper: (T) => U, value: T): U => mapper(value);
+let first = apply(0.4, (input) => input * 2);
+let second = apply2((input) => input * 2, 0.4);
+let out: Sig = first + second;
+render 1ms;

@@ -15,13 +15,13 @@ use crate::{
 use super::{
     BindingId, ConstArgument, ContainerType, EvalScalar, EvalValue, EventField, EventType,
     ExportedSymbol, FieldId, FunctionId, FunctionLimits, GenericArgument, InlineFunctionType,
-    LayoutContext, LayoutError, OptionType, PatternLimits, Scopes, SymbolStorage, TimedField,
-    TimedType, Type, TypeId, TypedBinding, TypedEventDecl, TypedExpr, TypedExprKind,
-    TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction, TypedGenericParameter,
-    TypedInlineParameter, TypedInlineReducer, TypedMatchArm, TypedModule, TypedModuleGraph,
-    TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind, TypedProgram, TypedRender,
-    TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl, VariantId, builtin_by_name,
-    layout_of, resolve::Namespace,
+    InlineFunctionTypeId, LayoutContext, LayoutError, OptionType, PatternLimits, Scopes,
+    SymbolStorage, TimedField, TimedType, Type, TypeId, TypedBinding, TypedEventDecl, TypedExpr,
+    TypedExprKind, TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction,
+    TypedGenericParameter, TypedInlineParameter, TypedInlineReducer, TypedMatchArm, TypedModule,
+    TypedModuleGraph, TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind,
+    TypedProgram, TypedRender, TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl,
+    VariantId, builtin_by_name, layout_of, resolve::Namespace,
 };
 
 type Constants = HashMap<BindingId, EvalValue>;
@@ -544,8 +544,18 @@ fn check_event_declaration(
     };
     let payload = layout_of(definition.element, LayoutContext::EventPayload, symbols)
         .map_err(|error| layout_diagnostic(declaration.annotation.span, error))?;
-    super::batch_live_bytes(payload, capacity)
-        .map_err(|error| layout_diagnostic(declaration.annotation.span, error))?;
+    let capacity_span =
+        if let crate::syntax::TypeName::Applied { arguments, .. } = &declaration.annotation.kind {
+            arguments
+                .get(1)
+                .map_or(declaration.annotation.span, |argument| argument.span)
+        } else {
+            declaration.annotation.span
+        };
+    let live = super::batch_live_bytes(payload, capacity)
+        .map_err(|error| layout_diagnostic(capacity_span, error))?;
+    live.checked_mul(2)
+        .ok_or_else(|| layout_diagnostic(capacity_span, LayoutError::Overflow))?;
     let binding = symbols.define(declaration.name.name.clone(), ty, declaration.name.span);
     scopes.define_value(declaration.name.name.clone(), binding);
     Ok(TypedEventDecl {
@@ -1485,52 +1495,83 @@ fn check_function_call_with_generics(
         .map_err(|_| generic_inference_error(expression.span))?;
     }
 
-    let mut typed_arguments = Vec::with_capacity(arguments.len());
-    for (index, (argument, (expected_type, parameter_span))) in arguments
-        .iter()
-        .zip(
-            definition
-                .parameter_types
-                .iter()
-                .zip(&definition.parameter_spans),
-        )
-        .enumerate()
-    {
+    let mut typed_arguments: Vec<Option<TypedExpr>> = vec![None; arguments.len()];
+    let mut deferred = Vec::new();
+    for (index, argument) in arguments.iter().enumerate() {
         let instantiated = instantiate_type(
-            *expected_type,
+            definition.parameter_types[index],
             &type_arguments,
             &const_arguments,
             context.symbols,
         );
-        let argument = check_expression_expecting(argument, Some(instantiated), context)?;
-        let argument = if type_is_fully_instantiated(instantiated, context.symbols) {
-            coerce_to_type(
-                argument,
-                instantiated,
-                Some(*parameter_span),
-                context.constants,
-            )?
-        } else {
-            argument
-        };
-        unify_types(
-            *expected_type,
-            argument.ty,
-            &mut type_arguments,
-            &mut const_arguments,
-            context.symbols,
-        )
-        .map_err(|_| {
-            let _ = index;
-            type_mismatch(
-                argument.span,
-                instantiated,
-                argument.ty,
-                Some(*parameter_span),
-            )
-        })?;
-        typed_arguments.push(argument);
+        if matches!(argument.kind, ExprKind::InlineFunction { .. })
+            && let Type::InlineFunction(id) = instantiated
+        {
+            let unresolved_parameter = context.symbols.inline_function(id).is_some_and(|inline| {
+                inline
+                    .parameters
+                    .iter()
+                    .any(|ty| !type_is_fully_instantiated(*ty, context.symbols))
+            });
+            if unresolved_parameter {
+                deferred.push(index);
+            }
+        }
     }
+    for pass in 0..2 {
+        let indices: Vec<usize> = if pass == 0 {
+            (0..arguments.len())
+                .filter(|index| !deferred.contains(index))
+                .collect()
+        } else {
+            deferred.clone()
+        };
+        for index in indices {
+            let argument = &arguments[index];
+            let expected_type = definition.parameter_types[index];
+            let parameter_span = definition.parameter_spans[index];
+            let instantiated = instantiate_type(
+                expected_type,
+                &type_arguments,
+                &const_arguments,
+                context.symbols,
+            );
+            let argument = if let Type::InlineFunction(id) = instantiated
+                && matches!(argument.kind, ExprKind::InlineFunction { .. })
+            {
+                check_inline_mapper_argument(argument, id, context)?
+            } else {
+                check_expression_expecting(argument, Some(instantiated), context)?
+            };
+            let argument = if type_is_fully_instantiated(instantiated, context.symbols) {
+                coerce_to_type(
+                    argument,
+                    instantiated,
+                    Some(parameter_span),
+                    context.constants,
+                )?
+            } else {
+                argument
+            };
+            unify_types(
+                expected_type,
+                argument.ty,
+                &mut type_arguments,
+                &mut const_arguments,
+                context.symbols,
+            )
+            .map_err(|_| {
+                type_mismatch(
+                    argument.span,
+                    instantiated,
+                    argument.ty,
+                    Some(parameter_span),
+                )
+            })?;
+            typed_arguments[index] = Some(argument);
+        }
+    }
+    let typed_arguments = typed_arguments.into_iter().flatten().collect::<Vec<_>>();
     if !definition.generic_parameters.is_empty()
         && let Some(expected_result) = expected_result
     {
@@ -2281,8 +2322,10 @@ fn check_scheduler_constructor(
     if let ConstArgument::Value(capacity) = capacity {
         let payload = layout_of(element, LayoutContext::EventPayload, context.symbols)
             .map_err(|error| layout_diagnostic(generic_arguments[0].span, error))?;
-        super::scheduler_live_bytes(payload, capacity)
+        let live = super::scheduler_live_bytes(payload, capacity)
             .map_err(|error| layout_diagnostic(generic_arguments[1].span, error))?;
+        live.checked_mul(2)
+            .ok_or_else(|| layout_diagnostic(generic_arguments[1].span, LayoutError::Overflow))?;
     }
     Ok(TypedExpr {
         kind: TypedExprKind::Scheduler,
@@ -2727,7 +2770,7 @@ fn check_inline_loop(
         expected_body,
         context,
     )?;
-    if fold && !inline_body_is_read_only(&reducer.body, context.functions, &mut BTreeSet::new()) {
+    if fold && !ReadOnlyCheck::new(context.functions).check(&reducer.body) {
         return Err(Diagnostic::error(
             ErrorCode::InvalidEventUsage,
             "read-only fold body contains a mutation or stateful DSP",
@@ -2838,140 +2881,174 @@ fn check_inline_reducer(
     checked
 }
 
-fn inline_body_is_read_only(
-    expression: &TypedExpr,
-    functions: &[TypedFunction],
-    visiting: &mut BTreeSet<FunctionId>,
-) -> bool {
-    match &expression.kind {
-        TypedExprKind::BuiltinCall {
-            builtin, arguments, ..
-        } => {
-            if matches!(
-                *builtin,
-                super::BuiltinId::PHASE
-                    | super::BuiltinId::PHASE_WITH_RESET
-                    | super::BuiltinId::DELAY
-                    | super::BuiltinId::STORE_FROM_SEQ
-                    | super::BuiltinId::STORE_SET
-            ) {
-                return false;
+struct ReadOnlyCheck<'a> {
+    functions: &'a [TypedFunction],
+    lambdas: BTreeMap<BindingId, TypedInlineReducer>,
+    visiting_functions: BTreeSet<FunctionId>,
+    visiting_lambdas: BTreeSet<BindingId>,
+}
+
+impl<'a> ReadOnlyCheck<'a> {
+    fn new(functions: &'a [TypedFunction]) -> Self {
+        Self {
+            functions,
+            lambdas: BTreeMap::new(),
+            visiting_functions: BTreeSet::new(),
+            visiting_lambdas: BTreeSet::new(),
+        }
+    }
+
+    fn check(&mut self, expression: &TypedExpr) -> bool {
+        match &expression.kind {
+            TypedExprKind::BuiltinCall {
+                builtin, arguments, ..
+            } => {
+                if matches!(
+                    *builtin,
+                    super::BuiltinId::PHASE
+                        | super::BuiltinId::PHASE_WITH_RESET
+                        | super::BuiltinId::DELAY
+                        | super::BuiltinId::STORE_FROM_SEQ
+                        | super::BuiltinId::STORE_SET
+                ) {
+                    return false;
+                }
+                self.check_slice(arguments)
             }
-            inline_body_is_read_only_slice(arguments, functions, visiting)
-        }
-        TypedExprKind::FunctionCall {
-            function,
-            arguments,
-            ..
-        }
-        | TypedExprKind::GenericFunctionCall {
-            function,
-            arguments,
-            ..
-        } => {
-            if !inline_body_is_read_only_slice(arguments, functions, visiting)
-                || !visiting.insert(*function)
-            {
-                return false;
+            TypedExprKind::FunctionCall {
+                function,
+                arguments,
+                ..
             }
-            let read_only = functions.get(function.index()).is_some_and(|function| {
-                inline_body_is_read_only(&function.body, functions, visiting)
-            });
-            visiting.remove(function);
-            read_only
+            | TypedExprKind::GenericFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
+                if !self.check_slice(arguments) || !self.visiting_functions.insert(*function) {
+                    return false;
+                }
+                let functions = self.functions;
+                let Some(function_def) = functions.get(function.index()) else {
+                    self.visiting_functions.remove(function);
+                    return false;
+                };
+                for (parameter, argument) in function_def.parameters.iter().zip(arguments) {
+                    if let TypedExprKind::InlineFunction(reducer) = &argument.kind {
+                        self.lambdas.insert(parameter.id, reducer.clone());
+                    }
+                }
+                let read_only = self.check(&function_def.body);
+                for (parameter, argument) in function_def.parameters.iter().zip(arguments) {
+                    if matches!(argument.kind, TypedExprKind::InlineFunction(_)) {
+                        self.lambdas.remove(&parameter.id);
+                    }
+                }
+                self.visiting_functions.remove(function);
+                read_only
+            }
+            TypedExprKind::InlineFunction(reducer) => self.check(&reducer.body),
+            TypedExprKind::InlineFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
+                if !self.check_slice(arguments) || !self.visiting_lambdas.insert(*function) {
+                    return false;
+                }
+                let lambda = self.lambdas.get(function).cloned();
+                let read_only = match lambda {
+                    Some(lambda) => self.check(&lambda.body),
+                    None => false,
+                };
+                self.visiting_lambdas.remove(function);
+                read_only
+            }
+            TypedExprKind::FoldSeq {
+                sequence,
+                initial,
+                reducer,
+            }
+            | TypedExprKind::FoldEvents {
+                events: sequence,
+                initial,
+                reducer,
+            } => self.check(sequence) && self.check(initial) && self.check(&reducer.body),
+            TypedExprKind::EachSeq { .. }
+            | TypedExprKind::EachEvents { .. }
+            | TypedExprKind::Emit { .. }
+            | TypedExprKind::Scheduler
+            | TypedExprKind::Schedule { .. }
+            | TypedExprKind::Cancel { .. }
+            | TypedExprKind::Reschedule { .. }
+            | TypedExprKind::Clear { .. }
+            | TypedExprKind::Feedback { .. }
+            | TypedExprKind::RecordFeedback { .. }
+            | TypedExprKind::Step { .. } => false,
+            TypedExprKind::Sequence(values) => self.check_slice(values),
+            TypedExprKind::At { at, payload } => self.check(at) && self.check(payload),
+            TypedExprKind::Find { scheduler, id } => self.check(scheduler) && self.check(id),
+            TypedExprKind::SchedulerEvents { scheduler } => self.check(scheduler),
+            TypedExprKind::OptionSome(value)
+            | TypedExprKind::Group(value)
+            | TypedExprKind::LiftFloatToSig(value)
+            | TypedExprKind::LiftFloatToSig64(value) => self.check(value),
+            TypedExprKind::OptionNone
+            | TypedExprKind::Number(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::U64(_)
+            | TypedExprKind::Identifier { .. } => true,
+            TypedExprKind::Unary { operand, .. } => self.check(operand),
+            TypedExprKind::Binary { left, right, .. } => self.check(left) && self.check(right),
+            TypedExprKind::Block { bindings, result } => {
+                bindings.iter().all(|binding| self.check(&binding.value)) && self.check(result)
+            }
+            TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => {
+                fields.iter().all(|field| self.check(&field.value))
+            }
+            TypedExprKind::FieldAccess { target, .. }
+            | TypedExprKind::TimedFieldAccess { target, .. }
+            | TypedExprKind::EventFieldAccess { target, .. } => self.check(target),
+            TypedExprKind::Match { scrutinee, arms } => {
+                self.check(scrutinee) && arms.iter().all(|arm| self.check(&arm.body))
+            }
         }
-        TypedExprKind::InlineFunction(reducer) => {
-            inline_body_is_read_only(&reducer.body, functions, visiting)
-        }
-        TypedExprKind::InlineFunctionCall { .. } => false,
-        TypedExprKind::FoldSeq {
-            sequence,
-            initial,
-            reducer,
-        }
-        | TypedExprKind::FoldEvents {
-            events: sequence,
-            initial,
-            reducer,
-        } => {
-            inline_body_is_read_only(sequence, functions, visiting)
-                && inline_body_is_read_only(initial, functions, visiting)
-                && inline_body_is_read_only(&reducer.body, functions, visiting)
-        }
-        TypedExprKind::EachSeq { .. }
-        | TypedExprKind::EachEvents { .. }
-        | TypedExprKind::Emit { .. }
-        | TypedExprKind::Scheduler
-        | TypedExprKind::Schedule { .. }
-        | TypedExprKind::Cancel { .. }
-        | TypedExprKind::Reschedule { .. }
-        | TypedExprKind::Clear { .. }
-        | TypedExprKind::Feedback { .. }
-        | TypedExprKind::RecordFeedback { .. }
-        | TypedExprKind::Step { .. } => false,
-        TypedExprKind::Sequence(values) => {
-            inline_body_is_read_only_slice(values, functions, visiting)
-        }
-        TypedExprKind::At { at, payload } => {
-            inline_body_is_read_only(at, functions, visiting)
-                && inline_body_is_read_only(payload, functions, visiting)
-        }
-        TypedExprKind::Find { scheduler, id } => {
-            inline_body_is_read_only(scheduler, functions, visiting)
-                && inline_body_is_read_only(id, functions, visiting)
-        }
-        TypedExprKind::SchedulerEvents { scheduler } => {
-            inline_body_is_read_only(scheduler, functions, visiting)
-        }
-        TypedExprKind::OptionSome(value)
-        | TypedExprKind::Group(value)
-        | TypedExprKind::LiftFloatToSig(value)
-        | TypedExprKind::LiftFloatToSig64(value) => {
-            inline_body_is_read_only(value, functions, visiting)
-        }
-        TypedExprKind::OptionNone
-        | TypedExprKind::Number(_)
-        | TypedExprKind::Bool(_)
-        | TypedExprKind::U64(_)
-        | TypedExprKind::Identifier { .. } => true,
-        TypedExprKind::Unary { operand, .. } => {
-            inline_body_is_read_only(operand, functions, visiting)
-        }
-        TypedExprKind::Binary { left, right, .. } => {
-            inline_body_is_read_only(left, functions, visiting)
-                && inline_body_is_read_only(right, functions, visiting)
-        }
-        TypedExprKind::Block { bindings, result } => {
-            bindings
-                .iter()
-                .all(|binding| inline_body_is_read_only(&binding.value, functions, visiting))
-                && inline_body_is_read_only(result, functions, visiting)
-        }
-        TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => fields
-            .iter()
-            .all(|field| inline_body_is_read_only(&field.value, functions, visiting)),
-        TypedExprKind::FieldAccess { target, .. }
-        | TypedExprKind::TimedFieldAccess { target, .. }
-        | TypedExprKind::EventFieldAccess { target, .. } => {
-            inline_body_is_read_only(target, functions, visiting)
-        }
-        TypedExprKind::Match { scrutinee, arms } => {
-            inline_body_is_read_only(scrutinee, functions, visiting)
-                && arms
-                    .iter()
-                    .all(|arm| inline_body_is_read_only(&arm.body, functions, visiting))
-        }
+    }
+
+    fn check_slice(&mut self, expressions: &[TypedExpr]) -> bool {
+        expressions.iter().all(|expression| self.check(expression))
     }
 }
 
-fn inline_body_is_read_only_slice(
-    expressions: &[TypedExpr],
-    functions: &[TypedFunction],
-    visiting: &mut BTreeSet<FunctionId>,
-) -> bool {
-    expressions
-        .iter()
-        .all(|expression| inline_body_is_read_only(expression, functions, visiting))
+fn check_inline_mapper_argument(
+    expression: &Expr,
+    inline_id: InlineFunctionTypeId,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let definition = context
+        .symbols
+        .inline_function(inline_id)
+        .expect("interned inline function")
+        .clone();
+    let expected_body = if type_is_fully_instantiated(definition.result, context.symbols) {
+        Some(definition.result)
+    } else {
+        None
+    };
+    let reducer = check_inline_reducer(expression, &definition.parameters, expected_body, context)?;
+    let ty = context.symbols.intern_inline_function(InlineFunctionType {
+        parameters: reducer
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty)
+            .collect(),
+        result: reducer.body.ty,
+    });
+    Ok(TypedExpr {
+        kind: TypedExprKind::InlineFunction(reducer),
+        ty: Type::InlineFunction(ty),
+        span: expression.span,
+    })
 }
 
 fn check_at_frame(
@@ -4635,6 +4712,7 @@ struct ExpansionEvaluator {
     call_stack: Vec<SourceSpan>,
     known_only: bool,
     allow_unknown_store_initial: bool,
+    inline_lambdas: HashMap<BindingId, TypedInlineReducer>,
 }
 
 impl ExpansionEvaluator {
@@ -4657,6 +4735,7 @@ impl ExpansionEvaluator {
             call_stack: Vec::new(),
             known_only: false,
             allow_unknown_store_initial: false,
+            inline_lambdas: HashMap::new(),
         }
     }
 
@@ -4740,8 +4819,43 @@ impl ExpansionEvaluator {
                 self.charge_node()?;
                 Ok(Some(EvalValue::runtime()))
             }
-            TypedExprKind::InlineFunctionCall { arguments, .. } => {
+            TypedExprKind::InlineFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
                 self.charge_node()?;
+                if let Some(lambda) = self.inline_lambdas.get(function).cloned() {
+                    if arguments.len() != lambda.parameters.len() {
+                        return Err(self.with_call_chain(
+                            generic_inference_error(expression.span),
+                            expression.span,
+                        ));
+                    }
+                    let mut evaluated = Vec::with_capacity(arguments.len());
+                    for argument in arguments {
+                        evaluated.push(
+                            self.evaluate_expression(argument, constants, functions, values)?,
+                        );
+                    }
+                    let mut saved = Vec::with_capacity(lambda.parameters.len());
+                    for (parameter, value) in lambda.parameters.iter().zip(evaluated) {
+                        saved.push((parameter.id, values.get(&parameter.id).cloned()));
+                        values.insert(parameter.id, value);
+                    }
+                    self.call_stack.push(expression.span);
+                    let result =
+                        self.evaluate_expression(&lambda.body, constants, functions, values);
+                    self.call_stack.pop();
+                    for (id, previous) in saved.into_iter().rev() {
+                        if let Some(previous) = previous {
+                            values.insert(id, previous);
+                        } else {
+                            values.remove(&id);
+                        }
+                    }
+                    return result;
+                }
                 for argument in arguments {
                     self.evaluate_expression(argument, constants, functions, values)?;
                 }
@@ -5302,11 +5416,21 @@ impl ExpansionEvaluator {
             .get(function.index())
             .expect("a resolved function must have a typed definition");
         let mut saved = Vec::with_capacity(arguments.len());
+        let mut saved_lambdas = Vec::with_capacity(arguments.len());
         let result = (|| {
             for (argument, parameter) in arguments.iter().zip(&definition.parameters) {
                 let value = self.evaluate_expression(argument, constants, functions, values)?;
                 saved.push((parameter.id, values.get(&parameter.id).cloned()));
                 values.insert(parameter.id, value);
+                saved_lambdas.push((
+                    parameter.id,
+                    self.inline_lambdas.get(&parameter.id).cloned(),
+                ));
+                if let TypedExprKind::InlineFunction(reducer) = &argument.kind {
+                    self.inline_lambdas.insert(parameter.id, reducer.clone());
+                } else {
+                    self.inline_lambdas.remove(&parameter.id);
+                }
             }
 
             self.call_stack.push(expression.span);
@@ -5320,6 +5444,13 @@ impl ExpansionEvaluator {
                 values.insert(id, previous);
             } else {
                 values.remove(&id);
+            }
+        }
+        for (id, previous) in saved_lambdas.into_iter().rev() {
+            if let Some(previous) = previous {
+                self.inline_lambdas.insert(id, previous);
+            } else {
+                self.inline_lambdas.remove(&id);
             }
         }
         self.call_depth -= 1;

@@ -93,6 +93,8 @@ impl KernelMemoryRequirements {
     }
 
     fn verified(ir: &FrameKernelIr, config: VmConfig) -> Result<Self, KernelCreateError> {
+        let event_memory_bytes =
+            super::kernel_event_memory_budget(ir).ok_or(KernelCreateError::SizeOverflow)?;
         let values_bytes = [
             (ir.value_counts.f32_values, size_of::<f32>()),
             (ir.value_counts.f64_values, size_of::<f64>()),
@@ -146,9 +148,9 @@ impl KernelMemoryRequirements {
                 }
             }
         }
-        if ir.event_memory_bytes > config.max_event_memory_bytes {
+        if event_memory_bytes > config.max_event_memory_bytes {
             return Err(KernelCreateError::EventMemoryLimit {
-                requested: ir.event_memory_bytes,
+                requested: event_memory_bytes,
                 limit: config.max_event_memory_bytes,
             });
         }
@@ -168,7 +170,7 @@ impl KernelMemoryRequirements {
             store_checkpoint_headers,
             store_checkpoint_touched,
             sequence_headers,
-            ir.event_memory_bytes,
+            event_memory_bytes,
         ]
         .into_iter()
         .try_fold(0_usize, |total, bytes| {
@@ -331,6 +333,7 @@ impl KernelState {
         config: VmConfig,
         event_config: &EventConfig,
     ) -> Result<Self, KernelCreateError> {
+        crate::event::validate_event_config(&ir.events, event_config)?;
         let memory = KernelMemoryRequirements::verified(ir, config)?;
         if memory.delay_bytes > config.max_delay_buffer_bytes {
             return Err(KernelCreateError::DelayMemoryLimit {

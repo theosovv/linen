@@ -524,6 +524,7 @@ enum ControlKind {
 fn read_only_region(region: &super::ControlRegion) -> bool {
     region.nodes.iter().all(|node| match &node.op {
         NodeOp::Phase(_)
+        | NodeOp::PhaseWithReset { .. }
         | NodeOp::Delay { .. }
         | NodeOp::FeedbackRead { .. }
         | NodeOp::FeedbackWrite { .. }

@@ -66,7 +66,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0043 — batched performance sampling на coarse clocksource](0043-hpet-batched-performance-sampling.md); global scope заменён решением 0044.
 - [0044 — scoped batch performance sampling](0044-scoped-batch-performance-sampling.md); реализован и принят: batch 16 только для `gain`/`mix`, batch 1 для остальных; complete A/B подтвердил performance gate 8A.
 - [0045 — source `pm_sine` с `f64` phase и явной PM-семантикой](0045-source-phase-modulation-pm-sine.md); реализован и принят в 8B с полным functional/backend/resource/performance acceptance.
-- [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура и production 8C.2–8C.6 завершены.
+- [0046 — расширенный 8C: typed events, bounded data, scheduler и source sequencer](0046-expanded-offline-events-scheduler-sequencer.md); архитектура принята, production 8C.2–8C.7 завершены, 8C.8 hardening в работе.
 - [0047 — compile-time generics, bounded values и fixed logical layout](0047-compile-time-generics-and-bounded-values.md); реализован и принят для production 8C.2.
 - [0048 — bounded CFG folds/each и selected-arm runtime match](0048-bounded-cfg-and-runtime-match.md); реализован и принят для production 8C.3.
 - [0049 — bounded scheduler, zero-based identity и first-touch rollback](0049-scheduler-identity-and-rollback.md); Store/current-event rollback реализован в 8C.2/8C.4, full scheduler — в 8C.5.
@@ -78,6 +78,7 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0055 — source pattern sequencer, typed playback controls и reset streams](0055-source-pattern-sequencer-and-reset-controls.md); реализован и принят в production 8C.7.
 - [0056 — bulk scheduler due-prefix dispatch](0056-bulk-scheduler-due-prefix-dispatch.md); принят для 8C.8 corrective с differential/resource/performance acceptance.
 - [0057 — JIT event-loop stack snapshots](0057-jit-event-loop-stack-snapshots.md); **отклонён по measurements**, implementation spike откачен без performance improvement.
+- [0058 — 8C review hardening contracts](0058-8c-review-hardening-contracts.md); принят для corrective hardening внутри 8C.8 (origin parity, verifier/budget integrity, policy counters, `(T) => U`, idle Store writes).
 
 ### Решения о направлении Core 0.1 и продукта
 

@@ -524,6 +524,14 @@ impl RealtimeCallback {
         &self.monitor
     }
 
+    pub fn event_trace(&self) -> Option<&crate::event::EventTrace> {
+        self.engine.event_trace()
+    }
+
+    pub fn event_report(&self) -> Option<&crate::event::EventReport> {
+        self.engine.event_report()
+    }
+
     pub fn reset(&mut self) {
         self.engine.reset();
         self.failure = None;
