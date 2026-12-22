@@ -333,6 +333,10 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
                 "stdlib/oscillators.ln",
                 include_str!("../../../stdlib/oscillators.ln"),
             ),
+            (
+                "stdlib/envelopes.ln",
+                include_str!("../../../stdlib/envelopes.ln"),
+            ),
         ] {
             sources.add_module(path, module).unwrap();
         }
@@ -380,6 +384,7 @@ fn graph_text(workload: &Workload) -> String {
         let mut text = entry.to_owned();
         text.push_str(include_str!("../../../stdlib/constants.ln"));
         text.push_str(include_str!("../../../stdlib/oscillators.ln"));
+        text.push_str(include_str!("../../../stdlib/envelopes.ln"));
         return text;
     }
     if workload.family.is_none() {

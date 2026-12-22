@@ -56,7 +56,7 @@ Expected не вычисляется production stdlib или execution backend.
 - DSP: mono latch + one-parameter position ramp + ADSR(0.005/0.02/0.6/0.05) + `pm_sine_with_trigger(trigger, frequency, envelope + repeat, 0.25)`, gain `velocity * 0.15`; затем RBJ lowpass с automated cutoff/Q 0.707, one-pole lowpass 6000 Hz и `delay(..., 0.001)` = 48 frames; output `dry + delayed * 0.25`.
 - Functional matrix читает первые 4801 frames (две ноты и начало ramp второй lane), включая 6 committed canonical occurrences и delay history. Timing/CLI используют все 9600 frames.
 
-Ранее зафиксированные `event_idle`, `event_burst`, `event_policies`, `scheduler_dense`, `scheduler_mutations` сохраняют payload/capacities/density из task 8C.4/8C.5; `pattern_automation` сохраняет graph task 8C.7. После пользовательской PCM-проверки простые workloads дополнены canonical source sine outputs с bounded gains вместо DC/full-scale или silence; event counts, policies, capacities и scheduler mutations не изменены. Изменение этих workload contracts не допускается.
+Ранее зафиксированные `event_idle`, `event_burst`, `event_policies`, `scheduler_dense`, `scheduler_mutations` сохраняют payload/capacities/density из task 8C.4/8C.5; `pattern_automation` сохраняет graph task 8C.7. После пользовательской PCM-проверки простые workloads дополнены canonical source четырёхнотными мелодиями с ADSR и bounded gains вместо DC/full-scale или steady sine; event counts, policies, capacities и scheduler mutations не изменены. Пороги частот используют phase positions `2400.5/4800.5/7200.5` и release `9000.5`, что совпадает с независимыми integer thresholds `2401/4801/7201` и `9001`. Изменение этих workload contracts не допускается.
 
 ## Критерии приёмки
 

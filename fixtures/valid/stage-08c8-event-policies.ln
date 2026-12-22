@@ -1,3 +1,4 @@
+use "stdlib/envelopes.ln" as envelopes;
 use "stdlib/oscillators.ln" as oscillators;
 
 event input notes: Events<Sig, 2>;
@@ -7,6 +8,10 @@ let input_sum: Sig = fold_events(notes, 0.0, (sum, occurrence) => sum + occurren
 let first = emit(control, 1.0);
 let second = emit(control, 2.0);
 let output_sum: Sig = fold_events(control, 0.0, (sum, occurrence) => sum + occurrence.payload);
-let out = oscillators.sine(660) * (input_sum + output_sum) * 0.02;
+let event_sum = input_sum + output_sum;
+let position = phase(5) * 9600;
+let frequency = select32(position < 2400.5, 220.0, select32(position < 4800.5, 277.18, select32(position < 7200.5, 329.63, 440.0)));
+let envelope = envelopes.adsr(position < 9000.5, 0.003, 0.01, 0.7, 0.015);
+let out = oscillators.sine(frequency) * envelope * (0.04 + event_sum * 0.002);
 
 render 200ms;

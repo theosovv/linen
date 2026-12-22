@@ -1,6 +1,12 @@
 #![allow(dead_code)]
 
-use super::{audio, model, native};
+use super::{audio, envelope, model, native};
+
+const IDLE_NOTES: [f32; 4] = [261.63, 329.63, 392.0, 329.63];
+const BURST_NOTES: [f32; 4] = [293.66, 369.99, 440.0, 587.33];
+const POLICY_NOTES: [f32; 4] = [220.0, 277.18, 329.63, 440.0];
+const DENSE_NOTES: [f32; 4] = [196.0, 246.94, 293.66, 392.0];
+const MUTATIONS_NOTES: [f32; 4] = [174.61, 220.0, 261.63, 349.23];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScriptEvent {
@@ -71,9 +77,48 @@ fn batch_sum(occurrences: &[model::Occurrence]) -> f32 {
     })
 }
 
+fn melody_sample(
+    adsr: &mut envelope::Adsr,
+    oscillator: &mut native::Oscillator,
+    frame: u64,
+    sample_rate: u32,
+    notes: [f32; 4],
+    event_sum: f32,
+) -> f32 {
+    let note_index = if frame < 2401 {
+        0
+    } else if frame < 4801 {
+        1
+    } else if frame < 7201 {
+        2
+    } else {
+        3
+    };
+    let frequency = notes[note_index];
+    let gate = frame < 9001;
+    let envelope = adsr
+        .next_sample(
+            gate,
+            envelope::Parameters {
+                attack: 0.003,
+                decay: 0.01,
+                sustain: 0.7,
+                release: 0.015,
+            },
+            sample_rate,
+        )
+        .unwrap();
+    oscillator
+        .next_sample(f64::from(frequency), sample_rate)
+        .unwrap()
+        * envelope
+        * (0.04 + event_sum * 0.002)
+}
+
 fn event_idle_values(frames: usize, sample_rate: u32, host_events: bool) -> Vec<f32> {
     let input = model::QueueId(0);
     let output = model::QueueId(1);
+    let mut adsr = envelope::Adsr::new();
     let mut oscillator = native::Oscillator::new(native::OscillatorKind::Sine);
     let mut engine = model::EventEngine::new(u64::MAX, 16);
     engine.add_queue(input, model::Direction::Input, 4).unwrap();
@@ -82,18 +127,19 @@ fn event_idle_values(frames: usize, sample_rate: u32, host_events: bool) -> Vec<
         .unwrap();
     (0..frames as u64)
         .map(|frame| {
-            let inputs: Vec<_> = if host_events {
+            let events = if host_events {
                 script_events("event_idle", frame)
             } else {
                 Vec::new()
-            }
-            .into_iter()
-            .map(|event| model::HostInput {
-                queue: input,
-                at: event.at,
-                payload: model::Value::sig(event.payload),
-            })
-            .collect();
+            };
+            let inputs: Vec<_> = events
+                .into_iter()
+                .map(|event| model::HostInput {
+                    queue: input,
+                    at: event.at,
+                    payload: model::Value::sig(event.payload),
+                })
+                .collect();
             engine
                 .transact(&inputs, |execution| {
                     let input_sum = batch_sum(execution.queue_current(input));
@@ -108,8 +154,14 @@ fn event_idle_values(frames: usize, sample_rate: u32, host_events: bool) -> Vec<
                         }
                     }
                     let event_sum = input_sum + batch_sum(execution.queue_current(output));
-                    Ok(oscillator.next_sample(220.0, sample_rate).unwrap()
-                        * (0.05 + event_sum * 0.01))
+                    Ok(melody_sample(
+                        &mut adsr,
+                        &mut oscillator,
+                        frame,
+                        sample_rate,
+                        IDLE_NOTES,
+                        event_sum,
+                    ))
                 })
                 .unwrap()
         })
@@ -119,6 +171,7 @@ fn event_idle_values(frames: usize, sample_rate: u32, host_events: bool) -> Vec<
 fn event_policy_values(frames: usize, sample_rate: u32, host_events: bool) -> Vec<f32> {
     let input = model::QueueId(0);
     let output = model::QueueId(1);
+    let mut adsr = envelope::Adsr::new();
     let mut oscillator = native::Oscillator::new(native::OscillatorKind::Sine);
     let mut engine = model::EventEngine::new(u64::MAX, 4);
     engine.add_queue(input, model::Direction::Input, 2).unwrap();
@@ -139,63 +192,76 @@ fn event_policy_values(frames: usize, sample_rate: u32, host_events: bool) -> Ve
         .unwrap();
     (0..frames as u64)
         .map(|frame| {
-            let inputs: Vec<_> = if host_events {
+            let events = if host_events {
                 script_events("event_policies", frame)
             } else {
                 Vec::new()
-            }
-            .into_iter()
-            .map(|event| model::HostInput {
-                queue: input,
-                at: event.at,
-                payload: model::Value::sig(event.payload),
-            })
-            .collect();
+            };
+            let inputs: Vec<_> = events
+                .into_iter()
+                .map(|event| model::HostInput {
+                    queue: input,
+                    at: event.at,
+                    payload: model::Value::sig(event.payload),
+                })
+                .collect();
             engine
                 .transact(&inputs, |execution| {
                     let input_sum = batch_sum(execution.queue_current(input));
                     execution.emit(output, model::Value::sig(1.0))?;
                     execution.emit(output, model::Value::sig(2.0))?;
                     let event_sum = input_sum + batch_sum(execution.queue_current(output));
-                    Ok(oscillator.next_sample(660.0, sample_rate).unwrap() * event_sum * 0.02)
+                    Ok(melody_sample(
+                        &mut adsr,
+                        &mut oscillator,
+                        frame,
+                        sample_rate,
+                        POLICY_NOTES,
+                        event_sum,
+                    ))
                 })
                 .unwrap()
         })
         .collect()
 }
 
-fn scaled_sine_values(
-    frames: usize,
-    sample_rate: u32,
-    frequency: f64,
-    event_sum: f32,
-    gain: f32,
-) -> Vec<f32> {
+fn melody_values(frames: usize, sample_rate: u32, notes: [f32; 4], event_sum: f32) -> Vec<f32> {
+    let mut adsr = envelope::Adsr::new();
     let mut oscillator = native::Oscillator::new(native::OscillatorKind::Sine);
-    (0..frames)
-        .map(|_| oscillator.next_sample(frequency, sample_rate).unwrap() * event_sum * gain)
+    (0..frames as u64)
+        .map(|frame| {
+            melody_sample(
+                &mut adsr,
+                &mut oscillator,
+                frame,
+                sample_rate,
+                notes,
+                event_sum,
+            )
+        })
         .collect()
 }
 
 pub fn workload_values(workload: &str, frames: usize, sample_rate: u32) -> Vec<f32> {
-    match workload {
-        "event_idle" => event_idle_values(frames, sample_rate, true),
-        "event_burst" => scaled_sine_values(frames, sample_rate, 440.0, 10.0, 0.01),
-        "event_policies" => event_policy_values(frames, sample_rate, true),
-        "scheduler_dense" => scaled_sine_values(frames, sample_rate, 330.0, 64.0, 0.001),
-        "scheduler_mutations" => scaled_sine_values(frames, sample_rate, 550.0, 12.0, 0.005),
-        "event_audio_stress" => audio::event_audio_stress_samples(frames, sample_rate),
-        _ => panic!("unknown event workload {workload}"),
-    }
+    workload_values_with_host(workload, frames, sample_rate, true)
 }
 
 pub fn workload_values_without_host(workload: &str, frames: usize, sample_rate: u32) -> Vec<f32> {
+    workload_values_with_host(workload, frames, sample_rate, false)
+}
+
+fn workload_values_with_host(
+    workload: &str,
+    frames: usize,
+    sample_rate: u32,
+    host_events: bool,
+) -> Vec<f32> {
     match workload {
-        "event_idle" => event_idle_values(frames, sample_rate, false),
-        "event_burst" => scaled_sine_values(frames, sample_rate, 440.0, 10.0, 0.01),
-        "event_policies" => event_policy_values(frames, sample_rate, false),
-        "scheduler_dense" => scaled_sine_values(frames, sample_rate, 330.0, 64.0, 0.001),
-        "scheduler_mutations" => scaled_sine_values(frames, sample_rate, 550.0, 12.0, 0.005),
+        "event_idle" => event_idle_values(frames, sample_rate, host_events),
+        "event_burst" => melody_values(frames, sample_rate, BURST_NOTES, 10.0),
+        "event_policies" => event_policy_values(frames, sample_rate, host_events),
+        "scheduler_dense" => melody_values(frames, sample_rate, DENSE_NOTES, 64.0),
+        "scheduler_mutations" => melody_values(frames, sample_rate, MUTATIONS_NOTES, 12.0),
         "event_audio_stress" => audio::event_audio_stress_samples(frames, sample_rate),
         _ => panic!("unknown event workload {workload}"),
     }

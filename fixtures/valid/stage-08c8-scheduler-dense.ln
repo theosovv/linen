@@ -1,3 +1,4 @@
+use "stdlib/envelopes.ln" as envelopes;
 use "stdlib/oscillators.ln" as oscillators;
 
 type DenseState =
@@ -27,6 +28,9 @@ let repeated = each_events(events(pending), (occurrence) =>
   schedule(pending, occurrence.at + u64(1), occurrence.payload)
 );
 let event_sum: Sig = fold_events(events(pending), 0.0, (sum, occurrence) => sum + occurrence.payload);
-let out = oscillators.sine(330) * event_sum * 0.001;
+let position = phase(5) * 9600;
+let frequency = select32(position < 2400.5, 196.0, select32(position < 4800.5, 246.94, select32(position < 7200.5, 293.66, 392.0)));
+let envelope = envelopes.adsr(position < 9000.5, 0.003, 0.01, 0.7, 0.015);
+let out = oscillators.sine(frequency) * envelope * (0.04 + event_sum * 0.002);
 
 render 200ms;

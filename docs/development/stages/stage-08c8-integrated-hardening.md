@@ -52,10 +52,11 @@ ADR 0057 spike проверил JIT stack snapshots, read-mask и fused single-l
 
 ## Audible fixture corrective
 
-Пользовательская PCM-проверка выявила silence в `event_idle` и full-scale DC в `event_burst`, `event_policies`, `scheduler_dense`, `scheduler_mutations`; integrated pattern переключал ноты каждые 5 ms. Все простые workloads получили bounded canonical source sine outputs с independent PCM recurrence, а integrated pattern — две ноты по 100 ms и ADSR 5/20/50 ms.
+Пользовательская PCM-проверка выявила silence в `event_idle` и full-scale DC в `event_burst`, `event_policies`, `scheduler_dense`, `scheduler_mutations`; integrated pattern переключал ноты каждые 5 ms. Первая коррекция с steady sine была отклонена пользователем как однообразное гудение. Итоговые простые workloads используют разные четырёхнотные последовательности с ADSR и bounded gains, а independent PCM model сохраняет точную recurrence. Integrated pattern использует две ноты по 100 ms и ADSR 5/20/50 ms.
 
 - Все шесть CLI fixtures имеют **9576–9600 nonzero samples из 9600**, peak **1638–3776** и отсутствие `i16::MIN/MAX`.
 - Integrated WAV имеет **9600/9600 nonzero**, peak **3776**, RMS **2117.792**; все четыре 50 ms windows имеют положительный RMS.
+- Финальная PCM-проверка частот по 50 ms windows подтверждает смену нот во всех fixtures: `event_idle` **260/330/390/330 Hz**, `event_burst` **290/370/440/590 Hz**, `event_policies` **210/270/330/440 Hz**, `scheduler_dense` **190/250/290/390 Hz**, `scheduler_mutations` **170/220/260/350 Hz** и `event_audio_stress` **430/440/660/660 Hz** (zero-crossing estimate). Peak во всех fixtures не выше **5373** без full-scale.
 - Новый CLI regression проверяет independent PCM, >9000 nonzero и bounded output для пяти simple workloads. Root/adapter integrated и allocation regressions проходят; allocation scenario пересекает 9600-frame loop boundary.
 - `event_audio_stress` graph hash `9a8190564b95581d` проходит parity, A/A и absolute gates в обоих modes (таблица выше).
 - `scheduler_dense` graph hash `e57e3d3ea2d58681` проходит 9600/9600 parity и supported Engine absolute budgets: `None` p50/p99 **529.546/593.660 µs**, offline **39.672 ms**; `Baseline` **535.482/616.219 µs**, offline **39.996 ms**. Engine A/A block/offline — **0.424%/3.300%** и **0.371%/0.710%**.
