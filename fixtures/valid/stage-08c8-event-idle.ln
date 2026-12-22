@@ -1,0 +1,16 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+event input notes: Events<Sig, 4>;
+event output control: Events<Sig, 4>;
+
+let copied = each_events(notes, (occurrence) => {
+  let first = emit(control, occurrence.payload);
+  let second = emit(control, occurrence.payload);
+  let third = emit(control, occurrence.payload);
+  emit(control, occurrence.payload)
+});
+let input_sum: Sig = fold_events(notes, 0.0, (sum, occurrence) => sum + occurrence.payload);
+let output_sum: Sig = fold_events(control, 0.0, (sum, occurrence) => sum + occurrence.payload);
+let out = oscillators.sine(220) * (0.05 + (input_sum + output_sum) * 0.01);
+
+render 200ms;

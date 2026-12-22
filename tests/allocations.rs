@@ -1219,3 +1219,94 @@ fn spec_4_11_pattern_automation_render_and_reset_have_zero_steady_state_allocati
     });
     assert_zero_allocations("pattern automation safe reset", measurement);
 }
+
+#[test]
+fn spec_4_11_event_audio_stress_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        include_str!("../fixtures/valid/stage-08c8-event-audio-stress.ln"),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("integrated audio allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(256),
+        ..EventConfig::default()
+    };
+    let lengths = [128, 3, 64, 1, 0];
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 48_000,
+                block_size: 128,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 128];
+    for _ in 0..50 {
+        for count in lengths {
+            engine
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for _ in 0..50 {
+            for count in lengths {
+                engine.render_with_events_into(&mut input, &mut block[..count])?;
+            }
+        }
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for _ in 0..50 {
+        for count in lengths {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for _ in 0..50 {
+            for count in lengths {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .map_err(|error| kernel.map_runtime_error(error))?;
+            }
+        }
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress safe reset", measurement);
+}

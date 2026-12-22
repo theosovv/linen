@@ -1410,20 +1410,31 @@ impl EventState {
             if self.descriptors[stream].direction != EventDirection::Scheduler {
                 continue;
             }
-            while let Some((id, at, sequence)) = self.pending_metadata(stream, 0) {
+            let mut due_len = 0;
+            while let Some((_, at, _)) = self.pending_metadata(stream, due_len) {
                 if at > sample_index {
                     break;
                 }
-                let queue = self.descriptors[stream].id;
+                due_len += 1;
+            }
+            if due_len == 0 {
+                continue;
+            }
+
+            let queue = self.descriptors[stream].id;
+            let payload_len = self.descriptors[stream].payload_leaves.len();
+            let leaves = self.descriptors[stream].leaves_per_event();
+            self.checkpoint_stream(stream);
+            for index in 0..due_len {
+                let (id, at, sequence) = self
+                    .pending_metadata(stream, index)
+                    .expect("checked due prefix must contain the event");
                 self.consume_mutation(None, Some(queue), at, sample_index)?;
-                self.checkpoint_stream(stream);
-                let payload_len = self.descriptors[stream].payload_leaves.len();
-                let leaves = self.descriptors[stream].leaves_per_event();
+                let base = index * leaves;
                 self.dispatch_payload[..payload_len].copy_from_slice(
                     &self.streams[stream].pending_values
-                        [EVENT_METADATA_LEAVES..EVENT_METADATA_LEAVES + payload_len],
+                        [base + EVENT_METADATA_LEAVES..base + EVENT_METADATA_LEAVES + payload_len],
                 );
-                Self::remove_pending(&mut self.streams[stream], 0, leaves);
                 let Self {
                     streams,
                     trace,
@@ -1441,6 +1452,12 @@ impl EventState {
                     &dispatch_payload[..payload_len],
                 );
             }
+
+            let batch = &mut self.streams[stream];
+            let from = due_len * leaves;
+            let to = batch.pending_len * leaves;
+            batch.pending_values.copy_within(from..to, 0);
+            batch.pending_len -= due_len;
         }
         Ok(())
     }
@@ -1479,6 +1496,44 @@ impl EventState {
         batch.pending_len -= 1;
     }
 
+    fn insertion_position(
+        values: &[EventScalar],
+        len: usize,
+        leaves: usize,
+        at: u64,
+        sequence: u64,
+    ) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        let last = (len - 1) * leaves;
+        let EventScalar::U64(last_at) = values[last + 1] else {
+            panic!("event at must be U64")
+        };
+        let EventScalar::U64(last_sequence) = values[last + 2] else {
+            panic!("event sequence must be U64")
+        };
+        if (last_at, last_sequence) <= (at, sequence) {
+            return len;
+        }
+
+        let mut position = 0;
+        while position < len {
+            let base = position * leaves;
+            let EventScalar::U64(other_at) = values[base + 1] else {
+                panic!("event at must be U64")
+            };
+            let EventScalar::U64(other_sequence) = values[base + 2] else {
+                panic!("event sequence must be U64")
+            };
+            if (other_at, other_sequence) > (at, sequence) {
+                break;
+            }
+            position += 1;
+        }
+        position
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn insert_pending(
         batch: &mut EventBatch,
@@ -1489,20 +1544,7 @@ impl EventState {
         payload: &[EventScalar],
     ) {
         let len = batch.pending_len;
-        let mut position = 0;
-        while position < len {
-            let base = position * leaves;
-            let EventScalar::U64(other_at) = batch.pending_values[base + 1] else {
-                panic!("event at must be U64")
-            };
-            let EventScalar::U64(other_sequence) = batch.pending_values[base + 2] else {
-                panic!("event sequence must be U64")
-            };
-            if (other_at, other_sequence) > (at, sequence) {
-                break;
-            }
-            position += 1;
-        }
+        let position = Self::insertion_position(&batch.pending_values, len, leaves, at, sequence);
         if position < len {
             let from = position * leaves;
             let to = from + leaves;
@@ -1587,22 +1629,7 @@ impl EventState {
         payload: &[EventScalar],
     ) {
         let len = batch.len;
-        let mut position = 0;
-        while position < len {
-            let base = position * leaves;
-            let other_at = match batch.values[base + 1] {
-                EventScalar::U64(value) => value,
-                _ => panic!("event at must be U64"),
-            };
-            let other_sequence = match batch.values[base + 2] {
-                EventScalar::U64(value) => value,
-                _ => panic!("event sequence must be U64"),
-            };
-            if (other_at, other_sequence) > (at, sequence) {
-                break;
-            }
-            position += 1;
-        }
+        let position = Self::insertion_position(&batch.values, len, leaves, at, sequence);
         if position < len {
             let from = position * leaves;
             let to = from + leaves;

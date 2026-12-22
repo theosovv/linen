@@ -1,13 +1,20 @@
+#[path = "../../../test-support/reference/event/audio.rs"]
+mod audio;
 #[path = "../../../test-support/reference/event/control.rs"]
 mod control;
 #[allow(dead_code)]
 #[path = "../../../test-support/reference/envelope.rs"]
 mod envelope;
+#[path = "../../../test-support/reference/event/model.rs"]
+mod model;
 #[allow(dead_code)]
 #[path = "../../../test-support/reference/pm.rs"]
 mod pm;
 #[path = "../../../test-support/reference/stress.rs"]
 mod stress;
+use stress::native;
+#[path = "../../../test-support/reference/event/workloads.rs"]
+mod workloads;
 
 use std::{collections::BTreeMap, env, fs, hint::black_box, process::Command, time::Instant};
 
@@ -18,10 +25,13 @@ use linen::module::ModuleSourceSet;
 use linen::render::{quantize_pcm16, write_wav_header_with_channels};
 use linen::vm::{Vm, VmConfig};
 use linen::{
-    CompileConfig, CompiledProgram, EngineConfig, OptimizationLevel, RenderConfig, compile_modules,
+    CompileConfig, CompiledProgram, EngineConfig, EventConfig, EventPolicy, EventPolicyEntry,
+    EventPolicyReason, EventScalar, OfflineEventInput, OptimizationLevel, QueueId, RenderConfig,
+    compile_modules,
 };
 use linen_frame_kernel_cranelift::{
-    CompiledKernel, CompiledProgram as JitProgram, create_cranelift_engine_from_compiled,
+    CompiledKernel, CompiledProgram as JitProgram,
+    create_cranelift_engine_from_compiled_with_event_config,
 };
 
 const MEASURED_SERIES: usize = 31;
@@ -82,7 +92,7 @@ struct Workload {
     source_call: &'static str,
 }
 
-const WORKLOADS: [Workload; 17] = [
+const WORKLOADS: [Workload; 23] = [
     Workload {
         name: "gain",
         family: Some(Family::Mixing),
@@ -168,6 +178,36 @@ const WORKLOADS: [Workload; 17] = [
         family: None,
         source_call: "",
     },
+    Workload {
+        name: "event_idle",
+        family: None,
+        source_call: "",
+    },
+    Workload {
+        name: "event_burst",
+        family: None,
+        source_call: "",
+    },
+    Workload {
+        name: "scheduler_dense",
+        family: None,
+        source_call: "",
+    },
+    Workload {
+        name: "scheduler_mutations",
+        family: None,
+        source_call: "",
+    },
+    Workload {
+        name: "event_policies",
+        family: None,
+        source_call: "",
+    },
+    Workload {
+        name: "event_audio_stress",
+        family: None,
+        source_call: "",
+    },
 ];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -195,12 +235,8 @@ struct ProgramPair {
     source: CompiledProgram,
 }
 
-fn pattern_sources() -> ModuleSourceSet {
-    let mut sources = ModuleSourceSet::new(
-        "main.ln",
-        include_str!("../../../fixtures/valid/stage-08c7-pattern-automation.ln"),
-    )
-    .unwrap();
+fn sequencer_sources(entry: &'static str) -> ModuleSourceSet {
+    let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
     for (path, module) in [
         (
             "stdlib/constants.ln",
@@ -233,9 +269,74 @@ fn pattern_sources() -> ModuleSourceSet {
     sources
 }
 
+fn event_fixture(workload: &str) -> Option<&'static str> {
+    match workload {
+        "event_idle" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-event-idle.ln"
+        )),
+        "event_burst" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-event-burst.ln"
+        )),
+        "event_policies" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-event-policies.ln"
+        )),
+        "scheduler_dense" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-scheduler-dense.ln"
+        )),
+        "scheduler_mutations" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-scheduler-mutations.ln"
+        )),
+        "event_audio_stress" => Some(include_str!(
+            "../../../fixtures/valid/stage-08c8-event-audio-stress.ln"
+        )),
+        _ => None,
+    }
+}
+
+fn is_event_workload(workload: &str) -> bool {
+    matches!(
+        workload,
+        "event_idle"
+            | "event_burst"
+            | "scheduler_dense"
+            | "scheduler_mutations"
+            | "event_policies"
+            | "pattern_automation"
+            | "event_audio_stress"
+    )
+}
+
 fn sources(workload: &Workload) -> ModuleSourceSet {
     if workload.name == "pattern_automation" {
-        return pattern_sources();
+        return sequencer_sources(include_str!(
+            "../../../fixtures/valid/stage-08c7-pattern-automation.ln"
+        ));
+    }
+    if workload.name == "event_audio_stress" {
+        let mut sources = sequencer_sources(event_fixture(workload.name).unwrap());
+        sources
+            .add_module(
+                "stdlib/filters.ln",
+                include_str!("../../../stdlib/filters.ln"),
+            )
+            .unwrap();
+        return sources;
+    }
+    if let Some(entry) = event_fixture(workload.name) {
+        let mut sources = ModuleSourceSet::new("main.ln", entry).unwrap();
+        for (path, module) in [
+            (
+                "stdlib/constants.ln",
+                include_str!("../../../stdlib/constants.ln"),
+            ),
+            (
+                "stdlib/oscillators.ln",
+                include_str!("../../../stdlib/oscillators.ln"),
+            ),
+        ] {
+            sources.add_module(path, module).unwrap();
+        }
+        return sources;
     }
     if workload.family.is_none() {
         return stress::sources();
@@ -257,7 +358,7 @@ fn sources(workload: &Workload) -> ModuleSourceSet {
 }
 
 fn graph_text(workload: &Workload) -> String {
-    if workload.name == "pattern_automation" {
+    if matches!(workload.name, "pattern_automation" | "event_audio_stress") {
         let mut text = sources(workload).entry_source().to_owned();
         for module in [
             include_str!("../../../stdlib/constants.ln"),
@@ -270,6 +371,15 @@ fn graph_text(workload: &Workload) -> String {
         ] {
             text.push_str(module);
         }
+        if workload.name == "event_audio_stress" {
+            text.push_str(include_str!("../../../stdlib/filters.ln"));
+        }
+        return text;
+    }
+    if let Some(entry) = event_fixture(workload.name) {
+        let mut text = entry.to_owned();
+        text.push_str(include_str!("../../../stdlib/constants.ln"));
+        text.push_str(include_str!("../../../stdlib/oscillators.ln"));
         return text;
     }
     if workload.family.is_none() {
@@ -306,6 +416,44 @@ fn config() -> VmConfig {
     VmConfig::default()
 }
 
+fn event_config(workload: &Workload) -> EventConfig {
+    let trace_capacity = match workload.name {
+        "event_idle" | "event_burst" => Some(16),
+        "event_policies" => Some(4),
+        "scheduler_dense" => Some(128),
+        "scheduler_mutations" => Some(32),
+        "pattern_automation" => Some(128),
+        "event_audio_stress" => Some(256),
+        _ => None,
+    };
+    let policies = if workload.name == "event_policies" {
+        vec![
+            EventPolicyEntry {
+                queue: QueueId::new(0),
+                reason: EventPolicyReason::Late,
+                policy: EventPolicy::Clamp,
+            },
+            EventPolicyEntry {
+                queue: QueueId::new(0),
+                reason: EventPolicyReason::OutOfOrder,
+                policy: EventPolicy::Clamp,
+            },
+            EventPolicyEntry {
+                queue: QueueId::new(0),
+                reason: EventPolicyReason::CurrentOverflow,
+                policy: EventPolicy::Drop,
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+    EventConfig {
+        policies,
+        trace_capacity,
+        ..EventConfig::default()
+    }
+}
+
 enum Runtime<'a> {
     Vm(Box<Vm<'a>>),
     Safe(Box<FrameKernel>),
@@ -314,7 +462,16 @@ enum Runtime<'a> {
 }
 
 impl Runtime<'_> {
-    fn render(&mut self, output: &mut [f32]) {
+    fn render(&mut self, input: &mut OfflineEventInput, output: &mut [f32]) {
+        match self {
+            Self::Vm(runtime) => runtime.render_with_events_into(input, output).unwrap(),
+            Self::Safe(runtime) => runtime.render_with_events_into(input, output).unwrap(),
+            Self::Compiled(runtime) => runtime.render_with_events_into(input, output).unwrap(),
+            Self::Adapter(runtime) => runtime.render_with_events_into(input, output).unwrap(),
+        }
+    }
+
+    fn render_without_events(&mut self, output: &mut [f32]) {
         match self {
             Self::Vm(runtime) => runtime.render_into(output).unwrap(),
             Self::Safe(runtime) => runtime.render_into(output).unwrap(),
@@ -337,16 +494,78 @@ fn create_runtime<'a>(
     program: &'a CompiledProgram,
     ir: &FrameKernelIr,
     backend: Backend,
+    workload: &Workload,
 ) -> Runtime<'a> {
+    let event_config = event_config(workload);
     match backend {
-        Backend::Vm => Runtime::Vm(Box::new(Vm::new(&program.bytecode, config()).unwrap())),
-        Backend::Safe => Runtime::Safe(Box::new(FrameKernel::new(ir, config()).unwrap())),
-        Backend::Compiled => {
-            Runtime::Compiled(Box::new(CompiledKernel::new(ir, config()).unwrap()))
-        }
+        Backend::Vm => Runtime::Vm(Box::new(
+            Vm::new_with_event_config(&program.bytecode, config(), &event_config).unwrap(),
+        )),
+        Backend::Safe => Runtime::Safe(Box::new(
+            FrameKernel::new_with_event_config(ir, config(), &event_config).unwrap(),
+        )),
+        Backend::Compiled => Runtime::Compiled(Box::new(
+            CompiledKernel::new_with_event_config(ir, config(), &event_config).unwrap(),
+        )),
         Backend::Adapter => Runtime::Adapter(
-            create_cranelift_engine_from_compiled(program, EngineConfig::default()).unwrap(),
+            create_cranelift_engine_from_compiled_with_event_config(
+                program,
+                EngineConfig::default(),
+                &event_config,
+            )
+            .unwrap(),
         ),
+    }
+}
+
+struct EventScript {
+    blocks: Vec<Option<OfflineEventInput>>,
+    cursor: usize,
+}
+
+impl EventScript {
+    fn new(workload: &Workload, blocks: usize) -> Self {
+        let blocks = (0..blocks)
+            .map(|block| {
+                let mut input = OfflineEventInput::default();
+                for event in workloads::script_events(workload.name, (block * BLOCK_FRAMES) as u64)
+                {
+                    input
+                        .push(
+                            QueueId::new(0),
+                            event.at,
+                            vec![EventScalar::sig(event.payload)],
+                        )
+                        .unwrap();
+                }
+                Some(input)
+            })
+            .collect();
+        Self { blocks, cursor: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.cursor = 0;
+        for input in self.blocks.iter_mut().flatten() {
+            input.reset();
+        }
+    }
+
+    fn render(&mut self, runtime: &mut Runtime<'_>, output: &mut [f32]) {
+        let mut input = self
+            .blocks
+            .get_mut(self.cursor)
+            .and_then(Option::take)
+            .unwrap_or_default();
+        if input.is_empty() {
+            runtime.render_without_events(output);
+        } else {
+            runtime.render(&mut input, output);
+        }
+        if let Some(slot) = self.blocks.get_mut(self.cursor) {
+            *slot = Some(input);
+        }
+        self.cursor += 1;
     }
 }
 
@@ -430,7 +649,13 @@ fn creation_series<T>(mut create: impl FnMut() -> T) -> Summary {
     summarize(values)
 }
 
-fn create_timing(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend) -> Summary {
+fn create_timing(
+    program: &CompiledProgram,
+    ir: &FrameKernelIr,
+    backend: Backend,
+    workload: &Workload,
+) -> Summary {
+    let event_config = event_config(workload);
     if backend == Backend::Compiled {
         let artifacts: Vec<_> = (0..MEASURED_SERIES + WARMUP_SERIES)
             .map(|_| JitProgram::compile(ir).unwrap())
@@ -438,22 +663,37 @@ fn create_timing(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend
         let mut values = Vec::with_capacity(MEASURED_SERIES);
         for (index, artifact) in artifacts.into_iter().enumerate() {
             if index < WARMUP_SERIES {
-                black_box(artifact.create(config()).unwrap());
+                black_box(
+                    artifact
+                        .create_with_event_config(config(), &event_config)
+                        .unwrap(),
+                );
                 continue;
             }
             let start = Instant::now();
-            let kernel = artifact.create(config()).unwrap();
+            let kernel = artifact
+                .create_with_event_config(config(), &event_config)
+                .unwrap();
             values.push(elapsed_us(start));
             black_box(kernel);
         }
         return summarize(values);
     }
     match backend {
-        Backend::Vm => creation_series(|| Vm::new(&program.bytecode, config()).unwrap()),
-        Backend::Safe => creation_series(|| FrameKernel::new(ir, config()).unwrap()),
+        Backend::Vm => creation_series(|| {
+            Vm::new_with_event_config(&program.bytecode, config(), &event_config).unwrap()
+        }),
+        Backend::Safe => creation_series(|| {
+            FrameKernel::new_with_event_config(ir, config(), &event_config).unwrap()
+        }),
         Backend::Compiled => unreachable!("compiled creation is measured above"),
         Backend::Adapter => creation_series(|| {
-            create_cranelift_engine_from_compiled(program, EngineConfig::default()).unwrap()
+            create_cranelift_engine_from_compiled_with_event_config(
+                program,
+                EngineConfig::default(),
+                &event_config,
+            )
+            .unwrap()
         }),
     }
 }
@@ -469,42 +709,50 @@ fn execution(
     ir: &FrameKernelIr,
     backend: Backend,
     batch: usize,
+    workload: &Workload,
 ) -> Execution {
     let channels = program.bytecode.output.channels();
-    let mut runtime = create_runtime(program, ir, backend);
+    let mut runtime = create_runtime(program, ir, backend, workload);
     let mut block = vec![0.0; BLOCK_FRAMES * channels];
+    let mut script = EventScript::new(workload, VM_BLOCKS * batch);
     for _ in 0..WARMUP_SERIES {
         for _ in 0..VM_BLOCKS * batch {
-            runtime.render(black_box(&mut block));
+            script.render(&mut runtime, black_box(&mut block));
         }
         runtime.reset();
+        script.reset();
     }
     let mut blocks = Vec::with_capacity(MEASURED_SERIES);
     for _ in 0..MEASURED_SERIES {
         let start = Instant::now();
         for _ in 0..VM_BLOCKS * batch {
-            runtime.render(black_box(&mut block));
+            script.render(&mut runtime, black_box(&mut block));
         }
         blocks.push(elapsed_us(start) / (VM_BLOCKS * batch) as f64);
         runtime.reset();
+        script.reset();
     }
 
     let frames = program.typed.render.render_samples as usize;
+    let offline_blocks = frames.div_ceil(BLOCK_FRAMES) * batch;
+    let mut script = EventScript::new(workload, offline_blocks);
     let mut wav = Vec::with_capacity(44 + frames * channels * 2);
     for _ in 0..WARMUP_SERIES {
         for _ in 0..batch {
-            offline(&mut runtime, program, &mut wav, &mut block);
+            offline(&mut runtime, &mut script, program, &mut wav, &mut block);
         }
         runtime.reset();
+        script.reset();
     }
     let mut offline_values = Vec::with_capacity(MEASURED_SERIES);
     for _ in 0..MEASURED_SERIES {
         let start = Instant::now();
         for _ in 0..batch {
-            offline(&mut runtime, program, &mut wav, &mut block);
+            offline(&mut runtime, &mut script, program, &mut wav, &mut block);
         }
         offline_values.push(elapsed_us(start) / batch as f64);
         runtime.reset();
+        script.reset();
     }
     Execution {
         block: summarize(blocks),
@@ -514,6 +762,7 @@ fn execution(
 
 fn offline(
     runtime: &mut Runtime<'_>,
+    script: &mut EventScript,
     program: &CompiledProgram,
     wav: &mut Vec<u8>,
     scratch: &mut [f32],
@@ -525,7 +774,7 @@ fn offline(
     let mut rendered = 0_usize;
     while rendered < frames as usize {
         let length = BLOCK_FRAMES.min(frames as usize - rendered);
-        runtime.render(&mut scratch[..length * channels]);
+        script.render(runtime, &mut scratch[..length * channels]);
         for sample in &scratch[..length * channels] {
             wav.extend_from_slice(&quantize_pcm16(*sample).unwrap().to_le_bytes());
         }
@@ -534,15 +783,21 @@ fn offline(
     black_box(&wav);
 }
 
-fn render_values(program: &CompiledProgram, ir: &FrameKernelIr, backend: Backend) -> Vec<f32> {
+fn render_values(
+    program: &CompiledProgram,
+    ir: &FrameKernelIr,
+    backend: Backend,
+    workload: &Workload,
+) -> Vec<f32> {
     let channels = program.bytecode.output.channels();
     let frames = program.typed.render.render_samples as usize;
-    let mut runtime = create_runtime(program, ir, backend);
+    let mut runtime = create_runtime(program, ir, backend, workload);
+    let mut script = EventScript::new(workload, frames.div_ceil(BLOCK_FRAMES));
     let mut output = Vec::with_capacity(frames * channels);
     let mut scratch = vec![0.0; BLOCK_FRAMES * channels];
     while output.len() < frames * channels {
         let length = BLOCK_FRAMES.min(frames - output.len() / channels);
-        runtime.render(&mut scratch[..length * channels]);
+        script.render(&mut runtime, &mut scratch[..length * channels]);
         output.extend_from_slice(&scratch[..length * channels]);
     }
     output
@@ -560,17 +815,19 @@ fn block_distribution(
     program: &CompiledProgram,
     ir: &FrameKernelIr,
     backend: Backend,
+    workload: &Workload,
 ) -> Distribution {
-    let mut runtime = create_runtime(program, ir, backend);
+    let mut runtime = create_runtime(program, ir, backend, workload);
+    let mut script = EventScript::new(workload, STRESS_WARMUP + STRESS_BLOCKS);
     let channels = program.bytecode.output.channels();
     let mut block = vec![0.0; BLOCK_FRAMES * channels];
     for _ in 0..STRESS_WARMUP {
-        runtime.render(&mut block);
+        script.render(&mut runtime, &mut block);
     }
     let mut values = Vec::with_capacity(STRESS_BLOCKS);
     for _ in 0..STRESS_BLOCKS {
         let start = Instant::now();
-        runtime.render(black_box(&mut block));
+        script.render(&mut runtime, black_box(&mut block));
         values.push(elapsed_us(start));
     }
     let center = median(values.clone());
@@ -744,6 +1001,9 @@ fn native_values(workload: &Workload) -> Vec<f32> {
     if workload.name == "pattern_automation" {
         return pattern_values();
     }
+    if is_event_workload(workload.name) {
+        return workloads::workload_values(workload.name, 9_600, SAMPLE_RATE);
+    }
     if workload.family.is_none() {
         return stress::native_samples(9_600);
     }
@@ -812,6 +1072,13 @@ fn main() {
     }
     environment();
     let filter = env::var("LINEN_BACKEND_BENCH_FILTER").ok();
+    let backend_filter = env::var("LINEN_BACKEND_BENCH_BACKEND").ok();
+    assert!(
+        backend_filter
+            .as_deref()
+            .is_none_or(|name| Backend::ALL.iter().any(|backend| backend.name() == name)),
+        "unknown backend filter: {backend_filter:?}"
+    );
     let mut aggregate: BTreeMap<(&'static str, Backend), (f64, f64)> = BTreeMap::new();
     let common = [OptimizationLevel::None, OptimizationLevel::Baseline]
         .into_iter()
@@ -852,23 +1119,23 @@ fn main() {
             memory.delay_bytes
         );
 
-        let source_values = render_values(&pair.source, &ir, Backend::Vm);
+        let source_values = render_values(&pair.source, &ir, Backend::Vm, workload);
         assert_eq!(
-            render_values(&pair.source, &ir, Backend::Safe),
+            render_values(&pair.source, &ir, Backend::Safe, workload),
             source_values,
             "safe parity {}/{}",
             workload.name,
             optimization_name(optimization)
         );
         assert_eq!(
-            render_values(&pair.source, &ir, Backend::Compiled),
+            render_values(&pair.source, &ir, Backend::Compiled, workload),
             source_values,
             "compiled parity {}/{}",
             workload.name,
             optimization_name(optimization)
         );
         assert_eq!(
-            render_values(&pair.source, &ir, Backend::Adapter),
+            render_values(&pair.source, &ir, Backend::Adapter, workload),
             source_values,
             "adapter Engine parity {}/{}",
             workload.name,
@@ -905,10 +1172,14 @@ fn main() {
             JitProgram::compile(&ir).unwrap().code_size()
         );
 
-        for backend in Backend::ALL {
+        for backend in Backend::ALL.into_iter().filter(|backend| {
+            backend_filter
+                .as_deref()
+                .is_none_or(|name| name == backend.name())
+        }) {
             let batch = timing_batch(workload);
-            let create = create_timing(&pair.source, &ir, backend);
-            let measured = execution(&pair.source, &ir, backend, batch);
+            let create = create_timing(&pair.source, &ir, backend, workload);
+            let measured = execution(&pair.source, &ir, backend, batch, workload);
             aggregate
                 .entry((optimization_name(optimization), backend))
                 .and_modify(|total| {
@@ -932,14 +1203,10 @@ fn main() {
             );
             if matches!(
                 workload.name,
-                "gain"
-                    | "mix"
-                    | "one_pole_lowpass"
-                    | "pm_two_operator"
-                    | "pattern_automation"
-                    | "source_dsp_stress_16"
-            ) {
-                let repeated = execution(&pair.source, &ir, backend, batch);
+                "gain" | "mix" | "one_pole_lowpass" | "pm_two_operator" | "source_dsp_stress_16"
+            ) || is_event_workload(workload.name)
+            {
+                let repeated = execution(&pair.source, &ir, backend, batch, workload);
                 let block_aa = aa_percent(measured.block.median, repeated.block.median);
                 let offline_aa = aa_percent(measured.offline.median, repeated.offline.median);
                 println!(
@@ -951,7 +1218,7 @@ fn main() {
                 );
             }
             if workload.family.is_none() || workload.name == "pm_two_operator" {
-                let distribution = block_distribution(&pair.source, &ir, backend);
+                let distribution = block_distribution(&pair.source, &ir, backend, workload);
                 let budget = distribution.p50 <= 666.667
                     && distribution.p99 <= 1333.333
                     && measured.offline.median <= 100_000.0;
@@ -976,17 +1243,19 @@ fn main() {
             backend.name()
         );
     }
-    for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
-        let name = optimization_name(optimization);
-        let vm = aggregate[&(name, Backend::Vm)].0;
-        for backend in [Backend::Safe, Backend::Compiled] {
-            let candidate = aggregate[&(name, backend)].0;
-            println!(
-                "IMPROVEMENT,{name},{},vs_vm_pct={:.3},safe_target_25={}",
-                backend.name(),
-                (1.0 - candidate / vm) * 100.0,
-                (1.0 - candidate / vm) >= 0.25
-            );
+    if backend_filter.is_none() {
+        for optimization in [OptimizationLevel::None, OptimizationLevel::Baseline] {
+            let name = optimization_name(optimization);
+            let vm = aggregate[&(name, Backend::Vm)].0;
+            for backend in [Backend::Safe, Backend::Compiled] {
+                let candidate = aggregate[&(name, backend)].0;
+                println!(
+                    "IMPROVEMENT,{name},{},vs_vm_pct={:.3},safe_target_25={}",
+                    backend.name(),
+                    (1.0 - candidate / vm) * 100.0,
+                    (1.0 - candidate / vm) >= 0.25
+                );
+            }
         }
     }
 }

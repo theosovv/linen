@@ -1,0 +1,32 @@
+use "stdlib/oscillators.ln" as oscillators;
+
+type DenseState =
+  | Fresh
+  | Started;
+
+let pending = scheduler<Sig, 64>();
+let registration: Store<DenseState, 1> = store_from_seq([Fresh]);
+let initial: Seq<Sig, 64> = [
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+  1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
+];
+let initialized = match store_get(registration, u64(0)) {
+  | Fresh => {
+    let seeded = each_seq(initial, (value) => schedule(pending, u64(0), value));
+    store_set(registration, u64(0), Started)
+  },
+  | Started => store_set(registration, u64(0), Started),
+};
+let repeated = each_events(events(pending), (occurrence) =>
+  schedule(pending, occurrence.at + u64(1), occurrence.payload)
+);
+let event_sum: Sig = fold_events(events(pending), 0.0, (sum, occurrence) => sum + occurrence.payload);
+let out = oscillators.sine(330) * event_sum * 0.001;
+
+render 200ms;

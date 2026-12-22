@@ -76,6 +76,8 @@ ADR фиксирует нетривиальное архитектурное р�
 - [0053 — full scheduler execution, queue descriptors и shared result scratch](0053-full-scheduler-execution-and-queue-layout.md); реализован и принят в production 8C.5.
 - [0054 — inline-only source parameters, `wide_u64` и resettable phase](0054-inline-parameters-wide-u64-resettable-phase.md); реализован и принят в production 8C.6.
 - [0055 — source pattern sequencer, typed playback controls и reset streams](0055-source-pattern-sequencer-and-reset-controls.md); реализован и принят в production 8C.7.
+- [0056 — bulk scheduler due-prefix dispatch](0056-bulk-scheduler-due-prefix-dispatch.md); принят для 8C.8 corrective с differential/resource/performance acceptance.
+- [0057 — JIT event-loop stack snapshots](0057-jit-event-loop-stack-snapshots.md); **отклонён по measurements**, implementation spike откачен без performance improvement.
 
 ### Решения о направлении Core 0.1 и продукта
 
