@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod envelope;
+pub mod event;
 pub mod native;
 pub mod pm;
 
@@ -338,6 +339,11 @@ fn lower_expr(
             function,
             arguments,
             ..
+        }
+        | TypedExprKind::GenericFunctionCall {
+            function,
+            arguments,
+            ..
         } => {
             let definition = program
                 .functions()
@@ -403,11 +409,31 @@ fn lower_expr(
         TypedExprKind::RecordFeedback { .. } | TypedExprKind::Step { .. } => {
             panic!("stage 7G.3 record feedback uses the dedicated atomic state oracle")
         }
-        TypedExprKind::Record { .. }
+        TypedExprKind::FoldSeq { .. }
+        | TypedExprKind::InlineFunction(_)
+        | TypedExprKind::InlineFunctionCall { .. }
+        | TypedExprKind::FoldEvents { .. }
+        | TypedExprKind::EachSeq { .. }
+        | TypedExprKind::EachEvents { .. }
+        | TypedExprKind::Record { .. }
         | TypedExprKind::Variant { .. }
         | TypedExprKind::FieldAccess { .. }
+        | TypedExprKind::TimedFieldAccess { .. }
+        | TypedExprKind::EventFieldAccess { .. }
+        | TypedExprKind::Sequence(_)
+        | TypedExprKind::At { .. }
+        | TypedExprKind::Emit { .. }
+        | TypedExprKind::Scheduler
+        | TypedExprKind::Schedule { .. }
+        | TypedExprKind::Cancel { .. }
+        | TypedExprKind::Reschedule { .. }
+        | TypedExprKind::Find { .. }
+        | TypedExprKind::Clear { .. }
+        | TypedExprKind::SchedulerEvents { .. }
+        | TypedExprKind::OptionSome(_)
+        | TypedExprKind::OptionNone
         | TypedExprKind::Match { .. } => {
-            panic!("stage 7B structured expressions use the dedicated structured oracle")
+            panic!("structured expressions use their dedicated independent oracles")
         }
     };
     ReferenceExpr { kind, ty: expr.ty }
@@ -766,9 +792,7 @@ fn eval(
                     panic!("stage 7G typed execution uses the dedicated migration oracle")
                 }
                 Type::Stereo => panic!("Stereo binary arithmetic is rejected by type checking"),
-                Type::Record(_) | Type::Variant(_) => {
-                    panic!("structured binary arithmetic is rejected by type checking")
-                }
+                _ => panic!("non-audio binary arithmetic is rejected by type checking"),
             }
         }
         ReferenceExprKind::Group(inner) => {

@@ -1486,3 +1486,128 @@ fn spec_9_stage8b_cli_embedded_stationary_pm_matches_independent_pcm_and_repeats
     }
     assert_no_temporary_files(&project);
 }
+
+#[test]
+fn spec_4_11_stage8c7_embedded_sequencer_produces_bounded_audible_notes() {
+    let project = TempSource::new(
+        "stage8c7-sequencer",
+        include_str!("../fixtures/valid/stage-08c7-sequencer.ln"),
+    );
+    let (output, wav_path) = run_output(
+        &project,
+        "sequencer.wav",
+        &["--sample-rate", "48000", "--block-size", "3"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let bytes = fs::read(wav_path).expect("sequencer WAV must exist");
+    assert_eq!(bytes.len(), 44 + 19_200 * 2);
+    assert_eq!(&bytes[..4], b"RIFF");
+    let actual: Vec<i16> = bytes[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| i16::from_le_bytes(*chunk))
+        .collect();
+    assert!(actual.iter().filter(|sample| **sample != 0).count() > 12_000);
+    assert!(
+        actual
+            .iter()
+            .all(|sample| *sample != i16::MAX && *sample != i16::MIN)
+    );
+    for window in actual.as_chunks::<4_800>().0.iter() {
+        let rms = (window
+            .iter()
+            .map(|sample| f64::from(*sample) * f64::from(*sample))
+            .sum::<f64>()
+            / window.len() as f64)
+            .sqrt();
+        assert!(rms > 100.0, "note window RMS is only {rms}");
+    }
+}
+
+#[test]
+fn spec_4_11_stage8c8_event_audio_stress_cli_matches_independent_pcm() {
+    let project = TempSource::new(
+        "stage8c8-event-audio-stress",
+        include_str!("../fixtures/valid/stage-08c8-event-audio-stress.ln"),
+    );
+    let (output, wav_path) = run_output(
+        &project,
+        "event-audio-stress.wav",
+        &["--sample-rate", "48000", "--block-size", "3"],
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let bytes = fs::read(wav_path).expect("integrated WAV must exist");
+    assert_eq!(bytes.len(), 44 + 9_600 * 2);
+    assert_eq!(&bytes[..4], b"RIFF");
+    let expected = reference::event::audio::event_audio_stress_samples(9_600, 48_000);
+    let mut nonzero = 0;
+    for (frame, expected) in expected.into_iter().enumerate() {
+        let offset = 44 + frame * 2;
+        let actual = i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+        assert_eq!(
+            actual,
+            linen::render::quantize_pcm16(expected).unwrap(),
+            "frame {frame}"
+        );
+        nonzero += usize::from(actual != 0);
+        assert_ne!(actual, i16::MAX);
+        assert_ne!(actual, i16::MIN);
+    }
+    assert!(
+        nonzero > 9_000,
+        "integrated output is mostly silent: {nonzero}"
+    );
+    assert_no_temporary_files(&project);
+}
+
+#[test]
+fn spec_4_11_stage8c8_event_workloads_produce_bounded_nonzero_audio() {
+    for (name, workload) in [
+        ("event-idle", "event_idle"),
+        ("event-burst", "event_burst"),
+        ("event-policies", "event_policies"),
+        ("scheduler-dense", "scheduler_dense"),
+        ("scheduler-mutations", "scheduler_mutations"),
+    ] {
+        let source = match workload {
+            "event_idle" => include_str!("../fixtures/valid/stage-08c8-event-idle.ln"),
+            "event_burst" => include_str!("../fixtures/valid/stage-08c8-event-burst.ln"),
+            "event_policies" => include_str!("../fixtures/valid/stage-08c8-event-policies.ln"),
+            "scheduler_dense" => include_str!("../fixtures/valid/stage-08c8-scheduler-dense.ln"),
+            "scheduler_mutations" => {
+                include_str!("../fixtures/valid/stage-08c8-scheduler-mutations.ln")
+            }
+            _ => unreachable!(),
+        };
+        let project = TempSource::new(&format!("stage8c8-{name}"), source);
+        let (output, wav_path) = run_output(
+            &project,
+            "event-workload.wav",
+            &["--sample-rate", "48000", "--block-size", "3"],
+        );
+        assert!(output.status.success(), "{workload}: {}", stderr(&output));
+
+        let bytes = fs::read(wav_path).expect("event workload WAV must exist");
+        assert_eq!(bytes.len(), 44 + 9_600 * 2);
+        let expected =
+            reference::event::workloads::workload_values_without_host(workload, 9_600, 48_000);
+        let mut nonzero = 0;
+        for (frame, expected) in expected.into_iter().enumerate() {
+            let offset = 44 + frame * 2;
+            let actual = i16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+            assert_eq!(
+                actual,
+                linen::render::quantize_pcm16(expected).unwrap(),
+                "{workload} frame {frame}"
+            );
+            nonzero += usize::from(actual != 0);
+            assert_ne!(actual, i16::MAX, "{workload} frame {frame}");
+            assert_ne!(actual, i16::MIN, "{workload} frame {frame}");
+        }
+        assert!(nonzero > 9_000, "{workload} is mostly silent: {nonzero}");
+        assert_no_temporary_files(&project);
+    }
+}

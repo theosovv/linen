@@ -1,5 +1,6 @@
 use crate::{
     SourceSpan,
+    event::EventStreamDescriptor,
     sema::{FunctionId, ResourceModel, RuntimeCapability},
 };
 
@@ -20,6 +21,19 @@ impl NodeId {
 pub struct StateGroupId(usize);
 
 impl StateGroupId {
+    pub const fn new(index: usize) -> Self {
+        Self(index)
+    }
+
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ControlId(usize);
+
+impl ControlId {
     pub const fn new(index: usize) -> Self {
         Self(index)
     }
@@ -101,6 +115,19 @@ pub struct LazyRegion {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ControlRegion {
+    pub nodes: Vec<Node>,
+    pub roots: Vec<NodeId>,
+    pub outputs: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeMatchArm {
+    pub condition: Option<NodeId>,
+    pub region: ControlRegion,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum NodeOp {
     ConstFloat(f64),
     ConstBool(bool),
@@ -108,6 +135,7 @@ pub enum NodeOp {
     LiftFloatToSig(NodeId),
     LiftFloatToSig64(NodeId),
     Wide(NodeId),
+    WideU64(NodeId),
     Narrow(NodeId),
     NarrowU64(NodeId),
     U64FromFloat(NodeId),
@@ -120,6 +148,10 @@ pub enum NodeOp {
     Min(NodeId, NodeId),
     Max(NodeId, NodeId),
     Phase(NodeId),
+    PhaseWithReset {
+        reset: NodeId,
+        frequency: NodeId,
+    },
     PhaseStep(NodeId),
     Select {
         condition: NodeId,
@@ -177,6 +209,102 @@ pub enum NodeOp {
         outputs: Vec<NodeId>,
     },
     Ensure(NodeId),
+    BoundsCheck {
+        index: NodeId,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        store: usize,
+        index: NodeId,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: NodeId,
+        values: Vec<NodeId>,
+    },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<NodeId>,
+    },
+    SeqGet {
+        sequence: usize,
+        index: NodeId,
+        leaf: usize,
+    },
+    BoundedLoop {
+        control: ControlId,
+        length: NodeId,
+        initial: Vec<NodeId>,
+        body: ControlRegion,
+        read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        stream: usize,
+    },
+    EventRead {
+        control: ControlId,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<NodeId>,
+    },
+    EmitResult {
+        call: usize,
+        leaf: usize,
+    },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: NodeId,
+        values: Vec<NodeId>,
+    },
+    Cancel {
+        scheduler: usize,
+        id: NodeId,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: NodeId,
+        new_at: NodeId,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: NodeId,
+    },
+    Clear {
+        scheduler: usize,
+    },
+    EventResultPayload {
+        call: usize,
+        leaf: usize,
+    },
+    LoopIndex {
+        control: ControlId,
+    },
+    LoopAccumulator {
+        control: ControlId,
+        leaf: usize,
+    },
+    LoopResult {
+        control: ControlId,
+        leaf: usize,
+    },
+    RuntimeMatch {
+        control: ControlId,
+        arms: Vec<RuntimeMatchArm>,
+    },
+    MatchResult {
+        control: ControlId,
+        leaf: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -195,6 +323,7 @@ impl NodeOp {
             | Self::LiftFloatToSig(_)
             | Self::LiftFloatToSig64(_)
             | Self::Wide(_)
+            | Self::WideU64(_)
             | Self::Narrow(_)
             | Self::NarrowU64(_)
             | Self::U64FromFloat(_)
@@ -215,16 +344,36 @@ impl NodeOp {
             | Self::Mul(..)
             | Self::Div(..)
             | Self::Stereo(..) => OptimizationClass::Pure,
-            Self::EnsureFinite(_) | Self::PhaseStep(_) | Self::Ensure(_) => {
-                OptimizationClass::Checked
-            }
-            Self::Phase(_) => OptimizationClass::Stateful,
+            Self::EnsureFinite(_)
+            | Self::PhaseStep(_)
+            | Self::Ensure(_)
+            | Self::BoundsCheck { .. } => OptimizationClass::Checked,
+            Self::Phase(_)
+            | Self::PhaseWithReset { .. }
+            | Self::StoreGet { .. }
+            | Self::SeqGet { .. }
+            | Self::EventLength { .. }
+            | Self::EventRead { .. }
+            | Self::EmitResult { .. }
+            | Self::EventResultPayload { .. } => OptimizationClass::Stateful,
             Self::Delay { .. } | Self::FeedbackRead { .. } | Self::FeedbackGroupRead { .. } => {
                 OptimizationClass::Stateful
             }
+            Self::LoopIndex { .. } | Self::LoopAccumulator { .. } => OptimizationClass::Stateful,
+            Self::LoopResult { .. } | Self::MatchResult { .. } => OptimizationClass::Stateful,
             Self::FeedbackWrite { .. }
             | Self::FeedbackGroupWrite { .. }
-            | Self::FeedbackGroupCommit { .. } => OptimizationClass::StateMutation,
+            | Self::FeedbackGroupCommit { .. }
+            | Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::BoundedLoop { .. }
+            | Self::RuntimeMatch { .. }
+            | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Cancel { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. }
+            | Self::Clear { .. } => OptimizationClass::StateMutation,
         }
     }
 
@@ -294,11 +443,13 @@ impl NodeOp {
             Self::ConstFloat(_) => scalar,
             Self::ConstBool(_) | Self::ConstU64(_) => for_result(0, 0),
             Self::LiftFloatToSig(_) => audio,
-            Self::LiftFloatToSig64(_) | Self::Wide(_) | Self::PhaseStep(_) | Self::SampleRate => {
-                wide
-            }
+            Self::LiftFloatToSig64(_)
+            | Self::Wide(_)
+            | Self::WideU64(_)
+            | Self::PhaseStep(_)
+            | Self::SampleRate => wide,
             Self::Narrow(_) | Self::NarrowU64(_) => audio,
-            Self::U64FromFloat(_) | Self::WordBinary { .. } => word,
+            Self::U64FromFloat(_) | Self::WordBinary { .. } | Self::BoundsCheck { .. } => word,
             Self::EnsureFinite(_)
             | Self::Sin(_)
             | Self::Cos(_)
@@ -310,7 +461,7 @@ impl NodeOp {
             | Self::LazySelect { .. }
             | Self::Ensure { .. } => for_result(0, 0),
             Self::Compare { .. } => predicate,
-            Self::Phase(_) => ResourceModel {
+            Self::Phase(_) | Self::PhaseWithReset { .. } => ResourceModel {
                 state_slots: 1,
                 state_bytes: size_of::<f64>(),
                 ..wide
@@ -347,6 +498,24 @@ impl NodeOp {
                 for_result(1, state_bytes)
             }
             Self::FeedbackGroupWrite { .. } | Self::FeedbackGroupCommit { .. } => for_result(0, 0),
+            Self::StoreGet { .. }
+            | Self::SeqGet { .. }
+            | Self::EventLength { .. }
+            | Self::EventRead { .. }
+            | Self::EmitResult { .. }
+            | Self::EventResultPayload { .. } => for_result(0, 0),
+            Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. } => for_result(0, 0),
+            Self::Cancel { .. } | Self::Clear { .. } => for_result(0, 0),
+            Self::BoundedLoop { .. } | Self::RuntimeMatch { .. } => for_result(0, 0),
+            Self::LoopIndex { .. }
+            | Self::LoopAccumulator { .. }
+            | Self::LoopResult { .. }
+            | Self::MatchResult { .. } => for_result(0, 0),
         };
         let capability = match self {
             Self::Stereo(..) => RuntimeCapability::Multichannel,
@@ -368,11 +537,30 @@ impl NodeOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct StoreDescriptor {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<ValueType>,
+    pub initial: Vec<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SequenceDescriptor {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<ValueType>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub roots: Vec<NodeId>,
     pub output: NodeId,
     pub render_samples: u64,
+    pub stores: Vec<StoreDescriptor>,
+    pub sequences: Vec<SequenceDescriptor>,
+    pub events: Vec<EventStreamDescriptor>,
+    pub event_memory_bytes: usize,
 }
 
 pub(crate) fn const_float_value(nodes: &[Node], id: NodeId) -> Option<f64> {

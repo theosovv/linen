@@ -95,9 +95,19 @@ impl Adsr {
         parameters: Parameters,
         sample_rate: u32,
     ) -> Result<f32, EnvelopeError> {
+        self.next_sample_with_trigger(gate, false, parameters, sample_rate)
+    }
+
+    pub fn next_sample_with_trigger(
+        &mut self,
+        gate: bool,
+        trigger: bool,
+        parameters: Parameters,
+        sample_rate: u32,
+    ) -> Result<f32, EnvelopeError> {
         assert!(sample_rate > 0, "the execution sample rate is validated");
         let parameters = validate(parameters, sample_rate)?;
-        let rising = gate && !self.previous_gate;
+        let rising = gate && (trigger || !self.previous_gate);
         let falling = !gate && self.previous_gate;
 
         if rising {

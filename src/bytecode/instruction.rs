@@ -1,4 +1,7 @@
-use crate::ir::{CompareOp, NodeOrigin, StateGroupId, WordOp};
+use crate::{
+    event::{EventLoopDescriptor, EventScalarType, EventStreamDescriptor},
+    ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ScalarRegister(usize);
@@ -94,6 +97,20 @@ pub struct LazyBlock {
     pub output: GroupOperand,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlBlock {
+    pub instructions: Vec<Instruction>,
+    pub origins: Vec<NodeOrigin>,
+    pub sources: Vec<usize>,
+    pub outputs: Vec<GroupOperand>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeMatchArm {
+    pub condition: Option<PredicateRegister>,
+    pub body: ControlBlock,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FeedbackOperand {
     Audio(Operand),
@@ -107,6 +124,30 @@ pub enum FeedbackInitial {
     Audio(f32),
     Wide(f64),
     Word(u64),
+    Predicate(bool),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreValueType {
+    Audio,
+    Wide,
+    Word,
+    Predicate,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeStore {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<StoreValueType>,
+    pub initial: Vec<FeedbackInitial>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BytecodeSequence {
+    pub capacity: u64,
+    pub leaves_per_element: usize,
+    pub leaf_types: Vec<StoreValueType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,6 +283,10 @@ pub enum Instruction {
         dst: WideRegister,
         src: Operand,
     },
+    WideFromWord {
+        dst: WideRegister,
+        src: WordRegister,
+    },
     NarrowToAudio {
         dst: AudioRegister,
         src: WideRegister,
@@ -289,6 +334,12 @@ pub enum Instruction {
     },
     Phase {
         dst: WideRegister,
+        freq: Operand,
+        state: StateId,
+    },
+    PhaseWithReset {
+        dst: WideRegister,
+        reset: PredicateRegister,
         freq: Operand,
         state: StateId,
     },
@@ -403,6 +454,106 @@ pub enum Instruction {
         when_true: LazyBlock,
         when_false: LazyBlock,
     },
+    SelectPredicate {
+        condition: PredicateRegister,
+        dst: PredicateRegister,
+        when_true: PredicateRegister,
+        when_false: PredicateRegister,
+    },
+    BoundsCheck {
+        dst: WordRegister,
+        index: WordRegister,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        dst: GroupOperand,
+        store: usize,
+        index: WordRegister,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: WordRegister,
+        values: Vec<FeedbackOperand>,
+    },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<FeedbackOperand>,
+    },
+    SeqGet {
+        dst: GroupOperand,
+        sequence: usize,
+        index: WordRegister,
+        leaf: usize,
+    },
+    BoundedLoop {
+        control: usize,
+        length: WordRegister,
+        index: WordRegister,
+        initial: Vec<FeedbackOperand>,
+        accumulators: Vec<GroupOperand>,
+        next: Vec<GroupOperand>,
+        body: ControlBlock,
+        read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        dst: WordRegister,
+        stream: usize,
+    },
+    EventRead {
+        dst: GroupOperand,
+        index: WordRegister,
+        control: usize,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<FeedbackOperand>,
+    },
+    EmitResult {
+        dst: WordRegister,
+        call: usize,
+        leaf: usize,
+    },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: WordRegister,
+        values: Vec<FeedbackOperand>,
+    },
+    Cancel {
+        dst: PredicateRegister,
+        scheduler: usize,
+        id: WordRegister,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: WordRegister,
+        new_at: WordRegister,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: WordRegister,
+    },
+    Clear {
+        dst: WordRegister,
+        scheduler: usize,
+    },
+    EventResultPayload {
+        dst: GroupOperand,
+        call: usize,
+        leaf: usize,
+    },
+    RuntimeMatch {
+        arms: Vec<BytecodeMatchArm>,
+        results: Vec<GroupOperand>,
+    },
     SetOutput {
         src: AudioRegister,
     },
@@ -425,12 +576,33 @@ pub struct Bytecode {
     pub word_register_count: usize,
     pub predicate_register_count: usize,
     pub state_count: usize,
+    pub stores: Vec<BytecodeStore>,
+    pub sequences: Vec<BytecodeSequence>,
+    pub events: Vec<EventStreamDescriptor>,
+    pub event_loops: Vec<EventLoopDescriptor>,
+    pub emit_payloads: Vec<Vec<EventScalarType>>,
+    pub event_memory_bytes: usize,
     pub output: OutputLayout,
     pub debug_origins: Option<Vec<NodeOrigin>>,
+    pub control_source_count: usize,
+    pub control_origins: Vec<NodeOrigin>,
 }
 
 impl Bytecode {
     pub fn strip_debug_info(&mut self) {
         self.debug_origins = None;
+        self.control_origins.clear();
+    }
+
+    pub fn origin(&self, instruction: usize) -> Option<&NodeOrigin> {
+        if let Some(origin) = self
+            .debug_origins
+            .as_ref()
+            .and_then(|origins| origins.get(instruction))
+        {
+            return Some(origin);
+        }
+        let nested = instruction.checked_sub(self.instructions.len())?;
+        self.control_origins.get(nested)
     }
 }

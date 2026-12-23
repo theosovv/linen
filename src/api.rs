@@ -381,7 +381,8 @@ impl CompileSession {
                         .expect("typed output must refer to a binding")
                         .value
                         .span;
-                    let graph = ir::lower(&typed, render_config.sample_rate);
+                    let graph =
+                        ir::lower_checked(&typed, &self.symbols, render_config.sample_rate)?;
                     ir::verify(&graph, &self.sources)?;
                     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
                     let graph =
@@ -468,7 +469,8 @@ fn compile_typed_modules(
         .expect("typed module output must refer to an entry binding")
         .value
         .span;
-    let graph = ir::lower_modules(typed_graph, render_config.sample_rate);
+    let graph =
+        ir::lower_modules_checked(typed_graph, &session.symbols, render_config.sample_rate)?;
     ir::verify(&graph, &session.sources)?;
     ir::verify_delay_budget(&graph, render_config.max_delay_buffer_bytes)?;
     let graph = ir::optimize(
@@ -717,6 +719,7 @@ pub fn create_vm(program: &CompiledProgram) -> Result<Vm<'_>, VmCreateError> {
             block_size: program.config.block_size,
             max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
             max_vm_memory_bytes: program.config.max_vm_memory_bytes,
+            max_event_memory_bytes: program.config.max_event_memory_bytes,
         },
     )
 }

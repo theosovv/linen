@@ -65,11 +65,59 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
         }
         | TypedExprKind::FunctionCall {
             callee, arguments, ..
+        }
+        | TypedExprKind::GenericFunctionCall {
+            callee, arguments, ..
         } => {
             assert_valid_span(callee.span, sources);
             for argument in arguments {
                 assert_expression_spans(argument, sources);
             }
+        }
+        TypedExprKind::InlineFunction(reducer) => {
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
+        }
+        TypedExprKind::InlineFunctionCall {
+            callee, arguments, ..
+        } => {
+            assert_valid_span(callee.span, sources);
+            for argument in arguments {
+                assert_expression_spans(argument, sources);
+            }
+        }
+        TypedExprKind::FoldSeq {
+            sequence,
+            initial,
+            reducer,
+        }
+        | TypedExprKind::FoldEvents {
+            events: sequence,
+            initial,
+            reducer,
+        } => {
+            assert_expression_spans(sequence, sources);
+            assert_expression_spans(initial, sources);
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
+        }
+        TypedExprKind::EachSeq {
+            sequence,
+            body: reducer,
+        }
+        | TypedExprKind::EachEvents {
+            events: sequence,
+            body: reducer,
+        } => {
+            assert_expression_spans(sequence, sources);
+            for parameter in &reducer.parameters {
+                assert_valid_span(parameter.span, sources);
+            }
+            assert_expression_spans(&reducer.body, sources);
         }
         TypedExprKind::Unary { operand, .. } => assert_expression_spans(operand, sources),
         TypedExprKind::Binary { left, right, .. } => {
@@ -126,10 +174,57 @@ fn assert_expression_spans(expression: &TypedExpr, sources: &SourceMap) {
         }
         TypedExprKind::FieldAccess {
             target, identifier, ..
+        }
+        | TypedExprKind::TimedFieldAccess {
+            target, identifier, ..
+        }
+        | TypedExprKind::EventFieldAccess {
+            target, identifier, ..
         } => {
             assert_expression_spans(target, sources);
             assert_valid_span(identifier.span, sources);
         }
+        TypedExprKind::Sequence(elements) => {
+            for element in elements {
+                assert_expression_spans(element, sources);
+            }
+        }
+        TypedExprKind::At { at, payload } => {
+            assert_expression_spans(at, sources);
+            assert_expression_spans(payload, sources);
+        }
+        TypedExprKind::Emit { output, payload } => {
+            assert_expression_spans(output, sources);
+            assert_expression_spans(payload, sources);
+        }
+        TypedExprKind::Scheduler => {}
+        TypedExprKind::Schedule {
+            scheduler,
+            at,
+            payload,
+        } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(at, sources);
+            assert_expression_spans(payload, sources);
+        }
+        TypedExprKind::Cancel { scheduler, id } | TypedExprKind::Find { scheduler, id } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(id, sources);
+        }
+        TypedExprKind::Reschedule {
+            scheduler,
+            id,
+            new_at,
+        } => {
+            assert_expression_spans(scheduler, sources);
+            assert_expression_spans(id, sources);
+            assert_expression_spans(new_at, sources);
+        }
+        TypedExprKind::Clear { scheduler } | TypedExprKind::SchedulerEvents { scheduler } => {
+            assert_expression_spans(scheduler, sources);
+        }
+        TypedExprKind::OptionSome(payload) => assert_expression_spans(payload, sources),
+        TypedExprKind::OptionNone => {}
         TypedExprKind::Match { scrutinee, arms } => {
             assert_expression_spans(scrutinee, sources);
             for arm in arms {
@@ -150,6 +245,8 @@ fn assert_pattern_spans(pattern: &linen::sema::TypedPattern, sources: &SourceMap
         TypedPatternKind::Binding { identifier, .. } => {
             assert_valid_span(identifier.span, sources);
         }
+        TypedPatternKind::OptionNone => {}
+        TypedPatternKind::OptionSome(pattern) => assert_pattern_spans(pattern, sources),
         TypedPatternKind::Record { fields, .. } | TypedPatternKind::Variant { fields, .. } => {
             for field in fields {
                 assert_valid_span(field.name.span, sources);
@@ -172,10 +269,11 @@ fn assert_valid_span(span: SourceSpan, sources: &SourceMap) {
 
 #[test]
 fn spec_4_8_7_phase_retains_complete_static_builtin_descriptor() {
-    assert_eq!(BUILTINS.len(), 28);
+    assert_eq!(BUILTINS.len(), 48);
     let descriptor = builtin_descriptor(BuiltinId::PHASE).expect("phase must have a descriptor");
 
     assert_eq!(descriptor.id, BuiltinId::PHASE);
+    assert!(!descriptor.generic);
     assert_eq!(descriptor.name, "phase");
     assert_eq!(descriptor.signature.parameters, [Type::Sig]);
     assert_eq!(descriptor.signature.result, Type::Sig64);

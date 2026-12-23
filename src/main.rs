@@ -236,6 +236,33 @@ fn render_from_options(options: OfflineOptions) -> ExitCode {
             eprintln!("error[E4002]: VM buffer sizes overflow usize");
             return ExitCode::from(2);
         }
+        (
+            Err(linen::RenderError::VmCreate(linen::vm::VmCreateError::EventMemoryLimit {
+                requested,
+                limit,
+            })),
+            _,
+        ) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!(
+                "error[E4013]: event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            return ExitCode::from(2);
+        }
+        (
+            Err(linen::RenderError::VmCreate(linen::vm::VmCreateError::EventConfiguration(error))),
+            _,
+        )
+        | (
+            Err(linen::RenderError::EngineCreate(linen::EngineCreateError::EventConfiguration(
+                error,
+            ))),
+            _,
+        ) => {
+            let _ = fs::remove_file(&temporary_path);
+            eprintln!("error[E4013]: {error}");
+            return ExitCode::from(2);
+        }
         (Err(linen::RenderError::VmMemoryLimit { requested, limit }), _) => {
             let _ = fs::remove_file(&temporary_path);
             eprintln!(
@@ -483,6 +510,16 @@ const STDLIB_MODULES: &[(&str, &str)] = &[
         include_str!("../stdlib/constants.ln"),
     ),
     ("stdlib/mixing.ln", include_str!("../stdlib/mixing.ln")),
+    ("stdlib/events.ln", include_str!("../stdlib/events.ln")),
+    ("stdlib/notes.ln", include_str!("../stdlib/notes.ln")),
+    (
+        "stdlib/automation.ln",
+        include_str!("../stdlib/automation.ln"),
+    ),
+    (
+        "stdlib/sequencers.ln",
+        include_str!("../stdlib/sequencers.ln"),
+    ),
     (
         "stdlib/oscillators.ln",
         include_str!("../stdlib/oscillators.ln"),
@@ -664,6 +701,20 @@ fn engine_create_error(sources: &SourceMap, error: EngineCreateError) -> ExitCod
         }
         EngineCreateError::VmCreate(linen::vm::VmCreateError::SizeOverflow) => {
             eprintln!("error[E4002]: VM buffer sizes overflow usize");
+            ExitCode::from(2)
+        }
+        EngineCreateError::VmCreate(linen::vm::VmCreateError::EventMemoryLimit {
+            requested,
+            limit,
+        }) => {
+            eprintln!(
+                "error[E4013]: event working memory requires {requested} bytes, exceeding the configured limit {limit}"
+            );
+            ExitCode::from(2)
+        }
+        EngineCreateError::EventConfiguration(error)
+        | EngineCreateError::VmCreate(linen::vm::VmCreateError::EventConfiguration(error)) => {
+            eprintln!("error[E4013]: {error}");
             ExitCode::from(2)
         }
         EngineCreateError::VmCreate(linen::vm::VmCreateError::VmMemoryLimit {
@@ -863,6 +914,7 @@ impl OfflineOptions {
             max_output_seconds: max_seconds.unwrap_or(600),
             max_delay_buffer_bytes: 64 * 1024 * 1024,
             max_vm_memory_bytes: 64 * 1024 * 1024,
+            max_event_memory_bytes: 64 * 1024 * 1024,
         };
         config.validate().map_err(ArgumentError::Config)?;
 

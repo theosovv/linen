@@ -12,9 +12,9 @@ use linen::module::ModuleSourceSet;
 use linen::sema::PatternLimits;
 use linen::vm::{Vm, VmRuntimeError};
 use linen::{
-    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, ExecutableProgram,
-    ModuleCompileError as CompileError, ModuleCompileOutcome, RealtimeCallback, RenderConfig,
-    RenderConfigError, compile_modules, create_vm,
+    CompileConfig, Engine, EngineConfig, EngineRuntimeError, ErrorCode, EventConfig, EventScalar,
+    ExecutableProgram, ModuleCompileError as CompileError, ModuleCompileOutcome, OfflineEventInput,
+    QueueId, RealtimeCallback, RenderConfig, RenderConfigError, compile_modules, create_vm,
 };
 
 fn compile(source: &str, config: RenderConfig) -> Result<ModuleCompileOutcome, RenderConfigError> {
@@ -239,10 +239,18 @@ fn assert_stage5_stereo_render_and_reset_have_zero_allocations() {
         word_register_count: 0,
         predicate_register_count: 0,
         state_count: 0,
+        stores: Vec::new(),
+        sequences: Vec::new(),
+        events: Vec::new(),
+        event_loops: Vec::new(),
+        emit_payloads: Vec::new(),
+        event_memory_bytes: 0,
         output: OutputLayout::Stereo {
             left: AudioRegister::new(4),
             right: AudioRegister::new(5),
         },
+        control_source_count: 0,
+        control_origins: Vec::new(),
         debug_origins: None,
     };
     let mut vm = Vm::new(&bytecode, VmConfig::default()).unwrap();
@@ -817,4 +825,488 @@ fn spec_10_1_stage8b_pm_render_and_reset_have_zero_steady_state_allocations() {
     exercise(&mut vm, &mut block).expect("the complete PM warm-up must succeed");
     let measurement = measure(|| exercise(&mut vm, &mut block));
     assert_zero_allocations("stage-8B PM", measurement);
+}
+
+#[test]
+fn spec_4_11_bounded_store_render_and_reset_have_zero_steady_state_allocations() {
+    let program = common::compile_program(
+        "let bank: Store<Sig, 3> = store_from_seq([0.1, 0.2, 0.3]);\nlet before = store_get(bank, u64(1));\nlet changed = store_set(bank, u64(1), 0.75);\nlet after = store_get(bank, u64(1));\nlet out = before + after * 0;\nrender 0.375ms;",
+        2,
+    );
+    let mut vm = create_vm(&program).expect("bounded VM creation must succeed");
+    let mut block = [0.0; 6];
+    let lengths = [2, 1, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("bounded warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("bounded Store render", measurement);
+    let measurement = measure(|| {
+        vm.reset();
+        Ok(())
+    });
+    assert_zero_allocations("bounded Store reset", measurement);
+}
+
+#[test]
+fn spec_4_11_bounded_cfg_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = common::compile_program(
+        "type Choice = | A { value: Sig } | B { value: Sig };\nlet choices: Seq<Choice, 2> = [A { value: 0.1 }, B { value: 0.2 }];\nlet selected = seq_get(choices, u64(1));\nlet result = match selected { | A { value } => value | B { value } => value };\nlet summands: Seq<Sig, 1> = [result];\nlet sum: Sig = fold_seq(summands, 0.0, (state, element) => state + element);\nlet steps: Seq<Sig, 2> = [0.1, 0.2];\nlet bank: Store<Sig, 1> = store_from_seq([0.0]);\nlet effects = each_seq(steps, (element) => store_set(bank, u64(0), element));\nlet out = sum + store_get(bank, u64(0));\nrender 0.375ms;",
+        2,
+    );
+    let mut vm = create_vm(&program).expect("bounded CFG VM creation must succeed");
+    let mut block = [0.0; 6];
+    let lengths = [2, 1, 0];
+    exercise_vm(&mut vm, &mut block, &lengths).expect("bounded CFG warm-up must succeed");
+    let measurement = measure(|| exercise_vm(&mut vm, &mut block, &lengths));
+    assert_zero_allocations("bounded CFG render", measurement);
+    let measurement = measure(|| {
+        vm.reset();
+        Ok(())
+    });
+    assert_zero_allocations("bounded CFG reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.bytecode)
+        .expect("bounded CFG kernel lowering must succeed");
+    let mut kernel = linen::kernel::FrameKernel::new(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: program.config.sample_rate,
+            block_size: program.config.block_size,
+            max_delay_buffer_bytes: program.config.max_delay_buffer_bytes,
+            max_vm_memory_bytes: program.config.max_vm_memory_bytes,
+            max_event_memory_bytes: program.config.max_event_memory_bytes,
+        },
+    )
+    .expect("bounded CFG kernel creation must succeed");
+    exercise_kernel(&mut kernel, &mut block, &lengths).expect("bounded CFG kernel warm-up");
+    let measurement = measure(|| exercise_kernel(&mut kernel, &mut block, &lengths));
+    assert_eq!(
+        measurement.after, measurement.before,
+        "bounded CFG safe kernel allocated in steady state"
+    );
+    measurement.result.expect("bounded CFG kernel render");
+}
+
+#[test]
+fn spec_4_11_current_events_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "event input notes: Events<Sig, 2>;\nevent output control: Events<Sig, 3>;\nlet copied = each_events(notes, (occurrence) => emit(control, occurrence.payload));\nlet extra = emit(control, 1.0);\nlet out: Sig = fold_events(control, 0.0, (state, occurrence) => state + occurrence.payload);\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("current event allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(6),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::with_capacity(2);
+    input
+        .push(QueueId::new(0), 0, vec![EventScalar::sig(0.5)])
+        .unwrap();
+    input
+        .push(QueueId::new(0), 2, vec![EventScalar::sig(1.5)])
+        .unwrap();
+    let mut block = [0.0; 2];
+    engine
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    engine.reset();
+    input.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("current events VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("current events VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    input.reset();
+    kernel
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    kernel.reset();
+    input.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("current events safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("current events safe reset", measurement);
+}
+
+#[test]
+fn spec_4_11_scheduler_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "let pending = scheduler<Sig, 3>();\nlet other = scheduler<Sig, 1>();\nlet scheduled = schedule(pending, u64(2), 1.5);\nlet moved = schedule(pending, u64(4), 2.0);\nlet rescheduled = reschedule(pending, moved.id, u64(4));\nlet cancelled = cancel(pending, moved.id);\nlet found: Sig = match find(pending, scheduled.id) {\n  | None => 0.0,\n  | Some(occurrence) => occurrence.payload,\n};\nlet extra = schedule(other, u64(4), 1.0);\nlet removed = clear(other);\nlet current: Sig = fold_events(events(pending), 0.0, (state, occurrence) => state + occurrence.payload);\nlet out = current + found + narrow_u64(removed) + select32(cancelled, 0.0, 1.0);\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("scheduler allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(16),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        engine
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("scheduler VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("scheduler VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("scheduler safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("scheduler safe reset", measurement);
+}
+
+#[test]
+fn spec_4_11_stdlib_algorithms_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        "use \"stdlib/events.ln\" as events;\nuse \"stdlib/notes.ln\" as notes;\nuse \"stdlib/automation.ln\" as automation;\nlet note_pending = scheduler<notes.NoteEvent, 1>();\nlet note = notes.NoteOn { note_id: notes.NoteId { value: u64(1) }, frequency_hz: 440.0, velocity: 0.8 };\nlet note_events = events.repeat(note_pending, u64(0), u64(2), note);\nlet state = notes.latch_mono(note_events, notes.mono_idle(notes.A4));\nlet cutoff = automation.ParameterId { value: u64(1) };\nlet parameter_pending = scheduler<automation.ParameterEvent, 1>();\nlet ramp = automation.LinearTo { parameter: cutoff, target: 3000.0, duration: u64(2) };\nlet parameter_events = events.repeat(parameter_pending, u64(0), u64(2), ramp);\nlet initial: Seq<automation.ParameterState, 1> = [automation.parameter(cutoff, 1000.0)];\nlet bank = automation.parameter_bank(initial);\nlet updated = automation.apply(bank, initial, parameter_events);\nlet out = select32(state.trigger, 1.0, 0.0) + narrow(automation.value(bank, initial, cutoff));\nrender 0.375ms;",
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("stdlib allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(16),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 8_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        engine
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("stdlib algorithms safe reset", measurement);
+}
+
+#[test]
+fn spec_4_11_pattern_automation_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        include_str!("../fixtures/valid/stage-08c7-pattern-automation.ln"),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("pattern automation allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(128),
+        ..EventConfig::default()
+    };
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 48_000,
+                block_size: 2,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        engine
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            engine.render_with_events_into(&mut input, &mut block[..count])?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("pattern automation VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("pattern automation VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for count in [2, 1, 0] {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .map_err(|error| kernel.map_runtime_error(error))?;
+        }
+        Ok(())
+    });
+    assert_zero_allocations("pattern automation safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("pattern automation safe reset", measurement);
+}
+
+#[test]
+fn spec_4_11_event_audio_stress_render_and_reset_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let program = compile_executable(
+        include_str!("../fixtures/valid/stage-08c8-event-audio-stress.ln"),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..RenderConfig::default()
+        },
+    )
+    .expect("render config")
+    .result
+    .expect("integrated audio allocation program must compile");
+    let config = EventConfig {
+        trace_capacity: Some(256),
+        ..EventConfig::default()
+    };
+    let lengths = [128, 3, 64, 1, 0];
+    let mut engine = program
+        .create_engine_with_event_config(
+            EngineConfig {
+                sample_rate: 48_000,
+                block_size: 128,
+                ..EngineConfig::default()
+            },
+            &config,
+        )
+        .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 128];
+    for _ in 0..50 {
+        for count in lengths {
+            engine
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    engine.reset();
+    let measurement = measure(|| {
+        for _ in 0..50 {
+            for count in lengths {
+                engine.render_with_events_into(&mut input, &mut block[..count])?;
+            }
+        }
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress VM render", measurement);
+    let measurement = measure(|| {
+        engine.reset();
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress VM reset", measurement);
+
+    let ir = linen::kernel::FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = linen::kernel::FrameKernel::new_with_event_config(
+        &ir,
+        linen::vm::VmConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..linen::vm::VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for _ in 0..50 {
+        for count in lengths {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    kernel.reset();
+    let measurement = measure(|| {
+        for _ in 0..50 {
+            for count in lengths {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .map_err(|error| kernel.map_runtime_error(error))?;
+            }
+        }
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress safe render", measurement);
+    let measurement = measure(|| {
+        kernel.reset();
+        Ok(())
+    });
+    assert_zero_allocations("event audio stress safe reset", measurement);
 }

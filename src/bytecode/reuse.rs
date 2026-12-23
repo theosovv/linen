@@ -122,7 +122,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             Instruction::WideFromAudio { src, .. } | Instruction::PhaseStep { freq: src, .. } => {
                 read_operand(&mut lifetimes, *src, index);
             }
-            Instruction::Phase { freq, .. } => {
+            Instruction::Phase { freq, .. } | Instruction::PhaseWithReset { freq, .. } => {
                 read_operand(&mut lifetimes, *freq, index);
             }
             Instruction::CompareAudio { lhs, rhs, .. } => {
@@ -133,6 +133,7 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::ConstWord { .. }
             | Instruction::ConstPredicate { .. }
             | Instruction::LiftWide { .. }
+            | Instruction::WideFromWord { .. }
             | Instruction::WordFromScalar { .. }
             | Instruction::SampleRate { .. }
             | Instruction::EnsureFiniteWide { .. }
@@ -141,6 +142,8 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::BinaryWideMath { .. }
             | Instruction::SelectWide { .. }
             | Instruction::SelectWord { .. }
+            | Instruction::SelectPredicate { .. }
+            | Instruction::BoundsCheck { .. }
             | Instruction::NegWide { .. }
             | Instruction::BinaryWide { .. }
             | Instruction::NegWord { .. }
@@ -152,8 +155,33 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
             | Instruction::FeedbackWideWrite { .. }
             | Instruction::FeedbackWordRead { .. }
             | Instruction::FeedbackWordWrite { .. } => {}
-            Instruction::FeedbackGroupRead { dst, .. } => {
+            Instruction::FeedbackGroupRead { dst, .. }
+            | Instruction::StoreGet { dst, .. }
+            | Instruction::SeqGet { dst, .. }
+            | Instruction::EventRead { dst, .. }
+            | Instruction::EventResultPayload { dst, .. } => {
                 define_group_dst(&mut lifetimes, *dst, index);
+            }
+            Instruction::Emit { values, .. } | Instruction::Schedule { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
+            }
+            Instruction::EventLength { .. }
+            | Instruction::EmitResult { .. }
+            | Instruction::Cancel { .. }
+            | Instruction::Reschedule { .. }
+            | Instruction::Find { .. }
+            | Instruction::Clear { .. } => {}
+            Instruction::SeqWrite { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
+            }
+            Instruction::StoreSet { values, .. } => {
+                for value in values {
+                    read_feedback_operand(&mut lifetimes, *value, index);
+                }
             }
             Instruction::FeedbackGroupWrite { dst, value, .. } => {
                 read_feedback_operand(&mut lifetimes, *value, index);
@@ -169,7 +197,9 @@ fn collect_lifetimes(bytecode: &Bytecode) -> Vec<Option<Lifetime>> {
                     read_feedback_operand(&mut lifetimes, field.value, index);
                 }
             }
-            Instruction::LazySelect { .. } => {}
+            Instruction::LazySelect { .. }
+            | Instruction::BoundedLoop { .. }
+            | Instruction::RuntimeMatch { .. } => {}
             Instruction::SetOutput { src } => {
                 read_register(&mut lifetimes, *src, index);
             }
@@ -313,8 +343,23 @@ fn remap_instruction(
             dst: *dst,
             src: operand(*src),
         },
+        Instruction::WideFromWord { dst, src } => Instruction::WideFromWord {
+            dst: *dst,
+            src: *src,
+        },
         Instruction::Phase { dst, freq, state } => Instruction::Phase {
             dst: *dst,
+            freq: operand(*freq),
+            state: *state,
+        },
+        Instruction::PhaseWithReset {
+            dst,
+            reset,
+            freq,
+            state,
+        } => Instruction::PhaseWithReset {
+            dst: *dst,
+            reset: *reset,
             freq: operand(*freq),
             state: *state,
         },
@@ -371,6 +416,94 @@ fn remap_instruction(
                 .iter()
                 .map(|output| feedback_operand(*output))
                 .collect(),
+        },
+        Instruction::StoreGet {
+            dst,
+            store,
+            index,
+            leaf,
+        } => Instruction::StoreGet {
+            dst: group_dst(*dst),
+            store: *store,
+            index: *index,
+            leaf: *leaf,
+        },
+        Instruction::StoreSet {
+            store,
+            index,
+            values,
+        } => Instruction::StoreSet {
+            store: *store,
+            index: *index,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::SeqWrite {
+            sequence,
+            element,
+            values,
+        } => Instruction::SeqWrite {
+            sequence: *sequence,
+            element: *element,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::SeqGet {
+            dst,
+            sequence,
+            index,
+            leaf,
+        } => Instruction::SeqGet {
+            dst: group_dst(*dst),
+            sequence: *sequence,
+            index: *index,
+            leaf: *leaf,
+        },
+        Instruction::EventRead {
+            dst,
+            index,
+            control,
+            leaf,
+        } => Instruction::EventRead {
+            dst: group_dst(*dst),
+            index: *index,
+            control: *control,
+            leaf: *leaf,
+        },
+        Instruction::Emit {
+            call,
+            stream,
+            values,
+        } => Instruction::Emit {
+            call: *call,
+            stream: *stream,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::Schedule {
+            call,
+            scheduler,
+            at,
+            values,
+        } => Instruction::Schedule {
+            call: *call,
+            scheduler: *scheduler,
+            at: *at,
+            values: values
+                .iter()
+                .map(|value| feedback_operand(*value))
+                .collect(),
+        },
+        Instruction::EventResultPayload { dst, call, leaf } => Instruction::EventResultPayload {
+            dst: group_dst(*dst),
+            call: *call,
+            leaf: *leaf,
         },
         Instruction::SetOutput { src } => Instruction::SetOutput {
             src: register(*src),

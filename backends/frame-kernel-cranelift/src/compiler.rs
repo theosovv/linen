@@ -30,6 +30,7 @@ struct Helpers {
     min64: FuncId,
     max64: FuncId,
     phase: FuncId,
+    phase_with_reset: FuncId,
     delay: FuncId,
     feedback_read32: FuncId,
     feedback_read64: FuncId,
@@ -43,6 +44,45 @@ struct Helpers {
     group_stage_bool: FuncId,
     group_commit: FuncId,
     write_output: FuncId,
+    bounds_check: FuncId,
+    store_get32: FuncId,
+    store_get64: FuncId,
+    store_get_u64: FuncId,
+    store_get_bool: FuncId,
+    store_set32: FuncId,
+    store_set64: FuncId,
+    store_set_u64: FuncId,
+    store_set_bool: FuncId,
+    seq_get32: FuncId,
+    seq_get64: FuncId,
+    seq_get_u64: FuncId,
+    seq_get_bool: FuncId,
+    seq_set32: FuncId,
+    seq_set64: FuncId,
+    seq_set_u64: FuncId,
+    seq_set_bool: FuncId,
+    event_length: FuncId,
+    event_begin_loop: FuncId,
+    event_read32: FuncId,
+    event_read64: FuncId,
+    event_read_u64: FuncId,
+    event_read_bool: FuncId,
+    event_stage32: FuncId,
+    event_stage64: FuncId,
+    event_stage_u64: FuncId,
+    event_stage_bool: FuncId,
+    event_emit: FuncId,
+    event_emit_result: FuncId,
+    event_schedule: FuncId,
+    event_cancel: FuncId,
+    event_reschedule: FuncId,
+    event_find: FuncId,
+    event_clear: FuncId,
+    event_result_payload32: FuncId,
+    event_result_payload64: FuncId,
+    event_result_payload_u64: FuncId,
+    event_result_payload_bool: FuncId,
+    event_store_mutation: FuncId,
     record_failure: FuncId,
 }
 
@@ -81,6 +121,15 @@ impl Helpers {
             types::I64,
             pointer,
         ];
+        let phase_with_reset = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I32,
+            types::F32,
+            types::I64,
+            pointer,
+        ];
         let stage32 = &[pointer, types::I64, types::I64, types::I32, types::F32];
         let stage64 = &[pointer, types::I64, types::I64, types::I32, types::F64];
         let stage_u64 = &[pointer, types::I64, types::I64, types::I32, types::I64];
@@ -95,6 +144,97 @@ impl Helpers {
             types::I64,
         ];
         let failure = &[pointer, types::I32, types::I64, types::I64];
+        let bounds = &[pointer, types::I64, types::I64, types::I64, types::I64];
+        let store_get = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            pointer,
+        ];
+        let store_set32 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::F32,
+            types::I64,
+        ];
+        let store_set64 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::F64,
+            types::I64,
+        ];
+        let store_set_u64 = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let store_set_bool = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I8,
+            types::I64,
+        ];
+        let event_word = &[pointer, types::I64];
+        let event_read = &[pointer, types::I64, types::I64, types::I64];
+        let event_result = &[pointer, types::I64, types::I64];
+        let event_stage32 = &[pointer, types::I64, types::I64, types::F32];
+        let event_stage64 = &[pointer, types::I64, types::I64, types::F64];
+        let event_stage_u64 = &[pointer, types::I64, types::I64, types::I64];
+        let event_stage_bool = &[pointer, types::I64, types::I64, types::I8];
+        let event_emit = &[pointer, types::I64, types::I64, types::I64, types::I64];
+        let event_schedule = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let event_reschedule = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+        ];
+        let event_cancel = &[
+            pointer,
+            types::I64,
+            types::I64,
+            types::I64,
+            types::I64,
+            pointer,
+        ];
+        let event_clear = &[pointer, types::I64, types::I64, types::I64, pointer];
+        let event_store_mutation = &[pointer, types::I64, types::I64, types::I64];
         Ok(Self {
             sin32: import(module, "linen_sin32", unary32, Some(types::F32))?,
             cos32: import(module, "linen_cos32", unary32, Some(types::F32))?,
@@ -107,6 +247,12 @@ impl Helpers {
             min64: import(module, "linen_min64", binary64, Some(types::F64))?,
             max64: import(module, "linen_max64", binary64, Some(types::F64))?,
             phase: import(module, "linen_phase", phase, Some(types::I32))?,
+            phase_with_reset: import(
+                module,
+                "linen_phase_with_reset",
+                phase_with_reset,
+                Some(types::I32),
+            )?,
             delay: import(module, "linen_delay", phase, Some(types::I32))?,
             feedback_read32: import(module, "linen_feedback_read32", read, Some(types::F32))?,
             feedback_read64: import(module, "linen_feedback_read64", read, Some(types::F64))?,
@@ -125,6 +271,105 @@ impl Helpers {
             group_stage_bool: import(module, "linen_group_stage_bool", stage_bool, None)?,
             group_commit: import(module, "linen_group_commit", commit, Some(types::I32))?,
             write_output: import(module, "linen_write_output", output, Some(types::I32))?,
+            bounds_check: import(module, "linen_bounds_check", bounds, Some(types::I32))?,
+            store_get32: import(module, "linen_store_get32", store_get, Some(types::I32))?,
+            store_get64: import(module, "linen_store_get64", store_get, Some(types::I32))?,
+            store_get_u64: import(module, "linen_store_get_u64", store_get, Some(types::I32))?,
+            store_get_bool: import(module, "linen_store_get_bool", store_get, Some(types::I32))?,
+            store_set32: import(module, "linen_store_set32", store_set32, Some(types::I32))?,
+            store_set64: import(module, "linen_store_set64", store_set64, Some(types::I32))?,
+            store_set_u64: import(
+                module,
+                "linen_store_set_u64",
+                store_set_u64,
+                Some(types::I32),
+            )?,
+            store_set_bool: import(
+                module,
+                "linen_store_set_bool",
+                store_set_bool,
+                Some(types::I32),
+            )?,
+            seq_get32: import(module, "linen_seq_get32", store_get, Some(types::I32))?,
+            seq_get64: import(module, "linen_seq_get64", store_get, Some(types::I32))?,
+            seq_get_u64: import(module, "linen_seq_get_u64", store_get, Some(types::I32))?,
+            seq_get_bool: import(module, "linen_seq_get_bool", store_get, Some(types::I32))?,
+            seq_set32: import(module, "linen_seq_set32", store_set32, Some(types::I32))?,
+            seq_set64: import(module, "linen_seq_set64", store_set64, Some(types::I32))?,
+            seq_set_u64: import(module, "linen_seq_set_u64", store_set_u64, Some(types::I32))?,
+            seq_set_bool: import(
+                module,
+                "linen_seq_set_bool",
+                store_set_bool,
+                Some(types::I32),
+            )?,
+            event_length: import(module, "linen_event_length", event_word, Some(types::I64))?,
+            event_begin_loop: import(
+                module,
+                "linen_event_begin_loop",
+                event_word,
+                Some(types::I64),
+            )?,
+            event_read32: import(module, "linen_event_read32", event_read, Some(types::F32))?,
+            event_read64: import(module, "linen_event_read64", event_read, Some(types::F64))?,
+            event_read_u64: import(module, "linen_event_read_u64", event_read, Some(types::I64))?,
+            event_read_bool: import(module, "linen_event_read_bool", event_read, Some(types::I8))?,
+            event_stage32: import(module, "linen_event_stage32", event_stage32, None)?,
+            event_stage64: import(module, "linen_event_stage64", event_stage64, None)?,
+            event_stage_u64: import(module, "linen_event_stage_u64", event_stage_u64, None)?,
+            event_stage_bool: import(module, "linen_event_stage_bool", event_stage_bool, None)?,
+            event_emit: import(module, "linen_event_emit", event_emit, Some(types::I32))?,
+            event_emit_result: import(
+                module,
+                "linen_event_emit_result",
+                event_result,
+                Some(types::I64),
+            )?,
+            event_schedule: import(
+                module,
+                "linen_event_schedule",
+                event_schedule,
+                Some(types::I32),
+            )?,
+            event_cancel: import(module, "linen_event_cancel", event_cancel, Some(types::I32))?,
+            event_reschedule: import(
+                module,
+                "linen_event_reschedule",
+                event_reschedule,
+                Some(types::I32),
+            )?,
+            event_find: import(module, "linen_event_find", event_schedule, Some(types::I32))?,
+            event_clear: import(module, "linen_event_clear", event_clear, Some(types::I32))?,
+            event_result_payload32: import(
+                module,
+                "linen_event_result_payload32",
+                event_result,
+                Some(types::F32),
+            )?,
+            event_result_payload64: import(
+                module,
+                "linen_event_result_payload64",
+                event_result,
+                Some(types::F64),
+            )?,
+            event_result_payload_u64: import(
+                module,
+                "linen_event_result_payload_u64",
+                event_result,
+                Some(types::I64),
+            )?,
+            event_result_payload_bool: import(
+                module,
+                "linen_event_result_payload_bool",
+                event_result,
+                Some(types::I8),
+            )?,
+            event_store_mutation: import(
+                module,
+                "linen_event_store_mutation",
+                event_store_mutation,
+                Some(types::I32),
+            )?,
             record_failure: import(module, "linen_record_failure", failure, None)?,
         })
     }
@@ -142,6 +387,8 @@ struct Compiler<'module, 'builder, 'ir> {
     sample_rate: Value,
     f32_slot: StackSlot,
     f64_slot: StackSlot,
+    u64_slot: StackSlot,
+    bool_slot: StackSlot,
 }
 
 impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
@@ -473,6 +720,582 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
         self.branch_status(status, 3, operation, state);
     }
 
+    fn word(&mut self, value: u64) -> Value {
+        self.builder.ins().iconst(types::I64, value as i64)
+    }
+
+    fn compile_store_check(
+        &mut self,
+        operation: OperationId,
+        store: u64,
+        index: Value,
+        capacity: u64,
+    ) {
+        let operation_value = self.operation(operation);
+        let store = self.word(store);
+        let capacity = self.word(capacity);
+        let status = self
+            .call(
+                self.helpers.bounds_check,
+                &[self.context, operation_value, store, index, capacity],
+            )
+            .expect("bounds check helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_store_get(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        store: usize,
+        index: ValueId,
+        leaf: usize,
+    ) {
+        let descriptor = &self.ir.stores[store];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let (helper, slot, ty) = match dst.ty() {
+            ScalarType::F32 => (self.helpers.store_get32, self.f32_slot, types::F32),
+            ScalarType::F64 => (self.helpers.store_get64, self.f64_slot, types::F64),
+            ScalarType::U64 => (self.helpers.store_get_u64, self.u64_slot, types::I64),
+            ScalarType::Bool => (self.helpers.store_get_bool, self.bool_slot, types::I8),
+        };
+        let output =
+            self.builder
+                .ins()
+                .stack_addr(self.module.target_config().pointer_type(), slot, 0);
+        let operation_value = self.operation(operation);
+        let store = self.word(store as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let capacity = self.word(capacity);
+        let leaves_per_element = self.word(leaves_per_element as u64);
+        let status = self
+            .call(
+                helper,
+                &[
+                    self.context,
+                    operation_value,
+                    store,
+                    index,
+                    leaf,
+                    capacity,
+                    leaves_per_element,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("StoreGet helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        let value =
+            self.builder
+                .ins()
+                .stack_load(self.module.target_config().pointer_type(), ty, slot, 0);
+        self.define(dst, value);
+    }
+
+    fn compile_store_set(
+        &mut self,
+        operation: OperationId,
+        store: usize,
+        index: ValueId,
+        values: &[ValueId],
+    ) {
+        let descriptor = &self.ir.stores[store];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let index = self.use_value(index);
+        self.compile_store_check(operation, store as u64, index, capacity);
+        self.compile_store_mutation(operation, index);
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.store_set32,
+                ScalarType::F64 => self.helpers.store_set64,
+                ScalarType::U64 => self.helpers.store_set_u64,
+                ScalarType::Bool => self.helpers.store_set_bool,
+            };
+            let operation_value = self.operation(operation);
+            let store = self.word(store as u64);
+            let leaf = self.word(leaf as u64);
+            let capacity = self.word(capacity);
+            let leaves_per_element = self.word(leaves_per_element as u64);
+            let status = self
+                .call(
+                    helper,
+                    &[
+                        self.context,
+                        operation_value,
+                        store,
+                        index,
+                        leaf,
+                        capacity,
+                        leaves_per_element,
+                        source,
+                        self.sample_index,
+                    ],
+                )
+                .expect("StoreSet helper returns status");
+            self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        }
+    }
+
+    fn compile_seq_get(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        sequence: usize,
+        index: ValueId,
+        leaf: usize,
+    ) {
+        let descriptor = &self.ir.sequences[sequence];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let (helper, slot, ty) = match dst.ty() {
+            ScalarType::F32 => (self.helpers.seq_get32, self.f32_slot, types::F32),
+            ScalarType::F64 => (self.helpers.seq_get64, self.f64_slot, types::F64),
+            ScalarType::U64 => (self.helpers.seq_get_u64, self.u64_slot, types::I64),
+            ScalarType::Bool => (self.helpers.seq_get_bool, self.bool_slot, types::I8),
+        };
+        let output =
+            self.builder
+                .ins()
+                .stack_addr(self.module.target_config().pointer_type(), slot, 0);
+        let operation_value = self.operation(operation);
+        let store = self.word(sequence as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let capacity = self.word(capacity);
+        let leaves_per_element = self.word(leaves_per_element as u64);
+        let status = self
+            .call(
+                helper,
+                &[
+                    self.context,
+                    operation_value,
+                    store,
+                    index,
+                    leaf,
+                    capacity,
+                    leaves_per_element,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("SeqGet helper returns status");
+        self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        let value =
+            self.builder
+                .ins()
+                .stack_load(self.module.target_config().pointer_type(), ty, slot, 0);
+        self.define(dst, value);
+    }
+
+    fn compile_seq_write(
+        &mut self,
+        operation: OperationId,
+        sequence: usize,
+        element: u64,
+        values: &[ValueId],
+    ) {
+        let descriptor = &self.ir.sequences[sequence];
+        let capacity = descriptor.capacity;
+        let leaves_per_element = descriptor.leaves_per_element;
+        let index = self.word(element);
+        self.compile_store_check(operation, u64::MAX, index, capacity);
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.seq_set32,
+                ScalarType::F64 => self.helpers.seq_set64,
+                ScalarType::U64 => self.helpers.seq_set_u64,
+                ScalarType::Bool => self.helpers.seq_set_bool,
+            };
+            let operation_value = self.operation(operation);
+            let store = self.word(sequence as u64);
+            let leaf = self.word(leaf as u64);
+            let capacity = self.word(capacity);
+            let leaves_per_element = self.word(leaves_per_element as u64);
+            let status = self
+                .call(
+                    helper,
+                    &[
+                        self.context,
+                        operation_value,
+                        store,
+                        index,
+                        leaf,
+                        capacity,
+                        leaves_per_element,
+                        source,
+                        self.sample_index,
+                    ],
+                )
+                .expect("SeqWrite helper returns status");
+            self.branch_status(status, 7, operation, linen::bytecode::StateId::new(0));
+        }
+    }
+
+    fn compile_event_length(&mut self, dst: ValueId, stream: usize) {
+        let stream = self.word(stream as u64);
+        let value = self
+            .call(self.helpers.event_length, &[self.context, stream])
+            .expect("event length helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_event_read(&mut self, dst: ValueId, index: ValueId, control: usize, leaf: usize) {
+        let control = self.word(control as u64);
+        let index = self.use_value(index);
+        let leaf = self.word(leaf as u64);
+        let helper = match dst.ty() {
+            ScalarType::F32 => self.helpers.event_read32,
+            ScalarType::F64 => self.helpers.event_read64,
+            ScalarType::U64 => self.helpers.event_read_u64,
+            ScalarType::Bool => self.helpers.event_read_bool,
+        };
+        let value = self
+            .call(helper, &[self.context, control, index, leaf])
+            .expect("event read helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_emit(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        stream: usize,
+        values: &[ValueId],
+    ) {
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let call_value = self.word(call as u64);
+            let leaf = self.word(leaf as u64);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.event_stage32,
+                ScalarType::F64 => self.helpers.event_stage64,
+                ScalarType::U64 => self.helpers.event_stage_u64,
+                ScalarType::Bool => self.helpers.event_stage_bool,
+            };
+            let _ = self.call(helper, &[self.context, call_value, leaf, source]);
+        }
+        let call = self.word(call as u64);
+        let stream = self.word(stream as u64);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_emit,
+                &[
+                    self.context,
+                    call,
+                    stream,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event emit helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_emit_result(&mut self, dst: ValueId, call: usize, leaf: usize) {
+        let call = self.word(call as u64);
+        let leaf = self.word(leaf as u64);
+        let value = self
+            .call(self.helpers.event_emit_result, &[self.context, call, leaf])
+            .expect("emit result helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_schedule(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        scheduler: usize,
+        at: ValueId,
+        values: &[ValueId],
+    ) {
+        for (leaf, value) in values.iter().enumerate() {
+            let source = self.use_value(*value);
+            let call_value = self.word(call as u64);
+            let leaf = self.word(leaf as u64);
+            let helper = match value.ty() {
+                ScalarType::F32 => self.helpers.event_stage32,
+                ScalarType::F64 => self.helpers.event_stage64,
+                ScalarType::U64 => self.helpers.event_stage_u64,
+                ScalarType::Bool => self.helpers.event_stage_bool,
+            };
+            let _ = self.call(helper, &[self.context, call_value, leaf, source]);
+        }
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let at = self.use_value(at);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_schedule,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    at,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event schedule helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_cancel(
+        &mut self,
+        operation: OperationId,
+        dst: ValueId,
+        scheduler: usize,
+        id: ValueId,
+    ) {
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let operation_value = self.operation(operation);
+        let output = self.builder.ins().stack_addr(
+            self.module.target_config().pointer_type(),
+            self.bool_slot,
+            0,
+        );
+        let status = self
+            .call(
+                self.helpers.event_cancel,
+                &[
+                    self.context,
+                    scheduler,
+                    id,
+                    operation_value,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("event cancel helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+        let value = self.builder.ins().stack_load(
+            self.module.target_config().pointer_type(),
+            types::I8,
+            self.bool_slot,
+            0,
+        );
+        self.define(dst, value);
+    }
+
+    fn compile_reschedule(
+        &mut self,
+        operation: OperationId,
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+        new_at: ValueId,
+    ) {
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let new_at = self.use_value(new_at);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_reschedule,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    id,
+                    new_at,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event reschedule helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_find(&mut self, operation: OperationId, call: usize, scheduler: usize, id: ValueId) {
+        let call = self.word(call as u64);
+        let scheduler = self.word(scheduler as u64);
+        let id = self.use_value(id);
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_find,
+                &[
+                    self.context,
+                    call,
+                    scheduler,
+                    id,
+                    operation_value,
+                    self.sample_index,
+                ],
+            )
+            .expect("event find helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    fn compile_clear(&mut self, operation: OperationId, dst: ValueId, scheduler: usize) {
+        let scheduler = self.word(scheduler as u64);
+        let operation_value = self.operation(operation);
+        let output = self.builder.ins().stack_addr(
+            self.module.target_config().pointer_type(),
+            self.u64_slot,
+            0,
+        );
+        let status = self
+            .call(
+                self.helpers.event_clear,
+                &[
+                    self.context,
+                    scheduler,
+                    operation_value,
+                    self.sample_index,
+                    output,
+                ],
+            )
+            .expect("event clear helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+        let value = self.builder.ins().stack_load(
+            self.module.target_config().pointer_type(),
+            types::I64,
+            self.u64_slot,
+            0,
+        );
+        self.define(dst, value);
+    }
+
+    fn compile_event_result_payload(&mut self, dst: ValueId, call: usize, leaf: usize) {
+        let call = self.word(call as u64);
+        let leaf = self.word(leaf as u64);
+        let helper = match dst.ty() {
+            ScalarType::F32 => self.helpers.event_result_payload32,
+            ScalarType::F64 => self.helpers.event_result_payload64,
+            ScalarType::U64 => self.helpers.event_result_payload_u64,
+            ScalarType::Bool => self.helpers.event_result_payload_bool,
+        };
+        let value = self
+            .call(helper, &[self.context, call, leaf])
+            .expect("event result payload helper returns a value");
+        self.define(dst, value);
+    }
+
+    fn compile_store_mutation(
+        &mut self,
+        operation: OperationId,
+        index: cranelift_codegen::ir::Value,
+    ) {
+        let operation_value = self.operation(operation);
+        let status = self
+            .call(
+                self.helpers.event_store_mutation,
+                &[self.context, operation_value, index, self.sample_index],
+            )
+            .expect("event store mutation helper returns status");
+        self.branch_status(status, 8, operation, linen::bytecode::StateId::new(0));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_bounded_loop(
+        &mut self,
+        _operation: OperationId,
+        length: ValueId,
+        index: ValueId,
+        initial: &[ValueId],
+        accumulators: &[ValueId],
+        next: &[ValueId],
+        body: BlockId,
+        body_outputs: &[ValueId],
+        control: usize,
+        event: Option<usize>,
+    ) {
+        let length = if event.is_some() {
+            let control = self.word(control as u64);
+            self.call(self.helpers.event_begin_loop, &[self.context, control])
+                .expect("event begin loop helper returns a length")
+        } else {
+            self.use_value(length)
+        };
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.define(index, zero);
+        for (initial, accumulator) in initial.iter().zip(accumulators) {
+            let value = self.use_value(*initial);
+            self.define(*accumulator, value);
+        }
+        let header = self.builder.create_block();
+        let body_block = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
+
+        self.builder.switch_to_block(header);
+        let current = self.use_value(index);
+        let condition = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThan, current, length);
+        self.builder
+            .ins()
+            .brif(condition, body_block, &[], exit, &[]);
+
+        self.builder.switch_to_block(body_block);
+        self.compile_block(body);
+        for (next, output) in next.iter().zip(body_outputs) {
+            let value = self.use_value(*output);
+            self.define(*next, value);
+        }
+        for (accumulator, next) in accumulators.iter().zip(next) {
+            let value = self.use_value(*next);
+            self.define(*accumulator, value);
+        }
+        let current = self.use_value(index);
+        let one = self.builder.ins().iconst(types::I64, 1);
+        let following = self.builder.ins().iadd(current, one);
+        self.define(index, following);
+        self.builder.ins().jump(header, &[]);
+        self.builder.switch_to_block(exit);
+    }
+
+    fn compile_runtime_match(
+        &mut self,
+        operation: OperationId,
+        arms: &[linen::kernel::KernelMatchArm],
+        results: &[ValueId],
+    ) {
+        let merge = self.builder.create_block();
+        for arm in arms {
+            let arm_block = self.builder.create_block();
+            let next = self.builder.create_block();
+            if let Some(condition) = arm.condition {
+                let condition = self.use_value(condition);
+                self.builder
+                    .ins()
+                    .brif(condition, arm_block, &[], next, &[]);
+            } else {
+                self.builder.ins().jump(arm_block, &[]);
+            }
+            self.builder.switch_to_block(arm_block);
+            self.compile_block(arm.body);
+            for (result, output) in results.iter().zip(&arm.outputs) {
+                let value = self.use_value(*output);
+                self.define(*result, value);
+            }
+            self.builder.ins().jump(merge, &[]);
+            self.builder.switch_to_block(next);
+        }
+        let code = self.code(6);
+        let operation_value = self.operation(operation);
+        let state = self.state(linen::bytecode::StateId::new(0));
+        self.builder.ins().jump(
+            self.error_block,
+            &[
+                BlockArg::Value(code),
+                BlockArg::Value(operation_value),
+                BlockArg::Value(state),
+            ],
+        );
+        self.builder.switch_to_block(merge);
+    }
+
     fn compile_operation(&mut self, operation: OperationId, kind: &KernelOp) {
         match kind {
             KernelOp::Const { dst, value } => self.compile_const(*dst, *value),
@@ -482,6 +1305,7 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                     ConversionOp::Copy => source,
                     ConversionOp::F64ToF32 => self.builder.ins().fdemote(types::F32, source),
                     ConversionOp::F32ToF64 => self.builder.ins().fpromote(types::F64, source),
+                    ConversionOp::U64ToF64 => self.builder.ins().fcvt_from_uint(types::F64, source),
                     ConversionOp::F64ToU64 => self.builder.ins().fcvt_to_uint(types::I64, source),
                     ConversionOp::U64ToF32 => self.builder.ins().fcvt_from_uint(types::F32, source),
                 };
@@ -593,6 +1417,45 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                 );
                 self.define(*dst, value);
             }
+            KernelOp::PhaseWithReset {
+                dst,
+                reset,
+                frequency,
+                state,
+            } => {
+                let reset = self.use_value(*reset);
+                let reset = self.builder.ins().uextend(types::I32, reset);
+                let frequency = self.use_value(*frequency);
+                let operation_value = self.operation(operation);
+                let state_value = self.state(*state);
+                let output = self.builder.ins().stack_addr(
+                    self.module.target_config().pointer_type(),
+                    self.f64_slot,
+                    0,
+                );
+                let status = self
+                    .call(
+                        self.helpers.phase_with_reset,
+                        &[
+                            self.context,
+                            operation_value,
+                            state_value,
+                            reset,
+                            frequency,
+                            self.sample_index,
+                            output,
+                        ],
+                    )
+                    .expect("phase-with-reset helper returns status");
+                self.branch_status(status, 2, operation, *state);
+                let value = self.builder.ins().stack_load(
+                    self.module.target_config().pointer_type(),
+                    types::F64,
+                    self.f64_slot,
+                    0,
+                );
+                self.define(*dst, value);
+            }
             KernelOp::PhaseStep { dst, frequency } => {
                 let frequency = self.use_value(*frequency);
                 let finite = self.is_finite(frequency, ScalarType::F32);
@@ -675,6 +1538,104 @@ impl<'module, 'builder, 'ir> Compiler<'module, 'builder, 'ir> {
                     .expect("group commit helper returns status");
                 let state = fields[0].state;
                 self.branch_status(status, 3, operation, state);
+            }
+            KernelOp::BoundsCheck {
+                dst,
+                index,
+                store,
+                capacity,
+            } => {
+                let index_value = self.use_value(*index);
+                let store = store.map_or(u64::MAX, |store| store as u64);
+                self.compile_store_check(operation, store, index_value, *capacity);
+                self.define(*dst, index_value);
+            }
+            KernelOp::StoreGet {
+                dst,
+                store,
+                index,
+                leaf,
+            } => self.compile_store_get(operation, *dst, *store, *index, *leaf),
+            KernelOp::StoreSet {
+                store,
+                index,
+                values,
+            } => self.compile_store_set(operation, *store, *index, values),
+            KernelOp::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => self.compile_seq_write(operation, *sequence, *element, values),
+            KernelOp::SeqGet {
+                dst,
+                sequence,
+                index,
+                leaf,
+            } => self.compile_seq_get(operation, *dst, *sequence, *index, *leaf),
+            KernelOp::EventLength { dst, stream } => self.compile_event_length(*dst, *stream),
+            KernelOp::EventRead {
+                dst,
+                index,
+                control,
+                leaf,
+            } => self.compile_event_read(*dst, *index, *control, *leaf),
+            KernelOp::Emit {
+                call,
+                stream,
+                values,
+            } => self.compile_emit(operation, *call, *stream, values),
+            KernelOp::EmitResult { dst, call, leaf } => {
+                self.compile_emit_result(*dst, *call, *leaf)
+            }
+            KernelOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => self.compile_schedule(operation, *call, *scheduler, *at, values),
+            KernelOp::Cancel { dst, scheduler, id } => {
+                self.compile_cancel(operation, *dst, *scheduler, *id)
+            }
+            KernelOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => self.compile_reschedule(operation, *call, *scheduler, *id, *new_at),
+            KernelOp::Find {
+                call,
+                scheduler,
+                id,
+            } => self.compile_find(operation, *call, *scheduler, *id),
+            KernelOp::Clear { dst, scheduler } => self.compile_clear(operation, *dst, *scheduler),
+            KernelOp::EventResultPayload { dst, call, leaf } => {
+                self.compile_event_result_payload(*dst, *call, *leaf)
+            }
+            KernelOp::BoundedLoop {
+                length,
+                index,
+                initial,
+                accumulators,
+                next,
+                body,
+                body_outputs,
+                control,
+                event,
+                ..
+            } => self.compile_bounded_loop(
+                operation,
+                *length,
+                *index,
+                initial,
+                accumulators,
+                next,
+                *body,
+                body_outputs,
+                *control,
+                *event,
+            ),
+            KernelOp::RuntimeMatch { arms, results } => {
+                self.compile_runtime_match(operation, arms, results)
             }
             KernelOp::SetOutput { src } => {
                 self.compile_output(operation, *src, None);
@@ -823,6 +1784,16 @@ pub(crate) fn compile_function(
             8,
             3,
         ));
+        let u64_slot = builder.func.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let bool_slot = builder.func.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            1,
+            0,
+        ));
         let mut compiler = Compiler {
             module,
             builder,
@@ -835,6 +1806,8 @@ pub(crate) fn compile_function(
             sample_rate: parameters[3],
             f32_slot,
             f64_slot,
+            u64_slot,
+            bool_slot,
         };
         compiler.compile_block(ir.entry);
         compiler.finish();

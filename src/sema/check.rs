@@ -5,19 +5,23 @@ use crate::{
     module::{ModuleGraph, ModuleId},
     source::SourceSpan,
     syntax::{
-        BinaryOp, Expr, ExprKind, FieldDecl, FieldValue, FunctionDecl, Identifier, LetDecl,
-        MatchArm, ModuleTopDecl, Pattern, PatternKind, Program, RenderDecl, TopDecl,
-        TypeAnnotation, TypeDecl, TypeDeclKind, TypeName,
+        BinaryOp, DurationUnit, EventDecl, EventDirection, Expr, ExprKind, FieldDecl, FieldValue,
+        FunctionDecl, GenericParameterKind, Identifier, LetDecl, MatchArm, ModuleTopDecl, Pattern,
+        PatternKind, Program, RenderDecl, TopDecl, TypeAnnotation, TypeArgument, TypeArgumentKind,
+        TypeDecl, TypeDeclKind, TypeName,
     },
 };
 
 use super::{
-    BindingId, EvalScalar, EvalValue, ExportedSymbol, FieldId, FunctionId, FunctionLimits,
-    PatternLimits, Scopes, SymbolStorage, Type, TypeId, TypedBinding, TypedExpr, TypedExprKind,
-    TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction, TypedMatchArm, TypedModule,
+    BindingId, ConstArgument, ContainerType, EvalScalar, EvalValue, EventField, EventType,
+    ExportedSymbol, FieldId, FunctionId, FunctionLimits, GenericArgument, InlineFunctionType,
+    InlineFunctionTypeId, LayoutContext, LayoutError, OptionType, PatternLimits, Scopes,
+    SymbolStorage, TimedField, TimedType, Type, TypeId, TypedBinding, TypedEventDecl, TypedExpr,
+    TypedExprKind, TypedFieldDecl, TypedFieldPattern, TypedFieldValue, TypedFunction,
+    TypedGenericParameter, TypedInlineParameter, TypedInlineReducer, TypedMatchArm, TypedModule,
     TypedModuleGraph, TypedModuleTopDecl, TypedParameter, TypedPattern, TypedPatternKind,
     TypedProgram, TypedRender, TypedTopDecl, TypedTypeDecl, TypedTypeDeclKind, TypedVariantDecl,
-    VariantId, builtin_by_name, resolve::Namespace,
+    VariantId, builtin_by_name, layout_of, resolve::Namespace,
 };
 
 type Constants = HashMap<BindingId, EvalValue>;
@@ -63,6 +67,7 @@ fn typed_symbols(declaration: &TypedTopDecl) -> Vec<(&Identifier, ExportedSymbol
         TypedTopDecl::Function(function) => {
             vec![(&function.name, ExportedSymbol::Function(function.id))]
         }
+        TypedTopDecl::Event(_) => Vec::new(),
         TypedTopDecl::Type(declaration) => {
             let mut symbols = vec![(&declaration.name, ExportedSymbol::Type(declaration.id))];
             if let TypedTypeDeclKind::Variant(variants) = &declaration.kind {
@@ -110,6 +115,7 @@ fn validate_exported_declarations(
                     public_types,
                 )?;
             }
+            TypedTopDecl::Event(_) => {}
             TypedTopDecl::Type(declaration) => {
                 let fields: Vec<&TypedFieldDecl> = match &declaration.kind {
                     TypedTypeDeclKind::Record(fields) => fields.iter().collect(),
@@ -133,8 +139,30 @@ fn check_public_type(
     symbols: &SymbolStorage,
     public_types: &BTreeSet<TypeId>,
 ) -> Result<(), Diagnostic> {
+    match ty {
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
+            let definition = symbols
+                .container(ty)
+                .expect("an interned container type must have a definition");
+            return check_public_type(definition.element, primary, symbols, public_types);
+        }
+        Type::Timed(id) => {
+            let definition = symbols
+                .timed(id)
+                .expect("an interned Timed type must have a definition");
+            return check_public_type(definition.payload, primary, symbols, public_types);
+        }
+        Type::Option(id) => {
+            let definition = symbols
+                .option(id)
+                .expect("an interned Option type must have a definition");
+            return check_public_type(definition.payload, primary, symbols, public_types);
+        }
+        Type::Record(_) | Type::Variant(_) => {}
+        _ => return Ok(()),
+    }
     let (Type::Record(id) | Type::Variant(id)) = ty else {
-        return Ok(());
+        unreachable!();
     };
     if public_types.contains(&id) {
         return Ok(());
@@ -179,6 +207,7 @@ pub fn check_modules(
     patterns: PatternLimits,
 ) -> Result<TypedModuleGraph, Diagnostic> {
     symbols.clear();
+    symbols.ensure_event_intrinsics(graph.entry_module().ast.span);
     let order = semantic_order(graph);
     let mut constants = HashMap::new();
     let mut functions = Vec::new();
@@ -246,9 +275,7 @@ pub fn check_modules(
                 Type::Sig => 1,
                 Type::Stereo => 2,
                 Type::Float => unreachable!("output Float receives an explicit mono lift"),
-                Type::Sig64 | Type::U64 | Type::Bool | Type::Record(_) | Type::Variant(_) => {
-                    unreachable!("non-audio output is rejected before IR lowering")
-                }
+                _ => unreachable!("non-audio output is rejected before IR lowering"),
             };
             output = Some(output_id);
             render = Some(check_render(
@@ -383,21 +410,58 @@ fn check_declarations(
                 functions.push(typed.clone());
                 typed_declarations.push(TypedTopDecl::Function(typed));
             }
+            TopDecl::Event(declaration) => {
+                if let Some(first_span) = declared_names.get(&declaration.name.name).copied() {
+                    return Err(Diagnostic::error(
+                        ErrorCode::InvalidEventDeclaration,
+                        "duplicate event stream declaration",
+                        DiagnosticLabel::new(
+                            declaration.name.span,
+                            "this event stream name is already declared",
+                        ),
+                    )
+                    .with_secondary(DiagnosticLabel::new(
+                        first_span,
+                        "the first declaration is here",
+                    )));
+                }
+                let typed = check_event_declaration(declaration, scopes, symbols, *entry)?;
+                declared_names.insert(declaration.name.name.clone(), declaration.name.span);
+                typed_declarations.push(TypedTopDecl::Event(typed));
+            }
             TopDecl::Let(declaration) => {
                 if let Some(first_span) = declared_names.get(&declaration.name.name).copied() {
                     return Err(duplicate_declaration(&declaration.name, first_span));
                 }
 
                 let mut values = HashMap::new();
-                let value = check_expression(
+                let expected = inference_expected(
                     &declaration.value,
+                    declaration.annotation.as_ref(),
                     scopes,
                     symbols,
-                    constants,
-                    functions,
-                    evaluator,
-                    &mut values,
                 )?;
+                let value = if let Some(expected) = expected {
+                    let mut context = CheckContext {
+                        scopes,
+                        symbols,
+                        constants,
+                        functions,
+                        evaluator,
+                        values: &mut values,
+                    };
+                    check_expression_expecting(&declaration.value, Some(expected), &mut context)?
+                } else {
+                    check_expression(
+                        &declaration.value,
+                        scopes,
+                        symbols,
+                        constants,
+                        functions,
+                        evaluator,
+                        &mut values,
+                    )?
+                };
                 let value =
                     apply_declaration_type(declaration, value, constants, scopes, symbols, *entry)?;
                 let constant = if value.ty == Type::U64 {
@@ -443,6 +507,66 @@ fn check_declarations(
     }
 
     Ok(typed_declarations)
+}
+
+fn check_event_declaration(
+    declaration: &EventDecl,
+    scopes: &mut Scopes,
+    symbols: &mut SymbolStorage,
+    entry: bool,
+) -> Result<TypedEventDecl, Diagnostic> {
+    if !entry && declaration.direction != EventDirection::Stream {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventDeclaration,
+            "external event streams are allowed only in the entry module",
+            DiagnosticLabel::new(
+                declaration.name.span,
+                "only `event stream` is valid in a library module",
+            ),
+        ));
+    }
+    let ty = resolve_type(&declaration.annotation, scopes, symbols)?;
+    let Type::Events(_) = ty else {
+        return Err(Diagnostic::error(
+            ErrorCode::EventDirectionMismatch,
+            "event declaration requires `Events<T, N>`",
+            DiagnosticLabel::new(
+                declaration.annotation.span,
+                "this annotation does not declare an event batch",
+            ),
+        ));
+    };
+    let definition = symbols
+        .container(ty)
+        .expect("an interned event batch must have a definition");
+    let ConstArgument::Value(capacity) = definition.capacity else {
+        return Err(invalid_capacity(declaration.annotation.span));
+    };
+    let payload = layout_of(definition.element, LayoutContext::EventPayload, symbols)
+        .map_err(|error| layout_diagnostic(declaration.annotation.span, error))?;
+    let capacity_span =
+        if let crate::syntax::TypeName::Applied { arguments, .. } = &declaration.annotation.kind {
+            arguments
+                .get(1)
+                .map_or(declaration.annotation.span, |argument| argument.span)
+        } else {
+            declaration.annotation.span
+        };
+    let live = super::batch_live_bytes(payload, capacity)
+        .map_err(|error| layout_diagnostic(capacity_span, error))?;
+    live.checked_mul(2)
+        .ok_or_else(|| layout_diagnostic(capacity_span, LayoutError::Overflow))?;
+    let binding = symbols.define(declaration.name.name.clone(), ty, declaration.name.span);
+    scopes.define_value(declaration.name.name.clone(), binding);
+    Ok(TypedEventDecl {
+        id: symbols.define_event_stream(binding, declaration.direction),
+        binding,
+        direction: declaration.direction,
+        name: declaration.name.clone(),
+        annotation: declaration.annotation.clone(),
+        ty,
+        span: declaration.span,
+    })
 }
 
 fn check_type_declaration(
@@ -587,6 +711,7 @@ pub fn check_program(
     patterns: PatternLimits,
 ) -> Result<TypedProgram, Diagnostic> {
     symbols.clear();
+    symbols.ensure_event_intrinsics(program.span);
     let mut scopes = Scopes::new();
     let mut constants = HashMap::new();
     let mut declared_names = BTreeMap::new();
@@ -624,9 +749,7 @@ pub fn check_program(
         Type::Sig => 1,
         Type::Stereo => 2,
         Type::Float => unreachable!("output Float receives an explicit mono lift"),
-        Type::Sig64 | Type::U64 | Type::Bool | Type::Record(_) | Type::Variant(_) => {
-            unreachable!("non-audio output is rejected before IR lowering")
-        }
+        _ => unreachable!("non-audio output is rejected before IR lowering"),
     };
     let render = check_render(&program.render, sample_rate, channels)?;
 
@@ -644,9 +767,13 @@ fn resolve_named_type(
     symbols: &SymbolStorage,
 ) -> Result<Type, Diagnostic> {
     let id = if identifier.namespace.is_none() {
-        scopes
-            .lookup_type(&identifier.name)
-            .ok_or_else(|| unknown_type(identifier))?
+        if let Some(id) = scopes.lookup_type(&identifier.name) {
+            id
+        } else if let Some(id) = symbols.event_intrinsic_type(&identifier.name) {
+            id
+        } else {
+            return Err(unknown_type(identifier));
+        }
     } else {
         match resolve_qualified(scopes, identifier, false)? {
             ExportedSymbol::Type(id) => id,
@@ -676,7 +803,7 @@ fn unknown_type(identifier: &Identifier) -> Diagnostic {
 fn resolve_type(
     annotation: &TypeAnnotation,
     scopes: &Scopes,
-    symbols: &SymbolStorage,
+    symbols: &mut SymbolStorage,
 ) -> Result<Type, Diagnostic> {
     match &annotation.kind {
         TypeName::Float => Ok(Type::Float),
@@ -684,9 +811,156 @@ fn resolve_type(
         TypeName::Sig64 => Ok(Type::Sig64),
         TypeName::U64 => Ok(Type::U64),
         TypeName::Bool => Ok(Type::Bool),
+        TypeName::EventId => Ok(Type::EventId),
         TypeName::Stereo => Ok(Type::Stereo),
-        TypeName::Named(identifier) => resolve_named_type(identifier, scopes, symbols),
+        TypeName::Named(identifier) => {
+            if identifier.namespace.is_none()
+                && let Some(id) = scopes.lookup_type_parameter(&identifier.name)
+            {
+                return Ok(Type::Parameter(id));
+            }
+            resolve_named_type(identifier, scopes, symbols)
+        }
+        TypeName::InlineFunction { parameters, result } => {
+            let parameters = parameters
+                .iter()
+                .map(|parameter| resolve_type(parameter, scopes, symbols))
+                .collect::<Result<Vec<_>, _>>()?;
+            let result = resolve_type(result, scopes, symbols)?;
+            Ok(Type::InlineFunction(symbols.intern_inline_function(
+                InlineFunctionType { parameters, result },
+            )))
+        }
+        TypeName::Applied { name, arguments } => {
+            if name.namespace.is_some() {
+                return Err(unsupported_layout(name.span));
+            }
+            match name.name.as_str() {
+                "Seq" | "Store" | "Events" | "Scheduler" => {
+                    if arguments.len() != 2 {
+                        return Err(type_arity_error(name.span, 2, arguments.len()));
+                    }
+                    let element = resolve_type_argument(&arguments[0], scopes, symbols)?;
+                    let capacity = resolve_const_argument(&arguments[1], scopes)?;
+                    let definition = ContainerType { element, capacity };
+                    Ok(match name.name.as_str() {
+                        "Seq" => Type::Seq(symbols.intern_sequence(definition)),
+                        "Store" => Type::Store(symbols.intern_store(definition)),
+                        "Scheduler" => Type::Scheduler(symbols.intern_scheduler(definition)),
+                        _ => Type::Events(symbols.intern_events(definition)),
+                    })
+                }
+                "Timed" | "Option" => {
+                    if arguments.len() != 1 {
+                        return Err(type_arity_error(name.span, 1, arguments.len()));
+                    }
+                    let payload = resolve_type_argument(&arguments[0], scopes, symbols)?;
+                    if name.name == "Timed" {
+                        Ok(Type::Timed(symbols.intern_timed(TimedType { payload })))
+                    } else {
+                        Ok(Type::Option(symbols.intern_option(OptionType { payload })))
+                    }
+                }
+                _ => Err(unsupported_layout(name.span)),
+            }
+        }
     }
+}
+
+fn resolve_type_argument(
+    argument: &TypeArgument,
+    scopes: &Scopes,
+    symbols: &mut SymbolStorage,
+) -> Result<Type, Diagnostic> {
+    let TypeArgumentKind::Type(annotation) = &argument.kind else {
+        return Err(unsupported_layout(argument.span));
+    };
+    resolve_type(annotation, scopes, symbols)
+}
+
+fn resolve_const_argument(
+    argument: &TypeArgument,
+    scopes: &Scopes,
+) -> Result<ConstArgument, Diagnostic> {
+    match &argument.kind {
+        TypeArgumentKind::Type(TypeAnnotation {
+            kind: TypeName::Named(identifier),
+            ..
+        }) if identifier.namespace.is_none() => scopes
+            .lookup_const_parameter(&identifier.name)
+            .map(ConstArgument::Parameter)
+            .ok_or_else(|| invalid_capacity(argument.span)),
+        TypeArgumentKind::Value(expression) => match &expression.kind {
+            ExprKind::U64(value) => Ok(ConstArgument::Value(*value)),
+            ExprKind::Number(value)
+                if value.is_finite()
+                    && *value >= 0.0
+                    && value.fract() == 0.0
+                    && *value < 18_446_744_073_709_551_616.0 =>
+            {
+                Ok(ConstArgument::Value(*value as u64))
+            }
+            ExprKind::Unary { operand, .. } => match &operand.kind {
+                ExprKind::Number(value) if *value == 0.0 => Ok(ConstArgument::Value(0)),
+                _ => Err(invalid_capacity(argument.span)),
+            },
+            ExprKind::Identifier(identifier) if identifier.namespace.is_none() => scopes
+                .lookup_const_parameter(&identifier.name)
+                .map(ConstArgument::Parameter)
+                .ok_or_else(|| invalid_capacity(argument.span)),
+            _ => Err(invalid_capacity(argument.span)),
+        },
+        _ => Err(invalid_capacity(argument.span)),
+    }
+}
+
+fn type_arity_error(span: SourceSpan, expected: usize, found: usize) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::TypeMismatch,
+        "invalid generic type argument count",
+        DiagnosticLabel::new(
+            span,
+            format!("expected {expected} arguments, found {found}"),
+        ),
+    )
+}
+
+fn unsupported_layout(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::UnsupportedLayout,
+        "unsupported runtime value layout",
+        DiagnosticLabel::new(
+            span,
+            "this type is not valid in the bounded runtime value layout",
+        ),
+    )
+}
+
+fn invalid_capacity(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::InvalidCapacity,
+        "invalid static bounded capacity",
+        DiagnosticLabel::new(span, "expected a nonnegative static U64 capacity"),
+    )
+}
+
+fn layout_diagnostic(span: SourceSpan, error: LayoutError) -> Diagnostic {
+    let (code, message) = match error {
+        LayoutError::Overflow | LayoutError::InvalidAlignment => (
+            ErrorCode::InvalidCapacity,
+            "bounded value layout size overflow",
+        ),
+        LayoutError::Recursive => (
+            ErrorCode::InvalidEventUsage,
+            "recursive runtime value layout",
+        ),
+        LayoutError::Unresolved => (ErrorCode::TypeMismatch, "unresolved generic runtime layout"),
+        LayoutError::Unsupported => (
+            ErrorCode::UnsupportedLayout,
+            "unsupported runtime value layout",
+        ),
+    };
+    Diagnostic::error(code, message, DiagnosticLabel::new(span, message))
 }
 
 fn check_function(
@@ -697,9 +971,43 @@ fn check_function(
     functions: &[TypedFunction],
     evaluator: &mut ExpansionEvaluator,
 ) -> Result<TypedFunction, Diagnostic> {
+    let previous_store_initial_policy = evaluator.allow_unknown_store_initial;
+    evaluator.allow_unknown_store_initial |= !function.generic_parameters.is_empty();
     scopes.push_scope();
 
     let result = (|| {
+        let mut generic_parameters = Vec::with_capacity(function.generic_parameters.len());
+        let mut generic_names = BTreeMap::new();
+        for parameter in &function.generic_parameters {
+            if let Some(first_span) =
+                generic_names.insert(parameter.name.name.clone(), parameter.name.span)
+            {
+                return Err(duplicate_declaration(&parameter.name, first_span));
+            }
+            match &parameter.kind {
+                GenericParameterKind::Type => {
+                    let id = symbols.define_type_parameter();
+                    scopes.define_type_parameter(parameter.name.name.clone(), id);
+                    generic_parameters.push(TypedGenericParameter::Type {
+                        id,
+                        name: parameter.name.clone(),
+                        span: parameter.span,
+                    });
+                }
+                GenericParameterKind::Const(annotation) => {
+                    if resolve_type(annotation, scopes, symbols)? != Type::U64 {
+                        return Err(type_mismatch(annotation.span, Type::U64, Type::Float, None));
+                    }
+                    let id = symbols.define_const_parameter();
+                    scopes.define_const_parameter(parameter.name.name.clone(), id);
+                    generic_parameters.push(TypedGenericParameter::Const {
+                        id,
+                        name: parameter.name.clone(),
+                        span: parameter.span,
+                    });
+                }
+            }
+        }
         let mut parameters = Vec::with_capacity(function.parameters.len());
         let mut parameter_types = Vec::with_capacity(function.parameters.len());
 
@@ -733,14 +1041,30 @@ fn check_function(
                 .ty;
             let value = match ty {
                 Type::Float => Some(EvalValue::unknown_float()),
-                Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
+                Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::EventId | Type::Stereo => {
                     Some(EvalValue::runtime())
                 }
-                Type::Record(_) | Type::Variant(_) => None,
+                Type::Record(_)
+                | Type::Variant(_)
+                | Type::Parameter(_)
+                | Type::InlineFunction(_)
+                | Type::Seq(_)
+                | Type::Store(_)
+                | Type::Events(_)
+                | Type::Scheduler(_)
+                | Type::Event(_)
+                | Type::Timed(_)
+                | Type::Option(_)
+                | Type::Unit => None,
             };
             generic_values.insert(parameter.id, value);
         }
 
+        let expected_result = if generic_parameters.is_empty() {
+            None
+        } else {
+            Some(resolve_type(&function.result, scopes, symbols)?)
+        };
         let body = {
             let mut context = CheckContext {
                 scopes,
@@ -751,8 +1075,15 @@ fn check_function(
                 values: &mut generic_values,
             };
             match &function.body.kind {
-                ExprKind::Block { bindings, result } => {
-                    check_block_contents(&function.body, bindings, result, &mut context)?
+                ExprKind::Block { bindings, result } => check_block_contents_expecting(
+                    &function.body,
+                    bindings,
+                    result,
+                    expected_result,
+                    &mut context,
+                )?,
+                _ if expected_result.is_some() => {
+                    check_expression_expecting(&function.body, expected_result, &mut context)?
                 }
                 _ => check_expression(
                     &function.body,
@@ -766,6 +1097,13 @@ fn check_function(
             }
         };
         let result_type = resolve_type(&function.result, scopes, symbols)?;
+        if matches!(result_type, Type::InlineFunction(_)) {
+            return Err(Diagnostic::error(
+                ErrorCode::InvalidEventUsage,
+                "inline-only functions cannot be returned as values",
+                DiagnosticLabel::new(function.result.span, "this result type cannot escape"),
+            ));
+        }
         let body = coerce_to_type(body, result_type, Some(function.result.span), constants)?;
 
         evaluator.evaluate(&body, constants, functions, &mut generic_values)?;
@@ -774,8 +1112,9 @@ fn check_function(
             .iter()
             .map(|parameter| parameter.annotation.span)
             .collect();
-        let id = symbols.define_function(
+        let id = symbols.define_function_with_generics(
             function.name.name.clone(),
+            generic_parameters.clone(),
             parameter_types,
             parameter_spans,
             body.ty,
@@ -785,6 +1124,7 @@ fn check_function(
         Ok(TypedFunction {
             id,
             name: function.name.clone(),
+            generic_parameters,
             parameters,
             result: function.result.clone(),
             body,
@@ -793,6 +1133,7 @@ fn check_function(
     })();
 
     scopes.pop_scope();
+    evaluator.allow_unknown_store_initial = previous_store_initial_policy;
     result
 }
 
@@ -854,15 +1195,25 @@ fn check_block_bindings(
             return Err(duplicate_declaration(&binding.name, first.span));
         }
 
-        let value = check_expression(
+        let expected = inference_expected(
             &binding.value,
+            binding.annotation.as_ref(),
             context.scopes,
             context.symbols,
-            context.constants,
-            context.functions,
-            context.evaluator,
-            context.values,
         )?;
+        let value = if let Some(expected) = expected {
+            check_expression_expecting(&binding.value, Some(expected), context)?
+        } else {
+            check_expression(
+                &binding.value,
+                context.scopes,
+                context.symbols,
+                context.constants,
+                context.functions,
+                context.evaluator,
+                context.values,
+            )?
+        };
         let value = apply_local_annotation(
             binding,
             value,
@@ -871,7 +1222,12 @@ fn check_block_bindings(
             context.symbols,
         )?;
         let constant = match value.ty {
-            Type::Float | Type::Record(_) | Type::Variant(_) => evaluate_during_check(
+            Type::Float
+            | Type::Record(_)
+            | Type::Variant(_)
+            | Type::Seq(_)
+            | Type::Timed(_)
+            | Type::Option(_) => evaluate_during_check(
                 &value,
                 context.constants,
                 context.functions,
@@ -885,7 +1241,8 @@ fn check_block_bindings(
                 context.evaluator,
                 context.values,
             )?,
-            Type::Sig | Type::Sig64 | Type::Bool | Type::Stereo => Some(EvalValue::runtime()),
+            Type::Parameter(_) => None,
+            _ => Some(EvalValue::runtime()),
         };
         let id = context
             .symbols
@@ -911,16 +1268,30 @@ fn check_block_contents(
     result: &Expr,
     context: &mut CheckContext<'_>,
 ) -> Result<TypedExpr, Diagnostic> {
+    check_block_contents_expecting(expression, bindings, result, None, context)
+}
+
+fn check_block_contents_expecting(
+    expression: &Expr,
+    bindings: &[LetDecl],
+    result: &Expr,
+    expected: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
     let typed_bindings = check_block_bindings(bindings, context)?;
-    let typed_result = check_expression(
-        result,
-        context.scopes,
-        context.symbols,
-        context.constants,
-        context.functions,
-        context.evaluator,
-        context.values,
-    )?;
+    let typed_result = if let Some(expected) = expected {
+        check_expression_expecting(result, Some(expected), context)?
+    } else {
+        check_expression(
+            result,
+            context.scopes,
+            context.symbols,
+            context.constants,
+            context.functions,
+            context.evaluator,
+            context.values,
+        )?
+    };
     let ty = typed_result.ty;
 
     Ok(TypedExpr {
@@ -933,12 +1304,64 @@ fn check_block_contents(
     })
 }
 
+fn inference_expected(
+    expression: &Expr,
+    annotation: Option<&TypeAnnotation>,
+    scopes: &Scopes,
+    symbols: &mut SymbolStorage,
+) -> Result<Option<Type>, Diagnostic> {
+    let Some(annotation) = annotation else {
+        return Ok(None);
+    };
+    let generic_call = match &expression.kind {
+        ExprKind::Sequence(_) | ExprKind::GenericCall { .. } | ExprKind::Match { .. } => true,
+        ExprKind::Identifier(identifier) if identifier.name == "None" => true,
+        ExprKind::Call { callee, .. }
+            if matches!(
+                callee.name.as_str(),
+                "Some" | "at" | "store_from_seq" | "fold_seq" | "fold_events"
+            ) =>
+        {
+            true
+        }
+        ExprKind::Call { callee, .. } => {
+            let function = if callee.namespace.is_some() {
+                let alias = callee
+                    .namespace
+                    .as_deref()
+                    .expect("qualified callee has a namespace");
+                scopes
+                    .lookup_namespace(&alias.name)
+                    .and_then(|namespace| namespace.exported.get(&callee.name))
+                    .and_then(|symbol| match symbol {
+                        ExportedSymbol::Function(id) => Some(*id),
+                        _ => None,
+                    })
+            } else {
+                scopes.lookup_function(&callee.name)
+            };
+            function.is_some_and(|function| {
+                !symbols
+                    .get_function(function)
+                    .expect("resolved function")
+                    .generic_parameters
+                    .is_empty()
+            })
+        }
+        _ => false,
+    };
+    if !generic_call {
+        return Ok(None);
+    }
+    resolve_type(annotation, scopes, symbols).map(Some)
+}
+
 fn apply_local_annotation(
     binding: &LetDecl,
     value: TypedExpr,
     constants: &Constants,
     scopes: &Scopes,
-    symbols: &SymbolStorage,
+    symbols: &mut SymbolStorage,
 ) -> Result<TypedExpr, Diagnostic> {
     let Some(annotation) = &binding.annotation else {
         return Ok(value);
@@ -998,11 +1421,13 @@ fn resolve_qualified(
     ))
 }
 
-fn check_function_call(
+fn check_function_call_with_generics(
     expression: &Expr,
     callee: &Identifier,
+    explicit_generics: &[TypeArgument],
     arguments: &[Expr],
     function: FunctionId,
+    expected_result: Option<Type>,
     context: &mut CheckContext<'_>,
 ) -> Result<TypedExpr, Diagnostic> {
     let definition = context
@@ -1012,7 +1437,6 @@ fn check_function_call(
         .clone();
     let expected = definition.parameter_types.len();
     let found = arguments.len();
-
     if found != expected {
         let expected_noun = if expected == 1 {
             "argument"
@@ -1020,7 +1444,6 @@ fn check_function_call(
             "arguments"
         };
         let found_noun = if found == 1 { "argument" } else { "arguments" };
-
         return Err(Diagnostic::error(
             ErrorCode::InvalidArity,
             format!("invalid argument count in call to `{}`", callee.name),
@@ -1030,14 +1453,564 @@ fn check_function_call(
             ),
         ));
     }
+    if !explicit_generics.is_empty()
+        && explicit_generics.len() != definition.generic_parameters.len()
+    {
+        return Err(generic_inference_error(callee.span));
+    }
+    if definition.generic_parameters.is_empty() && !explicit_generics.is_empty() {
+        return Err(generic_inference_error(callee.span));
+    }
 
+    let mut type_arguments = BTreeMap::new();
+    let mut const_arguments = BTreeMap::new();
+    if !explicit_generics.is_empty() {
+        for (parameter, argument) in definition.generic_parameters.iter().zip(explicit_generics) {
+            match parameter {
+                TypedGenericParameter::Type { id, .. } => {
+                    let TypeArgumentKind::Type(annotation) = &argument.kind else {
+                        return Err(generic_inference_error(argument.span));
+                    };
+                    let ty = resolve_type(annotation, context.scopes, context.symbols)?;
+                    type_arguments.insert(*id, ty);
+                }
+                TypedGenericParameter::Const { id, .. } => {
+                    let capacity = resolve_const_argument(argument, context.scopes)?;
+                    const_arguments.insert(*id, capacity);
+                }
+            }
+        }
+    }
+
+    if !definition.generic_parameters.is_empty()
+        && let Some(expected_result) = expected_result
+    {
+        unify_types(
+            definition.result,
+            expected_result,
+            &mut type_arguments,
+            &mut const_arguments,
+            context.symbols,
+        )
+        .map_err(|_| generic_inference_error(expression.span))?;
+    }
+
+    let mut typed_arguments: Vec<Option<TypedExpr>> = vec![None; arguments.len()];
+    let mut deferred = Vec::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        let instantiated = instantiate_type(
+            definition.parameter_types[index],
+            &type_arguments,
+            &const_arguments,
+            context.symbols,
+        );
+        if matches!(argument.kind, ExprKind::InlineFunction { .. })
+            && let Type::InlineFunction(id) = instantiated
+        {
+            let unresolved_parameter = context.symbols.inline_function(id).is_some_and(|inline| {
+                inline
+                    .parameters
+                    .iter()
+                    .any(|ty| !type_is_fully_instantiated(*ty, context.symbols))
+            });
+            if unresolved_parameter {
+                deferred.push(index);
+            }
+        }
+    }
+    for pass in 0..2 {
+        let indices: Vec<usize> = if pass == 0 {
+            (0..arguments.len())
+                .filter(|index| !deferred.contains(index))
+                .collect()
+        } else {
+            deferred.clone()
+        };
+        for index in indices {
+            let argument = &arguments[index];
+            let expected_type = definition.parameter_types[index];
+            let parameter_span = definition.parameter_spans[index];
+            let instantiated = instantiate_type(
+                expected_type,
+                &type_arguments,
+                &const_arguments,
+                context.symbols,
+            );
+            let argument = if let Type::InlineFunction(id) = instantiated
+                && matches!(argument.kind, ExprKind::InlineFunction { .. })
+            {
+                check_inline_mapper_argument(argument, id, context)?
+            } else {
+                check_expression_expecting(argument, Some(instantiated), context)?
+            };
+            let argument = if type_is_fully_instantiated(instantiated, context.symbols) {
+                coerce_to_type(
+                    argument,
+                    instantiated,
+                    Some(parameter_span),
+                    context.constants,
+                )?
+            } else {
+                argument
+            };
+            unify_types(
+                expected_type,
+                argument.ty,
+                &mut type_arguments,
+                &mut const_arguments,
+                context.symbols,
+            )
+            .map_err(|_| {
+                type_mismatch(
+                    argument.span,
+                    instantiated,
+                    argument.ty,
+                    Some(parameter_span),
+                )
+            })?;
+            typed_arguments[index] = Some(argument);
+        }
+    }
+    let typed_arguments = typed_arguments.into_iter().flatten().collect::<Vec<_>>();
+    if !definition.generic_parameters.is_empty()
+        && let Some(expected_result) = expected_result
+    {
+        unify_types(
+            definition.result,
+            expected_result,
+            &mut type_arguments,
+            &mut const_arguments,
+            context.symbols,
+        )
+        .map_err(|_| generic_inference_error(expression.span))?;
+    }
+
+    let mut generic_arguments = Vec::with_capacity(definition.generic_parameters.len());
+    for parameter in &definition.generic_parameters {
+        match parameter {
+            TypedGenericParameter::Type { id, .. } => {
+                let ty = type_arguments
+                    .get(id)
+                    .copied()
+                    .ok_or_else(|| generic_inference_error(callee.span))?;
+                generic_arguments.push(GenericArgument::Type(ty));
+            }
+            TypedGenericParameter::Const { id, .. } => {
+                let capacity = const_arguments
+                    .get(id)
+                    .copied()
+                    .ok_or_else(|| generic_inference_error(callee.span))?;
+                generic_arguments.push(GenericArgument::Const(capacity));
+            }
+        }
+    }
+    let result = instantiate_type(
+        definition.result,
+        &type_arguments,
+        &const_arguments,
+        context.symbols,
+    );
+    let kind = if generic_arguments.is_empty() {
+        TypedExprKind::FunctionCall {
+            function,
+            callee: callee.clone(),
+            arguments: typed_arguments,
+        }
+    } else {
+        TypedExprKind::GenericFunctionCall {
+            function,
+            callee: callee.clone(),
+            generic_arguments,
+            arguments: typed_arguments,
+        }
+    };
+    Ok(TypedExpr {
+        kind,
+        ty: result,
+        span: expression.span,
+    })
+}
+
+fn generic_inference_error(span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::TypeMismatch,
+        "cannot infer a complete generic argument list",
+        DiagnosticLabel::new(
+            span,
+            "provide all type and const arguments or enough typed values",
+        ),
+    )
+}
+
+fn type_is_fully_instantiated(ty: Type, symbols: &SymbolStorage) -> bool {
+    match ty {
+        Type::Parameter(_) => false,
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
+            let definition = symbols.container(ty).expect("interned container");
+            !matches!(definition.capacity, ConstArgument::Parameter(_))
+                && type_is_fully_instantiated(definition.element, symbols)
+        }
+        Type::Timed(id) => {
+            type_is_fully_instantiated(symbols.timed(id).expect("interned Timed").payload, symbols)
+        }
+        Type::Event(id) => {
+            type_is_fully_instantiated(symbols.event(id).expect("interned Event").payload, symbols)
+        }
+        Type::Option(id) => type_is_fully_instantiated(
+            symbols.option(id).expect("interned Option").payload,
+            symbols,
+        ),
+        Type::InlineFunction(id) => {
+            let definition = symbols
+                .inline_function(id)
+                .expect("interned inline function");
+            definition
+                .parameters
+                .iter()
+                .all(|parameter| type_is_fully_instantiated(*parameter, symbols))
+                && type_is_fully_instantiated(definition.result, symbols)
+        }
+        _ => true,
+    }
+}
+
+fn instantiate_type(
+    ty: Type,
+    type_arguments: &BTreeMap<super::TypeParameterId, Type>,
+    const_arguments: &BTreeMap<super::ConstParameterId, ConstArgument>,
+    symbols: &mut SymbolStorage,
+) -> Type {
+    match ty {
+        Type::Parameter(id) => type_arguments.get(&id).copied().unwrap_or(ty),
+        Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_) => {
+            let definition = symbols
+                .container(ty)
+                .expect("an interned container must have a definition");
+            let definition = ContainerType {
+                element: instantiate_type(
+                    definition.element,
+                    type_arguments,
+                    const_arguments,
+                    symbols,
+                ),
+                capacity: instantiate_const(definition.capacity, const_arguments),
+            };
+            match ty {
+                Type::Seq(_) => Type::Seq(symbols.intern_sequence(definition)),
+                Type::Store(_) => Type::Store(symbols.intern_store(definition)),
+                Type::Events(_) => Type::Events(symbols.intern_events(definition)),
+                Type::Scheduler(_) => Type::Scheduler(symbols.intern_scheduler(definition)),
+                _ => unreachable!(),
+            }
+        }
+        Type::Timed(id) => {
+            let definition = symbols.timed(id).expect("an interned Timed must exist");
+            let payload =
+                instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
+            Type::Timed(symbols.intern_timed(TimedType { payload }))
+        }
+        Type::Event(id) => {
+            let definition = symbols.event(id).expect("an interned Event must exist");
+            let payload =
+                instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
+            Type::Event(symbols.intern_event(EventType { payload }))
+        }
+        Type::Option(id) => {
+            let definition = symbols.option(id).expect("an interned Option must exist");
+            let payload =
+                instantiate_type(definition.payload, type_arguments, const_arguments, symbols);
+            Type::Option(symbols.intern_option(OptionType { payload }))
+        }
+        Type::InlineFunction(id) => {
+            let definition = symbols
+                .inline_function(id)
+                .expect("an interned inline function must exist")
+                .clone();
+            let parameters = definition
+                .parameters
+                .into_iter()
+                .map(|parameter| {
+                    instantiate_type(parameter, type_arguments, const_arguments, symbols)
+                })
+                .collect();
+            let result =
+                instantiate_type(definition.result, type_arguments, const_arguments, symbols);
+            Type::InlineFunction(
+                symbols.intern_inline_function(InlineFunctionType { parameters, result }),
+            )
+        }
+        _ => ty,
+    }
+}
+
+fn instantiate_const(
+    capacity: ConstArgument,
+    arguments: &BTreeMap<super::ConstParameterId, ConstArgument>,
+) -> ConstArgument {
+    match capacity {
+        ConstArgument::Parameter(id) => arguments.get(&id).copied().unwrap_or(capacity),
+        ConstArgument::Value(_) => capacity,
+    }
+}
+
+fn unify_types(
+    expected: Type,
+    actual: Type,
+    type_arguments: &mut BTreeMap<super::TypeParameterId, Type>,
+    const_arguments: &mut BTreeMap<super::ConstParameterId, ConstArgument>,
+    symbols: &mut SymbolStorage,
+) -> Result<(), ()> {
+    if let Type::Parameter(id) = expected {
+        if actual == expected {
+            return Ok(());
+        }
+        if let Some(bound) = type_arguments.get(&id).copied() {
+            return unify_types(bound, actual, type_arguments, const_arguments, symbols);
+        }
+        type_arguments.insert(id, actual);
+        return Ok(());
+    }
+    match (expected, actual) {
+        (
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+        ) if std::mem::discriminant(&expected) == std::mem::discriminant(&actual) => {
+            let left = symbols.container(expected).ok_or(())?;
+            let right = symbols.container(actual).ok_or(())?;
+            unify_types(
+                left.element,
+                right.element,
+                type_arguments,
+                const_arguments,
+                symbols,
+            )?;
+            unify_const(left.capacity, right.capacity, const_arguments)
+        }
+        (Type::Timed(left), Type::Timed(right)) => {
+            let left = symbols.timed(left).ok_or(())?.payload;
+            let right = symbols.timed(right).ok_or(())?.payload;
+            unify_types(left, right, type_arguments, const_arguments, symbols)
+        }
+        (Type::Event(left), Type::Event(right)) => {
+            let left = symbols.event(left).ok_or(())?.payload;
+            let right = symbols.event(right).ok_or(())?.payload;
+            unify_types(left, right, type_arguments, const_arguments, symbols)
+        }
+        (Type::Option(left), Type::Option(right)) => {
+            let left = symbols.option(left).ok_or(())?.payload;
+            let right = symbols.option(right).ok_or(())?.payload;
+            unify_types(left, right, type_arguments, const_arguments, symbols)
+        }
+        (Type::InlineFunction(left), Type::InlineFunction(right)) => {
+            let left = symbols.inline_function(left).ok_or(())?.clone();
+            let right = symbols.inline_function(right).ok_or(())?.clone();
+            if left.parameters.len() != right.parameters.len() {
+                return Err(());
+            }
+            for (left, right) in left.parameters.into_iter().zip(right.parameters) {
+                unify_types(left, right, type_arguments, const_arguments, symbols)?;
+            }
+            unify_types(
+                left.result,
+                right.result,
+                type_arguments,
+                const_arguments,
+                symbols,
+            )
+        }
+        _ if expected == actual => Ok(()),
+        _ => Err(()),
+    }
+}
+
+fn unify_const(
+    expected: ConstArgument,
+    actual: ConstArgument,
+    arguments: &mut BTreeMap<super::ConstParameterId, ConstArgument>,
+) -> Result<(), ()> {
+    if let ConstArgument::Parameter(id) = expected {
+        if let Some(bound) = arguments.get(&id).copied() {
+            return if bound == actual { Ok(()) } else { Err(()) };
+        }
+        arguments.insert(id, actual);
+        return Ok(());
+    }
+    if expected == actual { Ok(()) } else { Err(()) }
+}
+
+fn check_call_expression(
+    expression: &Expr,
+    callee: &Identifier,
+    generic_arguments: &[TypeArgument],
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    if callee.namespace.is_none()
+        && generic_arguments.is_empty()
+        && let Some(binding) = context.scopes.lookup_value(&callee.name)
+        && let Some(Type::InlineFunction(id)) = context.symbols.get(binding).map(|symbol| symbol.ty)
+    {
+        let definition = context
+            .symbols
+            .inline_function(id)
+            .expect("interned inline function")
+            .clone();
+        if arguments.len() != definition.parameters.len() {
+            return Err(Diagnostic::error(
+                ErrorCode::InvalidArity,
+                format!("invalid argument count in call to `{}`", callee.name),
+                DiagnosticLabel::new(callee.span, "inline function arity does not match"),
+            ));
+        }
+        let mut typed_arguments = Vec::with_capacity(arguments.len());
+        for (argument, expected) in arguments.iter().zip(&definition.parameters) {
+            let argument = check_expression_expecting(argument, Some(*expected), context)?;
+            typed_arguments.push(coerce_to_type(
+                argument,
+                *expected,
+                Some(callee.span),
+                context.constants,
+            )?);
+        }
+        return Ok(TypedExpr {
+            kind: TypedExprKind::InlineFunctionCall {
+                function: binding,
+                callee: callee.clone(),
+                arguments: typed_arguments,
+            },
+            ty: definition.result,
+            span: expression.span,
+        });
+    }
+    if callee.namespace.is_none() && callee.name == "Some" {
+        if !generic_arguments.is_empty() || arguments.len() != 1 {
+            return Err(generic_inference_error(expression.span));
+        }
+        let expected_payload = match expected_result {
+            Some(Type::Option(id)) => {
+                Some(context.symbols.option(id).expect("interned Option").payload)
+            }
+            Some(_) => return Err(generic_inference_error(expression.span)),
+            None => None,
+        };
+        let payload = check_expression_expecting(&arguments[0], expected_payload, context)?;
+        if let Some(expected_payload) = expected_payload {
+            let payload = coerce_to_type(payload, expected_payload, None, context.constants)?;
+            let ty = Type::Option(context.symbols.intern_option(OptionType {
+                payload: expected_payload,
+            }));
+            validate_runtime_layout(
+                expected_payload,
+                LayoutContext::RuntimeValue,
+                arguments[0].span,
+                context.symbols,
+            )?;
+            return Ok(TypedExpr {
+                kind: TypedExprKind::OptionSome(Box::new(payload)),
+                ty,
+                span: expression.span,
+            });
+        }
+        let ty = Type::Option(context.symbols.intern_option(OptionType {
+            payload: payload.ty,
+        }));
+        validate_runtime_layout(
+            payload.ty,
+            LayoutContext::RuntimeValue,
+            arguments[0].span,
+            context.symbols,
+        )?;
+        return Ok(TypedExpr {
+            kind: TypedExprKind::OptionSome(Box::new(payload)),
+            ty,
+            span: expression.span,
+        });
+    }
+    let function = if callee.namespace.is_some() {
+        match resolve_qualified(context.scopes, callee, true)? {
+            ExportedSymbol::Function(function) => Some(function),
+            ExportedSymbol::Value(_) => {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnknownFunction,
+                    format!("`{}` is a value, not a function", callee.name),
+                    DiagnosticLabel::new(callee.span, "a module value cannot be used as a callee"),
+                ));
+            }
+            ExportedSymbol::Type(_) | ExportedSymbol::Variant(_) => {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnknownFunction,
+                    format!("`{}` is not a function", callee.name),
+                    DiagnosticLabel::new(
+                        callee.span,
+                        "a type or variant constructor cannot be called as a function",
+                    ),
+                ));
+            }
+        }
+    } else {
+        context.scopes.lookup_function(&callee.name)
+    };
+    if let Some(function) = function {
+        return check_function_call_with_generics(
+            expression,
+            callee,
+            generic_arguments,
+            arguments,
+            function,
+            expected_result,
+            context,
+        );
+    }
+    if callee.namespace.is_some() {
+        return Err(Diagnostic::error(
+            ErrorCode::UnknownFunction,
+            format!("unknown function `{}`", callee.name),
+            DiagnosticLabel::new(callee.span, "this callee is not a function"),
+        ));
+    }
+    let Some(builtin) = builtin_by_name(&callee.name) else {
+        return Err(Diagnostic::error(
+            ErrorCode::UnknownFunction,
+            format!("unknown function `{}`", callee.name),
+            DiagnosticLabel::new(callee.span, "this callee is not a builtin function"),
+        ));
+    };
+    if builtin.id == super::BuiltinId::SCHEDULER {
+        return check_scheduler_constructor(
+            expression,
+            generic_arguments,
+            arguments,
+            expected_result,
+            context,
+        );
+    }
+    if !generic_arguments.is_empty() {
+        return Err(generic_inference_error(callee.span));
+    }
+    if builtin.generic {
+        return check_bounded_builtin(expression, builtin.id, arguments, expected_result, context);
+    }
+    if arguments.len() != builtin.signature.parameters.len() {
+        let expected = builtin.signature.parameters.len();
+        let found = arguments.len();
+        let expected_noun = if expected == 1 {
+            "argument"
+        } else {
+            "arguments"
+        };
+        let found_noun = if found == 1 { "argument" } else { "arguments" };
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidArity,
+            format!("invalid argument count in call to `{}`", callee.name),
+            DiagnosticLabel::new(
+                callee.span,
+                format!("expected {expected} {expected_noun}, found {found} {found_noun}"),
+            ),
+        ));
+    }
     let mut typed_arguments = Vec::with_capacity(arguments.len());
-    for (argument, (expected_type, parameter_span)) in arguments.iter().zip(
-        definition
-            .parameter_types
-            .iter()
-            .zip(&definition.parameter_spans),
-    ) {
+    for (argument, expected) in arguments.iter().zip(builtin.signature.parameters.iter()) {
         let argument = check_expression(
             argument,
             context.scopes,
@@ -1049,21 +2022,1078 @@ fn check_function_call(
         )?;
         typed_arguments.push(coerce_to_type(
             argument,
-            *expected_type,
-            Some(*parameter_span),
+            *expected,
+            None,
             context.constants,
         )?);
     }
-
     Ok(TypedExpr {
-        kind: TypedExprKind::FunctionCall {
-            function,
+        kind: TypedExprKind::BuiltinCall {
+            builtin: builtin.id,
             callee: callee.clone(),
             arguments: typed_arguments,
         },
-        ty: definition.result,
+        ty: builtin.signature.result,
         span: expression.span,
     })
+}
+
+fn check_expression_expecting(
+    expression: &Expr,
+    expected: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    match &expression.kind {
+        ExprKind::InlineFunction { .. } if matches!(expected, Some(Type::InlineFunction(_))) => {
+            let Some(Type::InlineFunction(id)) = expected else {
+                unreachable!("inline function expectation was matched")
+            };
+            let definition = context
+                .symbols
+                .inline_function(id)
+                .expect("interned inline function")
+                .clone();
+            let reducer = check_inline_reducer(
+                expression,
+                &definition.parameters,
+                Some(definition.result),
+                context,
+            )?;
+            Ok(TypedExpr {
+                kind: TypedExprKind::InlineFunction(reducer),
+                ty: Type::InlineFunction(id),
+                span: expression.span,
+            })
+        }
+        ExprKind::Identifier(identifier)
+            if identifier.namespace.is_none() && identifier.name == "None" =>
+        {
+            let Some(Type::Option(id)) = expected else {
+                return Err(generic_inference_error(expression.span));
+            };
+            let payload = context.symbols.option(id).expect("interned Option").payload;
+            validate_runtime_layout(
+                payload,
+                LayoutContext::RuntimeValue,
+                identifier.span,
+                context.symbols,
+            )?;
+            Ok(TypedExpr {
+                kind: TypedExprKind::OptionNone,
+                ty: Type::Option(id),
+                span: expression.span,
+            })
+        }
+        ExprKind::Sequence(elements) => check_sequence(expression, elements, expected, context),
+        ExprKind::Match { scrutinee, arms } => {
+            let mut match_context = CheckContext {
+                scopes: context.scopes,
+                symbols: context.symbols,
+                constants: context.constants,
+                functions: context.functions,
+                evaluator: context.evaluator,
+                values: context.values,
+            };
+            check_match(expression, scrutinee, arms, expected, &mut match_context)
+        }
+        ExprKind::Call { callee, arguments } => {
+            check_call_expression(expression, callee, &[], arguments, expected, context)
+        }
+        ExprKind::GenericCall {
+            callee,
+            generic_arguments,
+            arguments,
+        } => check_call_expression(
+            expression,
+            callee,
+            generic_arguments,
+            arguments,
+            expected,
+            context,
+        ),
+        _ => check_expression(
+            expression,
+            context.scopes,
+            context.symbols,
+            context.constants,
+            context.functions,
+            context.evaluator,
+            context.values,
+        ),
+    }
+}
+
+fn check_sequence(
+    expression: &Expr,
+    elements: &[Expr],
+    expected: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let (expected_element, expected_capacity) = match expected {
+        Some(Type::Seq(_)) => {
+            let definition = context
+                .symbols
+                .container(expected.expect("sequence type was matched"))
+                .expect("an interned sequence must have a definition");
+            (Some(definition.element), Some(definition.capacity))
+        }
+        Some(_) => return Err(unsupported_layout(expression.span)),
+        None => (None, None),
+    };
+    if elements.is_empty() && expected_element.is_none() {
+        return Err(generic_inference_error(expression.span));
+    }
+
+    let mut typed = Vec::with_capacity(elements.len());
+    if let Some(element_type) = expected_element {
+        for element in elements {
+            let value = check_expression_expecting(element, Some(element_type), context)?;
+            if matches!(element_type, Type::Parameter(_)) {
+                typed.push(value);
+            } else {
+                typed.push(coerce_to_type(
+                    value,
+                    element_type,
+                    None,
+                    context.constants,
+                )?);
+            }
+        }
+        if matches!(element_type, Type::Parameter(_)) && !typed.is_empty() {
+            let common = common_sequence_type(&typed, context.symbols)
+                .ok_or_else(|| generic_inference_error(expression.span))?;
+            for value in &mut typed {
+                *value = coerce_to_type(value.clone(), common, None, context.constants)?;
+            }
+        }
+    } else {
+        for element in elements {
+            typed.push(check_expression_expecting(element, None, context)?);
+        }
+        let element_type = common_sequence_type(&typed, context.symbols)
+            .ok_or_else(|| type_mismatch(expression.span, typed[0].ty, typed[0].ty, None))?;
+        for value in &mut typed {
+            let replacement = coerce_to_type(value.clone(), element_type, None, context.constants)?;
+            *value = replacement;
+        }
+    }
+    let element_type = typed
+        .first()
+        .map(|value| value.ty)
+        .or(expected_element)
+        .expect("a nonempty sequence or an explicit element type is required");
+    let capacity = elements.len() as u64;
+    if let Some(ConstArgument::Value(expected_capacity)) = expected_capacity
+        && expected_capacity != capacity
+    {
+        return Err(invalid_capacity(expression.span));
+    }
+    let ty = Type::Seq(context.symbols.intern_sequence(ContainerType {
+        element: element_type,
+        capacity: ConstArgument::Value(capacity),
+    }));
+    validate_runtime_layout(
+        element_type,
+        LayoutContext::SequenceElement,
+        expression.span,
+        context.symbols,
+    )?;
+    Ok(TypedExpr {
+        kind: TypedExprKind::Sequence(typed),
+        ty,
+        span: expression.span,
+    })
+}
+
+fn common_sequence_type(values: &[TypedExpr], symbols: &SymbolStorage) -> Option<Type> {
+    let first = values.first()?.ty;
+    if values.iter().all(|value| value.ty == Type::Float) {
+        return Some(Type::Float);
+    }
+    if values
+        .iter()
+        .all(|value| matches!(value.ty, Type::Float | Type::Sig))
+    {
+        return Some(Type::Sig);
+    }
+    if values
+        .iter()
+        .all(|value| matches!(value.ty, Type::Float | Type::Sig64))
+    {
+        return Some(Type::Sig64);
+    }
+    values
+        .iter()
+        .all(|value| same_type(first, value.ty, symbols))
+        .then_some(first)
+}
+
+fn same_type(left: Type, right: Type, symbols: &SymbolStorage) -> bool {
+    if left == right {
+        return true;
+    }
+    match (left, right) {
+        (
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+            Type::Seq(_) | Type::Store(_) | Type::Events(_) | Type::Scheduler(_),
+        ) if std::mem::discriminant(&left) == std::mem::discriminant(&right) => {
+            let left = symbols.container(left).expect("interned container");
+            let right = symbols.container(right).expect("interned container");
+            left.capacity == right.capacity && same_type(left.element, right.element, symbols)
+        }
+        (Type::Timed(left), Type::Timed(right)) => same_type(
+            symbols.timed(left).expect("interned Timed").payload,
+            symbols.timed(right).expect("interned Timed").payload,
+            symbols,
+        ),
+        (Type::Option(left), Type::Option(right)) => same_type(
+            symbols.option(left).expect("interned Option").payload,
+            symbols.option(right).expect("interned Option").payload,
+            symbols,
+        ),
+        _ => false,
+    }
+}
+
+fn validate_runtime_layout(
+    ty: Type,
+    context: LayoutContext,
+    span: SourceSpan,
+    symbols: &SymbolStorage,
+) -> Result<(), Diagnostic> {
+    match layout_of(ty, context, symbols) {
+        Ok(_) | Err(LayoutError::Unresolved) => Ok(()),
+        Err(error) => Err(layout_diagnostic(span, error)),
+    }
+}
+
+fn check_scheduler_argument(
+    expression: &Expr,
+    call_span: SourceSpan,
+    context: &mut CheckContext<'_>,
+) -> Result<(TypedExpr, ContainerType), Diagnostic> {
+    let scheduler = check_expression_expecting(expression, None, context)?;
+    let Type::Scheduler(_) = scheduler.ty else {
+        return Err(Diagnostic::error(
+            ErrorCode::EventDirectionMismatch,
+            "scheduler operation requires a Scheduler",
+            DiagnosticLabel::new(call_span, "expected Scheduler<T, N>"),
+        ));
+    };
+    let definition = context
+        .symbols
+        .container(scheduler.ty)
+        .expect("interned Scheduler");
+    Ok((scheduler, definition))
+}
+
+fn check_scheduler_constructor(
+    expression: &Expr,
+    generic_arguments: &[TypeArgument],
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    if !arguments.is_empty() {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidArity,
+            "scheduler constructor does not take value arguments",
+            DiagnosticLabel::new(expression.span, "expected scheduler<T, N>()"),
+        ));
+    }
+    if generic_arguments.len() != 2 {
+        return Err(generic_inference_error(expression.span));
+    }
+    let element = resolve_type_argument(&generic_arguments[0], context.scopes, context.symbols)?;
+    let capacity = resolve_const_argument(&generic_arguments[1], context.scopes)?;
+    let definition = ContainerType { element, capacity };
+    let ty = Type::Scheduler(context.symbols.intern_scheduler(definition));
+    if let Some(expected) = expected_result
+        && expected != ty
+    {
+        return Err(type_mismatch(expression.span, expected, ty, None));
+    }
+    validate_runtime_layout(
+        element,
+        LayoutContext::EventPayload,
+        generic_arguments[0].span,
+        context.symbols,
+    )?;
+    if let ConstArgument::Value(capacity) = capacity {
+        let payload = layout_of(element, LayoutContext::EventPayload, context.symbols)
+            .map_err(|error| layout_diagnostic(generic_arguments[0].span, error))?;
+        let live = super::scheduler_live_bytes(payload, capacity)
+            .map_err(|error| layout_diagnostic(generic_arguments[1].span, error))?;
+        live.checked_mul(2)
+            .ok_or_else(|| layout_diagnostic(generic_arguments[1].span, LayoutError::Overflow))?;
+    }
+    Ok(TypedExpr {
+        kind: TypedExprKind::Scheduler,
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_bounded_builtin(
+    expression: &Expr,
+    builtin: super::BuiltinId,
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let expected_arity = match builtin {
+        super::BuiltinId::STORE_FROM_SEQ | super::BuiltinId::CLEAR | super::BuiltinId::EVENTS => 1,
+        super::BuiltinId::SEQ_GET
+        | super::BuiltinId::STORE_GET
+        | super::BuiltinId::AT
+        | super::BuiltinId::EACH_SEQ
+        | super::BuiltinId::EACH_EVENTS
+        | super::BuiltinId::EMIT
+        | super::BuiltinId::CANCEL
+        | super::BuiltinId::FIND => 2,
+        super::BuiltinId::STORE_SET
+        | super::BuiltinId::SELECT_VALUE
+        | super::BuiltinId::FOLD_SEQ
+        | super::BuiltinId::FOLD_EVENTS
+        | super::BuiltinId::SCHEDULE
+        | super::BuiltinId::RESCHEDULE => 3,
+        super::BuiltinId::SCHEDULER => 0,
+        _ => unreachable!("only bounded builtins use generic builtin checking"),
+    };
+    if arguments.len() != expected_arity {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidArity,
+            "invalid bounded builtin argument count",
+            DiagnosticLabel::new(
+                expression.span,
+                format!(
+                    "expected {expected_arity} arguments, found {}",
+                    arguments.len()
+                ),
+            ),
+        ));
+    }
+    let callee = match &expression.kind {
+        ExprKind::Call { callee, .. } | ExprKind::GenericCall { callee, .. } => callee.clone(),
+        _ => unreachable!("bounded builtin checking requires a call expression"),
+    };
+    let (ty, kind) = match builtin {
+        super::BuiltinId::SELECT_VALUE => {
+            let condition = check_expression_expecting(&arguments[0], Some(Type::Bool), context)?;
+            let condition = coerce_to_type(condition, Type::Bool, None, context.constants)?;
+            let when_true = check_expression_expecting(&arguments[1], expected_result, context)?;
+            let ty = expected_result.unwrap_or(when_true.ty);
+            let when_true = coerce_to_type(when_true, ty, None, context.constants)?;
+            let when_false = check_expression_expecting(&arguments[2], Some(ty), context)?;
+            let when_false = coerce_to_type(when_false, ty, None, context.constants)?;
+            validate_runtime_layout(
+                ty,
+                LayoutContext::RuntimeValue,
+                expression.span,
+                context.symbols,
+            )?;
+            (
+                ty,
+                TypedExprKind::BuiltinCall {
+                    builtin,
+                    callee,
+                    arguments: vec![condition, when_true, when_false],
+                },
+            )
+        }
+        super::BuiltinId::FOLD_SEQ
+        | super::BuiltinId::FOLD_EVENTS
+        | super::BuiltinId::EACH_SEQ
+        | super::BuiltinId::EACH_EVENTS => {
+            return check_inline_loop(expression, builtin, arguments, expected_result, context);
+        }
+        super::BuiltinId::SEQ_GET | super::BuiltinId::STORE_GET => {
+            let collection = check_expression_expecting(&arguments[0], None, context)?;
+            let element = match collection.ty {
+                Type::Seq(_) if builtin == super::BuiltinId::SEQ_GET => {
+                    context
+                        .symbols
+                        .container(collection.ty)
+                        .expect("interned Seq")
+                        .element
+                }
+                Type::Store(_) if builtin == super::BuiltinId::STORE_GET => {
+                    context
+                        .symbols
+                        .container(collection.ty)
+                        .expect("interned Store")
+                        .element
+                }
+                _ => {
+                    return Err(Diagnostic::error(
+                        ErrorCode::EventDirectionMismatch,
+                        "bounded get received the wrong collection type",
+                        DiagnosticLabel::new(
+                            arguments[0].span,
+                            "expected the matching Seq or Store",
+                        ),
+                    ));
+                }
+            };
+            let index = check_expression_expecting(&arguments[1], Some(Type::U64), context)?;
+            let index = coerce_to_type(index, Type::U64, None, context.constants)?;
+            validate_runtime_layout(
+                element,
+                LayoutContext::SequenceElement,
+                arguments[0].span,
+                context.symbols,
+            )?;
+            (
+                element,
+                TypedExprKind::BuiltinCall {
+                    builtin,
+                    callee,
+                    arguments: vec![collection, index],
+                },
+            )
+        }
+        super::BuiltinId::STORE_FROM_SEQ => {
+            let expected_initial = match expected_result {
+                Some(Type::Store(id)) => {
+                    let definition = context
+                        .symbols
+                        .container(Type::Store(id))
+                        .expect("interned Store");
+                    Some(Type::Seq(context.symbols.intern_sequence(definition)))
+                }
+                Some(_) => return Err(generic_inference_error(expression.span)),
+                None => None,
+            };
+            let initial = check_expression_expecting(&arguments[0], expected_initial, context)?;
+            let Type::Seq(_) = initial.ty else {
+                return Err(Diagnostic::error(
+                    ErrorCode::TypeMismatch,
+                    "store initial value must be a Seq",
+                    DiagnosticLabel::new(arguments[0].span, "expected Seq<T, N>"),
+                ));
+            };
+            let definition = context.symbols.container(initial.ty).expect("interned Seq");
+            validate_runtime_layout(
+                definition.element,
+                LayoutContext::SequenceElement,
+                arguments[0].span,
+                context.symbols,
+            )?;
+            let ty = Type::Store(context.symbols.intern_store(definition));
+            (
+                ty,
+                TypedExprKind::BuiltinCall {
+                    builtin,
+                    callee,
+                    arguments: vec![initial],
+                },
+            )
+        }
+        super::BuiltinId::STORE_SET => {
+            let store = check_expression_expecting(&arguments[0], None, context)?;
+            let Type::Store(_) = store.ty else {
+                return Err(Diagnostic::error(
+                    ErrorCode::EventDirectionMismatch,
+                    "store_set requires a Store",
+                    DiagnosticLabel::new(arguments[0].span, "expected Store<T, N>"),
+                ));
+            };
+            let element = context
+                .symbols
+                .container(store.ty)
+                .expect("interned Store")
+                .element;
+            let index = check_expression_expecting(&arguments[1], Some(Type::U64), context)?;
+            let index = coerce_to_type(index, Type::U64, None, context.constants)?;
+            let value = check_expression_expecting(&arguments[2], Some(element), context)?;
+            let value = coerce_to_type(value, element, None, context.constants)?;
+            (
+                element,
+                TypedExprKind::BuiltinCall {
+                    builtin,
+                    callee,
+                    arguments: vec![store, index, value],
+                },
+            )
+        }
+        super::BuiltinId::EMIT => {
+            let output = check_expression_expecting(&arguments[0], None, context)?;
+            let Type::Events(_) = output.ty else {
+                return Err(Diagnostic::error(
+                    ErrorCode::EventDirectionMismatch,
+                    "emit requires an output or internal event stream",
+                    DiagnosticLabel::new(arguments[0].span, "expected Events<T, N>"),
+                ));
+            };
+            if let TypedExprKind::Identifier { id, .. } = &output.kind
+                && context.symbols.event_stream_direction(*id) == Some(EventDirection::Input)
+            {
+                return Err(Diagnostic::error(
+                    ErrorCode::EventDirectionMismatch,
+                    "cannot emit into an external input stream",
+                    DiagnosticLabel::new(expression.span, "input streams are read-only"),
+                ));
+            }
+            let payload_type = context
+                .symbols
+                .container(output.ty)
+                .expect("interned Events")
+                .element;
+            let payload = check_expression_expecting(&arguments[1], Some(payload_type), context)?;
+            let payload = coerce_to_type(payload, payload_type, None, context.constants)?;
+            validate_runtime_layout(
+                payload.ty,
+                LayoutContext::EventPayload,
+                arguments[1].span,
+                context.symbols,
+            )?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.schedule_result),
+                TypedExprKind::Emit {
+                    output: Box::new(output),
+                    payload: Box::new(payload),
+                },
+            )
+        }
+        super::BuiltinId::SCHEDULE => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let at = check_expression_expecting(&arguments[1], Some(Type::U64), context)?;
+            let at = coerce_to_type(at, Type::U64, None, context.constants)?;
+            let payload =
+                check_expression_expecting(&arguments[2], Some(definition.element), context)?;
+            let payload = coerce_to_type(payload, definition.element, None, context.constants)?;
+            validate_runtime_layout(
+                payload.ty,
+                LayoutContext::EventPayload,
+                arguments[2].span,
+                context.symbols,
+            )?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.schedule_result),
+                TypedExprKind::Schedule {
+                    scheduler: Box::new(scheduler),
+                    at: Box::new(at),
+                    payload: Box::new(payload),
+                },
+            )
+        }
+        super::BuiltinId::CANCEL => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            (
+                Type::Bool,
+                TypedExprKind::Cancel {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                },
+            )
+        }
+        super::BuiltinId::RESCHEDULE => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            let new_at = check_expression_expecting(&arguments[2], Some(Type::U64), context)?;
+            let new_at = coerce_to_type(new_at, Type::U64, None, context.constants)?;
+            let intrinsics = context.symbols.ensure_event_intrinsics(expression.span);
+            (
+                Type::Record(intrinsics.mutation_result),
+                TypedExprKind::Reschedule {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                    new_at: Box::new(new_at),
+                },
+            )
+        }
+        super::BuiltinId::FIND => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            let id = check_expression_expecting(&arguments[1], Some(Type::EventId), context)?;
+            let id = coerce_to_type(id, Type::EventId, None, context.constants)?;
+            let event = Type::Event(context.symbols.intern_event(EventType {
+                payload: definition.element,
+            }));
+            validate_runtime_layout(
+                event,
+                LayoutContext::RuntimeValue,
+                expression.span,
+                context.symbols,
+            )?;
+            let ty = Type::Option(context.symbols.intern_option(OptionType { payload: event }));
+            (
+                ty,
+                TypedExprKind::Find {
+                    scheduler: Box::new(scheduler),
+                    id: Box::new(id),
+                },
+            )
+        }
+        super::BuiltinId::CLEAR => {
+            let (scheduler, _) = check_scheduler_argument(&arguments[0], expression.span, context)?;
+            (
+                Type::U64,
+                TypedExprKind::Clear {
+                    scheduler: Box::new(scheduler),
+                },
+            )
+        }
+        super::BuiltinId::EVENTS => {
+            let (scheduler, definition) =
+                check_scheduler_argument(&arguments[0], expression.span, context)?;
+            (
+                Type::Events(context.symbols.intern_events(definition)),
+                TypedExprKind::SchedulerEvents {
+                    scheduler: Box::new(scheduler),
+                },
+            )
+        }
+        super::BuiltinId::SCHEDULER => unreachable!("scheduler constructor is checked separately"),
+        super::BuiltinId::AT => {
+            let expected_payload = match expected_result {
+                Some(Type::Timed(id)) => {
+                    Some(context.symbols.timed(id).expect("interned Timed").payload)
+                }
+                Some(_) => return Err(generic_inference_error(expression.span)),
+                None => None,
+            };
+            let at = check_at_frame(&arguments[0], context)?;
+            let payload = check_expression_expecting(&arguments[1], expected_payload, context)?;
+            let payload = if let Some(expected) = expected_payload {
+                coerce_to_type(payload, expected, None, context.constants)?
+            } else {
+                payload
+            };
+            validate_runtime_layout(
+                payload.ty,
+                LayoutContext::EventPayload,
+                arguments[1].span,
+                context.symbols,
+            )?;
+            let ty = Type::Timed(context.symbols.intern_timed(TimedType {
+                payload: payload.ty,
+            }));
+            (
+                ty,
+                TypedExprKind::At {
+                    at: Box::new(at),
+                    payload: Box::new(payload),
+                },
+            )
+        }
+        _ => unreachable!(),
+    };
+    Ok(TypedExpr {
+        kind,
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_inline_loop(
+    expression: &Expr,
+    builtin: super::BuiltinId,
+    arguments: &[Expr],
+    expected_result: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let fold = matches!(
+        builtin,
+        super::BuiltinId::FOLD_SEQ | super::BuiltinId::FOLD_EVENTS
+    );
+    let events = matches!(
+        builtin,
+        super::BuiltinId::FOLD_EVENTS | super::BuiltinId::EACH_EVENTS
+    );
+    let collection = check_expression_expecting(&arguments[0], None, context)?;
+    let element = match (events, collection.ty) {
+        (false, Type::Seq(_)) => {
+            context
+                .symbols
+                .container(collection.ty)
+                .expect("interned Seq")
+                .element
+        }
+        (true, Type::Events(_)) => {
+            let payload = context
+                .symbols
+                .container(collection.ty)
+                .expect("interned Events")
+                .element;
+            Type::Event(context.symbols.intern_event(EventType { payload }))
+        }
+        _ => {
+            return Err(Diagnostic::error(
+                ErrorCode::EventDirectionMismatch,
+                "bounded iteration received the wrong collection type",
+                DiagnosticLabel::new(
+                    arguments[0].span,
+                    if events {
+                        "expected Events<T, N>"
+                    } else {
+                        "expected Seq<T, N>"
+                    },
+                ),
+            ));
+        }
+    };
+
+    let initial = if fold {
+        let initial = check_expression_expecting(&arguments[1], expected_result, context)?;
+        let initial = if let Some(expected) = expected_result {
+            coerce_to_type(initial, expected, None, context.constants)?
+        } else {
+            initial
+        };
+        validate_runtime_layout(
+            initial.ty,
+            LayoutContext::RuntimeValue,
+            arguments[1].span,
+            context.symbols,
+        )?;
+        Some(initial)
+    } else {
+        None
+    };
+    let parameter_types = if let Some(initial) = &initial {
+        vec![initial.ty, element]
+    } else {
+        vec![element]
+    };
+    let body_index = usize::from(fold) + 1;
+    let expected_body = initial.as_ref().map(|initial| initial.ty);
+    let reducer = check_inline_reducer(
+        &arguments[body_index],
+        &parameter_types,
+        expected_body,
+        context,
+    )?;
+    if fold && !ReadOnlyCheck::new(context.functions).check(&reducer.body) {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "read-only fold body contains a mutation or stateful DSP",
+            DiagnosticLabel::new(
+                expression.span,
+                "fold reducers may contain only read-only operations and checked validation",
+            ),
+        ));
+    }
+
+    let ty = initial.as_ref().map_or(Type::Unit, |initial| initial.ty);
+    let kind = match builtin {
+        super::BuiltinId::FOLD_SEQ => TypedExprKind::FoldSeq {
+            sequence: Box::new(collection),
+            initial: Box::new(initial.expect("fold initial was checked")),
+            reducer,
+        },
+        super::BuiltinId::FOLD_EVENTS => TypedExprKind::FoldEvents {
+            events: Box::new(collection),
+            initial: Box::new(initial.expect("fold initial was checked")),
+            reducer,
+        },
+        super::BuiltinId::EACH_SEQ => TypedExprKind::EachSeq {
+            sequence: Box::new(collection),
+            body: reducer,
+        },
+        super::BuiltinId::EACH_EVENTS => TypedExprKind::EachEvents {
+            events: Box::new(collection),
+            body: reducer,
+        },
+        _ => unreachable!("inline loop builtin was matched"),
+    };
+    Ok(TypedExpr {
+        kind,
+        ty,
+        span: expression.span,
+    })
+}
+
+fn check_inline_reducer(
+    expression: &Expr,
+    parameter_types: &[Type],
+    expected_body: Option<Type>,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedInlineReducer, Diagnostic> {
+    let ExprKind::InlineFunction { parameters, body } = &expression.kind else {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "bounded iteration requires an inline reducer",
+            DiagnosticLabel::new(expression.span, "expected `(parameters) => expression`"),
+        ));
+    };
+    if parameters.len() != parameter_types.len() {
+        return Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "inline reducer has the wrong parameter count",
+            DiagnosticLabel::new(
+                expression.span,
+                format!("expected {} parameters", parameter_types.len()),
+            ),
+        ));
+    }
+
+    context.scopes.push_scope();
+    let mut saved = Vec::new();
+    let checked = (|| {
+        let mut typed_parameters = Vec::with_capacity(parameters.len());
+        for (parameter, ty) in parameters.iter().zip(parameter_types) {
+            if let Some(first) = context.scopes.current_value(&parameter.name) {
+                let first = context
+                    .symbols
+                    .get(first)
+                    .expect("inline parameter must have a symbol");
+                return Err(duplicate_declaration(parameter, first.span));
+            }
+            let id = context
+                .symbols
+                .define(parameter.name.clone(), *ty, parameter.span);
+            context.scopes.define_value(parameter.name.clone(), id);
+            saved.push((id, context.values.insert(id, None)));
+            typed_parameters.push(TypedInlineParameter {
+                id,
+                name: parameter.clone(),
+                ty: *ty,
+                span: parameter.span,
+            });
+        }
+        let body = check_expression_expecting(body, expected_body, context)?;
+        let body = if let Some(expected) = expected_body {
+            coerce_to_type(body, expected, None, context.constants)?
+        } else {
+            body
+        };
+        Ok(TypedInlineReducer {
+            parameters: typed_parameters,
+            body: Box::new(body),
+            span: expression.span,
+        })
+    })();
+    context.scopes.pop_scope();
+    for (id, previous) in saved.into_iter().rev() {
+        if let Some(previous) = previous {
+            context.values.insert(id, previous);
+        } else {
+            context.values.remove(&id);
+        }
+    }
+    checked
+}
+
+struct ReadOnlyCheck<'a> {
+    functions: &'a [TypedFunction],
+    lambdas: BTreeMap<BindingId, TypedInlineReducer>,
+    visiting_functions: BTreeSet<FunctionId>,
+    visiting_lambdas: BTreeSet<BindingId>,
+}
+
+impl<'a> ReadOnlyCheck<'a> {
+    fn new(functions: &'a [TypedFunction]) -> Self {
+        Self {
+            functions,
+            lambdas: BTreeMap::new(),
+            visiting_functions: BTreeSet::new(),
+            visiting_lambdas: BTreeSet::new(),
+        }
+    }
+
+    fn check(&mut self, expression: &TypedExpr) -> bool {
+        match &expression.kind {
+            TypedExprKind::BuiltinCall {
+                builtin, arguments, ..
+            } => {
+                if matches!(
+                    *builtin,
+                    super::BuiltinId::PHASE
+                        | super::BuiltinId::PHASE_WITH_RESET
+                        | super::BuiltinId::DELAY
+                        | super::BuiltinId::STORE_FROM_SEQ
+                        | super::BuiltinId::STORE_SET
+                ) {
+                    return false;
+                }
+                self.check_slice(arguments)
+            }
+            TypedExprKind::FunctionCall {
+                function,
+                arguments,
+                ..
+            }
+            | TypedExprKind::GenericFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
+                if !self.check_slice(arguments) || !self.visiting_functions.insert(*function) {
+                    return false;
+                }
+                let functions = self.functions;
+                let Some(function_def) = functions.get(function.index()) else {
+                    self.visiting_functions.remove(function);
+                    return false;
+                };
+                for (parameter, argument) in function_def.parameters.iter().zip(arguments) {
+                    if let TypedExprKind::InlineFunction(reducer) = &argument.kind {
+                        self.lambdas.insert(parameter.id, reducer.clone());
+                    }
+                }
+                let read_only = self.check(&function_def.body);
+                for (parameter, argument) in function_def.parameters.iter().zip(arguments) {
+                    if matches!(argument.kind, TypedExprKind::InlineFunction(_)) {
+                        self.lambdas.remove(&parameter.id);
+                    }
+                }
+                self.visiting_functions.remove(function);
+                read_only
+            }
+            TypedExprKind::InlineFunction(reducer) => self.check(&reducer.body),
+            TypedExprKind::InlineFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
+                if !self.check_slice(arguments) || !self.visiting_lambdas.insert(*function) {
+                    return false;
+                }
+                let lambda = self.lambdas.get(function).cloned();
+                let read_only = match lambda {
+                    Some(lambda) => self.check(&lambda.body),
+                    None => false,
+                };
+                self.visiting_lambdas.remove(function);
+                read_only
+            }
+            TypedExprKind::FoldSeq {
+                sequence,
+                initial,
+                reducer,
+            }
+            | TypedExprKind::FoldEvents {
+                events: sequence,
+                initial,
+                reducer,
+            } => self.check(sequence) && self.check(initial) && self.check(&reducer.body),
+            TypedExprKind::EachSeq { .. }
+            | TypedExprKind::EachEvents { .. }
+            | TypedExprKind::Emit { .. }
+            | TypedExprKind::Scheduler
+            | TypedExprKind::Schedule { .. }
+            | TypedExprKind::Cancel { .. }
+            | TypedExprKind::Reschedule { .. }
+            | TypedExprKind::Clear { .. }
+            | TypedExprKind::Feedback { .. }
+            | TypedExprKind::RecordFeedback { .. }
+            | TypedExprKind::Step { .. } => false,
+            TypedExprKind::Sequence(values) => self.check_slice(values),
+            TypedExprKind::At { at, payload } => self.check(at) && self.check(payload),
+            TypedExprKind::Find { scheduler, id } => self.check(scheduler) && self.check(id),
+            TypedExprKind::SchedulerEvents { scheduler } => self.check(scheduler),
+            TypedExprKind::OptionSome(value)
+            | TypedExprKind::Group(value)
+            | TypedExprKind::LiftFloatToSig(value)
+            | TypedExprKind::LiftFloatToSig64(value) => self.check(value),
+            TypedExprKind::OptionNone
+            | TypedExprKind::Number(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::U64(_)
+            | TypedExprKind::Identifier { .. } => true,
+            TypedExprKind::Unary { operand, .. } => self.check(operand),
+            TypedExprKind::Binary { left, right, .. } => self.check(left) && self.check(right),
+            TypedExprKind::Block { bindings, result } => {
+                bindings.iter().all(|binding| self.check(&binding.value)) && self.check(result)
+            }
+            TypedExprKind::Record { fields, .. } | TypedExprKind::Variant { fields, .. } => {
+                fields.iter().all(|field| self.check(&field.value))
+            }
+            TypedExprKind::FieldAccess { target, .. }
+            | TypedExprKind::TimedFieldAccess { target, .. }
+            | TypedExprKind::EventFieldAccess { target, .. } => self.check(target),
+            TypedExprKind::Match { scrutinee, arms } => {
+                self.check(scrutinee) && arms.iter().all(|arm| self.check(&arm.body))
+            }
+        }
+    }
+
+    fn check_slice(&mut self, expressions: &[TypedExpr]) -> bool {
+        expressions.iter().all(|expression| self.check(expression))
+    }
+}
+
+fn check_inline_mapper_argument(
+    expression: &Expr,
+    inline_id: InlineFunctionTypeId,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let definition = context
+        .symbols
+        .inline_function(inline_id)
+        .expect("interned inline function")
+        .clone();
+    let expected_body = if type_is_fully_instantiated(definition.result, context.symbols) {
+        Some(definition.result)
+    } else {
+        None
+    };
+    let reducer = check_inline_reducer(expression, &definition.parameters, expected_body, context)?;
+    let ty = context.symbols.intern_inline_function(InlineFunctionType {
+        parameters: reducer
+            .parameters
+            .iter()
+            .map(|parameter| parameter.ty)
+            .collect(),
+        result: reducer.body.ty,
+    });
+    Ok(TypedExpr {
+        kind: TypedExprKind::InlineFunction(reducer),
+        ty: Type::InlineFunction(ty),
+        span: expression.span,
+    })
+}
+
+fn check_at_frame(
+    expression: &Expr,
+    context: &mut CheckContext<'_>,
+) -> Result<TypedExpr, Diagnostic> {
+    let (literal, negative) = match &expression.kind {
+        ExprKind::Duration(literal) => (Some(literal), false),
+        ExprKind::Unary { operand, .. } => match &operand.kind {
+            ExprKind::Duration(literal) => (Some(literal), true),
+            _ => (None, false),
+        },
+        _ => (None, false),
+    };
+    if let Some(literal) = literal {
+        let unit = match literal.unit {
+            DurationUnit::Milliseconds => 0.001,
+            DurationUnit::Seconds => 1.0,
+        };
+        let seconds = literal.value * unit * if negative { -1.0 } else { 1.0 };
+        let scaled = seconds * f64::from(context.evaluator.sample_rate);
+        let rounded = scaled.round();
+        if !seconds.is_finite()
+            || seconds < 0.0
+            || !rounded.is_finite()
+            || rounded < 0.0
+            || rounded > super::MAX_EXACT_FRAME as f64
+        {
+            return Err(Diagnostic::error(
+                ErrorCode::InvalidDuration,
+                "invalid event time duration",
+                DiagnosticLabel::new(
+                    literal.span,
+                    "expected a finite nonnegative duration within the exact frame domain",
+                ),
+            ));
+        }
+        return Ok(TypedExpr {
+            kind: TypedExprKind::U64(if rounded == 0.0 { 0 } else { rounded as u64 }),
+            ty: Type::U64,
+            span: literal.span,
+        });
+    }
+    let value = check_expression_expecting(expression, Some(Type::U64), context)?;
+    coerce_to_type(value, Type::U64, None, context.constants)
 }
 
 fn check_expression(
@@ -1154,6 +3184,9 @@ fn check_expression(
                 if let Some(id) = scopes.lookup_value(&identifier.name) {
                     id
                 } else {
+                    if identifier.name == "None" {
+                        return Err(generic_inference_error(identifier.span));
+                    }
                     if scopes.lookup_variant(&identifier.name).is_some() {
                         let mut context = CheckContext {
                             scopes,
@@ -1192,97 +3225,59 @@ fn check_expression(
             })
         }
         ExprKind::Call { callee, arguments } => {
-            if callee.namespace.is_some() {
-                let function = match resolve_qualified(scopes, callee, true)? {
-                    ExportedSymbol::Function(function) => function,
-                    ExportedSymbol::Value(_) => {
-                        return Err(Diagnostic::error(
-                            ErrorCode::UnknownFunction,
-                            format!("`{}` is a value, not a function", callee.name),
-                            DiagnosticLabel::new(
-                                callee.span,
-                                "a module value cannot be used as a callee",
-                            ),
-                        ));
-                    }
-                    ExportedSymbol::Type(_) | ExportedSymbol::Variant(_) => {
-                        return Err(Diagnostic::error(
-                            ErrorCode::UnknownFunction,
-                            format!("`{}` is not a function", callee.name),
-                            DiagnosticLabel::new(
-                                callee.span,
-                                "a type or variant constructor cannot be called as a function",
-                            ),
-                        ));
-                    }
-                };
-                let mut context = CheckContext {
-                    scopes,
-                    symbols,
-                    constants,
-                    functions,
-                    evaluator,
-                    values,
-                };
-                return check_function_call(expression, callee, arguments, function, &mut context);
-            }
-
-            if let Some(function) = scopes.lookup_function(&callee.name) {
-                let mut context = CheckContext {
-                    scopes,
-                    symbols,
-                    constants,
-                    functions,
-                    evaluator,
-                    values,
-                };
-                return check_function_call(expression, callee, arguments, function, &mut context);
-            }
-            let Some(builtin) = builtin_by_name(&callee.name) else {
-                return Err(Diagnostic::error(
-                    ErrorCode::UnknownFunction,
-                    format!("unknown function `{}`", callee.name),
-                    DiagnosticLabel::new(callee.span, "this callee is not a builtin function"),
-                ));
+            let mut context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
             };
-
-            if arguments.len() != builtin.signature.parameters.len() {
-                let expected = builtin.signature.parameters.len();
-                let found = arguments.len();
-                let expected_noun = if expected == 1 {
-                    "argument"
-                } else {
-                    "arguments"
-                };
-                let found_noun = if found == 1 { "argument" } else { "arguments" };
-                return Err(Diagnostic::error(
-                    ErrorCode::InvalidArity,
-                    format!("invalid argument count in call to `{}`", callee.name),
-                    DiagnosticLabel::new(
-                        callee.span,
-                        format!("expected {expected} {expected_noun}, found {found} {found_noun}"),
-                    ),
-                ));
-            }
-
-            let mut typed_arguments = Vec::with_capacity(arguments.len());
-            for (argument, expected) in arguments.iter().zip(builtin.signature.parameters.iter()) {
-                let argument = check_expression(
-                    argument, scopes, symbols, constants, functions, evaluator, values,
-                )?;
-                typed_arguments.push(coerce_to_type(argument, *expected, None, constants)?);
-            }
-
-            Ok(TypedExpr {
-                kind: TypedExprKind::BuiltinCall {
-                    builtin: builtin.id,
-                    callee: callee.clone(),
-                    arguments: typed_arguments,
-                },
-                ty: builtin.signature.result,
-                span: expression.span,
-            })
+            check_call_expression(expression, callee, &[], arguments, None, &mut context)
         }
+        ExprKind::GenericCall {
+            callee,
+            generic_arguments,
+            arguments,
+        } => {
+            let mut context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
+            };
+            check_call_expression(
+                expression,
+                callee,
+                generic_arguments,
+                arguments,
+                None,
+                &mut context,
+            )
+        }
+        ExprKind::Sequence(elements) => {
+            let mut context = CheckContext {
+                scopes,
+                symbols,
+                constants,
+                functions,
+                evaluator,
+                values,
+            };
+            check_sequence(expression, elements, None, &mut context)
+        }
+        ExprKind::InlineFunction { .. } => Err(Diagnostic::error(
+            ErrorCode::InvalidEventUsage,
+            "inline reducers are valid only as bounded iteration arguments",
+            DiagnosticLabel::new(expression.span, "this reducer cannot escape into a value"),
+        )),
+        ExprKind::Duration(literal) => Err(Diagnostic::error(
+            ErrorCode::UnexpectedToken,
+            "duration literal is valid only as the first argument of `at`",
+            DiagnosticLabel::new(literal.span, "this duration is outside an `at` call"),
+        )),
         ExprKind::Unary { operator, operand } => {
             let operand = check_expression(
                 operand, scopes, symbols, constants, functions, evaluator, values,
@@ -1436,7 +3431,7 @@ fn check_expression(
                 evaluator,
                 values,
             };
-            check_match(expression, scrutinee, arms, &mut context)
+            check_match(expression, scrutinee, arms, None, &mut context)
         }
     }
 }
@@ -1451,6 +3446,7 @@ fn resolve_constructor(
     identifier: &Identifier,
     scopes: &Scopes,
     symbols: &SymbolStorage,
+    expected: Option<Type>,
 ) -> Result<ConstructorKind, Diagnostic> {
     let unknown = || {
         Diagnostic::error(
@@ -1465,6 +3461,10 @@ fn resolve_constructor(
 
     if identifier.namespace.is_none() {
         if let Some(variant) = scopes.lookup_variant(&identifier.name) {
+            return Ok(ConstructorKind::Variant(variant));
+        }
+        if let Some(variant) = symbols.event_intrinsic_variant_for_type(&identifier.name, expected)
+        {
             return Ok(ConstructorKind::Variant(variant));
         }
         if let Some(record) = scopes.lookup_type(&identifier.name) {
@@ -1526,7 +3526,7 @@ fn check_constructor(
     fields: Option<&[FieldValue]>,
     context: &mut CheckContext,
 ) -> Result<TypedExpr, Diagnostic> {
-    let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+    let constructor = resolve_constructor(path, context.scopes, context.symbols, None)?;
     let (ty, expected_fields) = constructor_type_and_fields(constructor, context.symbols);
     let has_fields = fields.is_some();
     if expected_fields.is_some() != has_fields {
@@ -1670,6 +3670,81 @@ fn check_field_access(
         .symbols
         .get(receiver)
         .expect("the receiver binding must have a stored symbol");
+    if let Type::Event(id) = receiver_symbol.ty {
+        let payload = context
+            .symbols
+            .event(id)
+            .expect("interned Event type")
+            .payload;
+        let (field, ty) = match identifier.name.as_str() {
+            "id" => (EventField::Id, Type::EventId),
+            "at" => (EventField::At, Type::U64),
+            "sequence" => (EventField::Sequence, Type::U64),
+            "payload" => (EventField::Payload, payload),
+            _ => {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnknownField,
+                    format!("unknown Event field `{}`", identifier.name),
+                    DiagnosticLabel::new(
+                        identifier.member_span,
+                        "expected `id`, `at`, `sequence` or `payload`",
+                    ),
+                ));
+            }
+        };
+        let target = TypedExpr {
+            kind: TypedExprKind::Identifier {
+                id: receiver,
+                identifier: namespace.clone(),
+            },
+            ty: receiver_symbol.ty,
+            span: namespace.span,
+        };
+        return Ok(TypedExpr {
+            kind: TypedExprKind::EventFieldAccess {
+                target: Box::new(target),
+                field,
+                identifier: Identifier::new(identifier.name.clone(), identifier.member_span),
+            },
+            ty,
+            span: expression.span,
+        });
+    }
+    if let Type::Timed(id) = receiver_symbol.ty {
+        let payload = context
+            .symbols
+            .timed(id)
+            .expect("interned Timed type")
+            .payload;
+        let (field, ty) = match identifier.name.as_str() {
+            "at" => (TimedField::At, Type::U64),
+            "payload" => (TimedField::Payload, payload),
+            _ => {
+                return Err(Diagnostic::error(
+                    ErrorCode::UnknownField,
+                    format!("unknown Timed field `{}`", identifier.name),
+                    DiagnosticLabel::new(identifier.member_span, "expected `at` or `payload`"),
+                ));
+            }
+        };
+        let target = TypedExpr {
+            kind: TypedExprKind::Identifier {
+                id: receiver,
+                identifier: namespace.clone(),
+            },
+            ty: receiver_symbol.ty,
+            span: namespace.span,
+        };
+        return Ok(TypedExpr {
+            kind: TypedExprKind::TimedFieldAccess {
+                target: Box::new(target),
+                field,
+                identifier: Identifier::new(identifier.name.clone(), identifier.member_span),
+            },
+            ty,
+            span: expression.span,
+        });
+    }
     let Type::Record(record) = receiver_symbol.ty else {
         return Err(Diagnostic::error(
             ErrorCode::TypeMismatch,
@@ -1726,6 +3801,7 @@ fn check_match(
     expression: &Expr,
     scrutinee: &Expr,
     arms: &[MatchArm],
+    expected_result: Option<Type>,
     context: &mut CheckContext,
 ) -> Result<TypedExpr, Diagnostic> {
     let scrutinee = check_expression(
@@ -1738,7 +3814,10 @@ fn check_match(
         context.values,
     )?;
     let scrutinee_type = scrutinee.ty;
-    if !matches!(scrutinee_type, Type::Record(_) | Type::Variant(_)) {
+    if !matches!(
+        scrutinee_type,
+        Type::Record(_) | Type::Variant(_) | Type::Option(_)
+    ) {
         return Err(Diagnostic::error(
             ErrorCode::TypeMismatch,
             format!("match requires a named record or variant, found `{scrutinee_type:?}`"),
@@ -1751,15 +3830,7 @@ fn check_match(
         context.scopes.push_scope();
         let checked = (|| {
             let pattern = check_pattern(&arm.pattern, scrutinee_type, context)?;
-            let body = check_expression(
-                &arm.body,
-                context.scopes,
-                context.symbols,
-                context.constants,
-                context.functions,
-                context.evaluator,
-                context.values,
-            )?;
+            let body = check_expression_expecting(&arm.body, expected_result, context)?;
             Ok(TypedMatchArm {
                 pattern,
                 body,
@@ -1782,7 +3853,7 @@ fn check_match(
     }
 
     let first_span = typed_arms[0].body.span;
-    let mut result_type = typed_arms[0].body.ty;
+    let mut result_type = expected_result.unwrap_or(typed_arms[0].body.ty);
     for arm in &typed_arms[1..] {
         result_type = match (result_type, arm.body.ty) {
             (left, right) if left == right => left,
@@ -1877,8 +3948,32 @@ fn check_pattern(
                 span: pattern.span,
             })
         }
+        PatternKind::OptionSome(payload) => {
+            let Type::Option(id) = expected else {
+                return Err(type_mismatch(pattern.span, expected, expected, None));
+            };
+            let payload_type = context.symbols.option(id).expect("interned Option").payload;
+            let payload = check_pattern(payload, payload_type, context)?;
+            Ok(TypedPattern {
+                kind: TypedPatternKind::OptionSome(Box::new(payload)),
+                ty: expected,
+                span: pattern.span,
+            })
+        }
         PatternKind::Constructor { path, fields } => {
-            let constructor = resolve_constructor(path, context.scopes, context.symbols)?;
+            if path.namespace.is_none()
+                && path.name == "None"
+                && fields.is_none()
+                && let Type::Option(_) = expected
+            {
+                return Ok(TypedPattern {
+                    kind: TypedPatternKind::OptionNone,
+                    ty: expected,
+                    span: pattern.span,
+                });
+            }
+            let constructor =
+                resolve_constructor(path, context.scopes, context.symbols, Some(expected))?;
             let (actual, expected_fields) =
                 constructor_type_and_fields(constructor, context.symbols);
             if actual != expected {
@@ -2130,7 +4225,19 @@ fn step_output_leaf_status(ty: Type, symbols: &SymbolStorage) -> Option<bool> {
             }
             Some(has_leaves)
         }
-        Type::Float | Type::Variant(_) => None,
+        Type::Float
+        | Type::Variant(_)
+        | Type::EventId
+        | Type::Parameter(_)
+        | Type::InlineFunction(_)
+        | Type::Seq(_)
+        | Type::Store(_)
+        | Type::Events(_)
+        | Type::Scheduler(_)
+        | Type::Event(_)
+        | Type::Timed(_)
+        | Type::Option(_)
+        | Type::Unit => None,
     }
 }
 
@@ -2425,7 +4532,7 @@ fn apply_declaration_type(
     value: TypedExpr,
     constants: &Constants,
     scopes: &Scopes,
-    symbols: &SymbolStorage,
+    symbols: &mut SymbolStorage,
     entry: bool,
 ) -> Result<TypedExpr, Diagnostic> {
     if entry && declaration.name.name == "out" {
@@ -2441,7 +4548,7 @@ fn apply_declaration_type(
                         ),
                     ));
                 }
-                TypeName::Sig64 | TypeName::U64 | TypeName::Bool => {
+                TypeName::Sig64 | TypeName::U64 | TypeName::Bool | TypeName::EventId => {
                     return Err(Diagnostic::error(
                         ErrorCode::TypeMismatch,
                         "`out` must have type `Sig` or `Stereo`",
@@ -2451,7 +4558,7 @@ fn apply_declaration_type(
                         ),
                     ));
                 }
-                TypeName::Named(_) => {
+                TypeName::Named(_) | TypeName::Applied { .. } | TypeName::InlineFunction { .. } => {
                     return Err(Diagnostic::error(
                         ErrorCode::TypeMismatch,
                         "`out` must have type `Sig` or `Stereo`, not a named structured type",
@@ -2470,12 +4577,7 @@ fn apply_declaration_type(
         return match value.ty {
             Type::Float => coerce_to_type(value, Type::Sig, None, constants),
             Type::Sig | Type::Stereo => Ok(value),
-            unsupported @ (Type::Sig64 | Type::U64 | Type::Bool) => {
-                Err(type_mismatch(value.span, Type::Sig, unsupported, None))
-            }
-            structured @ (Type::Record(_) | Type::Variant(_)) => {
-                Err(type_mismatch(value.span, Type::Sig, structured, None))
-            }
+            unsupported => Err(type_mismatch(value.span, Type::Sig, unsupported, None)),
         };
     }
 
@@ -2572,7 +4674,32 @@ fn evaluate_during_check(
         evaluator.patterns,
     );
     validation.expanded_nodes = evaluator.expanded_nodes;
+    validation.allow_unknown_store_initial = evaluator.allow_unknown_store_initial;
     validation.evaluate(expression, constants, functions, values)
+}
+
+fn eval_value_is_static(value: &EvalValue) -> bool {
+    match value {
+        EvalValue::Scalar(EvalScalar::Float(Some(_)))
+        | EvalValue::U64(_)
+        | EvalValue::Sig(_)
+        | EvalValue::Sig64(_)
+        | EvalValue::Bool(_) => true,
+        EvalValue::Sequence(elements) => elements
+            .iter()
+            .all(|value| value.as_ref().is_some_and(eval_value_is_static)),
+        EvalValue::Timed { payload, .. } => {
+            payload.as_ref().as_ref().is_some_and(eval_value_is_static)
+        }
+        EvalValue::Option { some, payload } => {
+            !some || payload.as_ref().as_ref().is_some_and(eval_value_is_static)
+        }
+        EvalValue::Record { fields, .. } | EvalValue::Variant { fields, .. } => fields
+            .iter()
+            .all(|(_, value)| value.as_ref().is_some_and(eval_value_is_static)),
+        EvalValue::Scalar(EvalScalar::Float(None) | EvalScalar::Runtime)
+        | EvalValue::RuntimeVariant => false,
+    }
 }
 
 struct ExpansionEvaluator {
@@ -2584,6 +4711,8 @@ struct ExpansionEvaluator {
     expansion_root: Option<SourceSpan>,
     call_stack: Vec<SourceSpan>,
     known_only: bool,
+    allow_unknown_store_initial: bool,
+    inline_lambdas: HashMap<BindingId, TypedInlineReducer>,
 }
 
 impl ExpansionEvaluator {
@@ -2605,6 +4734,8 @@ impl ExpansionEvaluator {
             expansion_root: None,
             call_stack: Vec::new(),
             known_only: false,
+            allow_unknown_store_initial: false,
+            inline_lambdas: HashMap::new(),
         }
     }
 
@@ -2635,9 +4766,9 @@ impl ExpansionEvaluator {
                 }
                 Ok(Some(EvalValue::float(*value)))
             }
-            TypedExprKind::Bool(_) => {
+            TypedExprKind::Bool(value) => {
                 self.charge_node()?;
-                Ok(Some(EvalValue::runtime()))
+                Ok(Some(EvalValue::Bool(*value)))
             }
             TypedExprKind::U64(value) => {
                 self.charge_node()?;
@@ -2654,6 +4785,28 @@ impl ExpansionEvaluator {
                 if self.known_only {
                     return Ok(None);
                 }
+                match expression.ty {
+                    Type::Record(_) | Type::Variant(_) | Type::Option(_) => {
+                        return Ok(Some(EvalValue::RuntimeVariant));
+                    }
+                    Type::Sig
+                    | Type::Sig64
+                    | Type::U64
+                    | Type::Bool
+                    | Type::EventId
+                    | Type::Stereo
+                    | Type::Unit
+                    | Type::InlineFunction(_)
+                    | Type::Seq(_)
+                    | Type::Store(_)
+                    | Type::Events(_)
+                    | Type::Scheduler(_)
+                    | Type::Event(_)
+                    | Type::Timed(_) => {
+                        return Ok(Some(EvalValue::runtime()));
+                    }
+                    Type::Float | Type::Parameter(_) => {}
+                }
 
                 let diagnostic = Diagnostic::error(
                     ErrorCode::UnknownName,
@@ -2662,14 +4815,71 @@ impl ExpansionEvaluator {
                 );
                 Err(self.with_call_chain(diagnostic, expression.span))
             }
+            TypedExprKind::InlineFunction(_) => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::InlineFunctionCall {
+                function,
+                arguments,
+                ..
+            } => {
+                self.charge_node()?;
+                if let Some(lambda) = self.inline_lambdas.get(function).cloned() {
+                    if arguments.len() != lambda.parameters.len() {
+                        return Err(self.with_call_chain(
+                            generic_inference_error(expression.span),
+                            expression.span,
+                        ));
+                    }
+                    let mut evaluated = Vec::with_capacity(arguments.len());
+                    for argument in arguments {
+                        evaluated.push(
+                            self.evaluate_expression(argument, constants, functions, values)?,
+                        );
+                    }
+                    let mut saved = Vec::with_capacity(lambda.parameters.len());
+                    for (parameter, value) in lambda.parameters.iter().zip(evaluated) {
+                        saved.push((parameter.id, values.get(&parameter.id).cloned()));
+                        values.insert(parameter.id, value);
+                    }
+                    self.call_stack.push(expression.span);
+                    let result =
+                        self.evaluate_expression(&lambda.body, constants, functions, values);
+                    self.call_stack.pop();
+                    for (id, previous) in saved.into_iter().rev() {
+                        if let Some(previous) = previous {
+                            values.insert(id, previous);
+                        } else {
+                            values.remove(&id);
+                        }
+                    }
+                    return result;
+                }
+                for argument in arguments {
+                    self.evaluate_expression(argument, constants, functions, values)?;
+                }
+                if matches!(
+                    expression.ty,
+                    Type::Record(_) | Type::Variant(_) | Type::Option(_)
+                ) {
+                    Ok(Some(EvalValue::RuntimeVariant))
+                } else {
+                    Ok(Some(EvalValue::runtime()))
+                }
+            }
             TypedExprKind::BuiltinCall {
                 builtin, arguments, ..
             } => {
                 self.charge_node()?;
                 let mut noise_seed = None;
                 let mut delay_seconds = None;
+                let mut store_initial = None;
                 for (index, argument) in arguments.iter().enumerate() {
                     let value = self.evaluate_expression(argument, constants, functions, values)?;
+                    if *builtin == super::BuiltinId::STORE_FROM_SEQ && index == 0 {
+                        store_initial = Some(value.clone());
+                    }
                     let value = value.and_then(|value| value.as_float());
                     if *builtin == super::BuiltinId::U64 && index == 0 {
                         noise_seed = value;
@@ -2693,9 +4903,118 @@ impl ExpansionEvaluator {
                     checked_delay_frames(seconds_span, seconds, self.sample_rate)
                         .map_err(|diagnostic| self.with_call_chain(diagnostic, seconds_span))?;
                 }
+                if *builtin == super::BuiltinId::SELECT_VALUE
+                    && matches!(
+                        expression.ty,
+                        Type::Record(_) | Type::Variant(_) | Type::Option(_)
+                    )
+                {
+                    return Ok(Some(EvalValue::RuntimeVariant));
+                }
+                if matches!(
+                    *builtin,
+                    super::BuiltinId::SEQ_GET | super::BuiltinId::STORE_GET
+                ) && matches!(expression.ty, Type::Variant(_) | Type::Option(_))
+                {
+                    return Ok(Some(EvalValue::RuntimeVariant));
+                }
+                if *builtin == super::BuiltinId::STORE_FROM_SEQ {
+                    let static_initial = matches!(
+                        store_initial.flatten(),
+                        Some(EvalValue::Sequence(elements))
+                            if elements.iter().all(|value| value.as_ref().is_some_and(eval_value_is_static))
+                    );
+                    if !static_initial && !self.allow_unknown_store_initial {
+                        let span = arguments[0].span;
+                        let diagnostic = Diagnostic::error(
+                            ErrorCode::TypeMismatch,
+                            "store initial sequence must be graph-construction static",
+                            DiagnosticLabel::new(span, "this sequence contains runtime values"),
+                        );
+                        return Err(self.with_call_chain(diagnostic, span));
+                    }
+                }
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::FoldSeq {
+                sequence, initial, ..
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(sequence, constants, functions, values)?;
+                self.evaluate_expression(initial, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::FoldEvents {
+                events, initial, ..
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(events, constants, functions, values)?;
+                self.evaluate_expression(initial, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::EachSeq { sequence, .. } => {
+                self.charge_node()?;
+                self.evaluate_expression(sequence, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::EachEvents { events, .. } => {
+                self.charge_node()?;
+                self.evaluate_expression(events, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Emit { output, payload } => {
+                self.charge_node()?;
+                self.evaluate_expression(output, constants, functions, values)?;
+                self.evaluate_expression(payload, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Scheduler => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Schedule {
+                scheduler,
+                at,
+                payload,
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(at, constants, functions, values)?;
+                self.evaluate_expression(payload, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Cancel { scheduler, id } | TypedExprKind::Find { scheduler, id } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(id, constants, functions, values)?;
+                if matches!(&expression.kind, TypedExprKind::Find { .. }) {
+                    Ok(Some(EvalValue::RuntimeVariant))
+                } else {
+                    Ok(Some(EvalValue::runtime()))
+                }
+            }
+            TypedExprKind::Reschedule {
+                scheduler,
+                id,
+                new_at,
+            } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
+                self.evaluate_expression(id, constants, functions, values)?;
+                self.evaluate_expression(new_at, constants, functions, values)?;
+                Ok(Some(EvalValue::runtime()))
+            }
+            TypedExprKind::Clear { scheduler } | TypedExprKind::SchedulerEvents { scheduler } => {
+                self.charge_node()?;
+                self.evaluate_expression(scheduler, constants, functions, values)?;
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::FunctionCall {
+                function,
+                arguments,
+                ..
+            }
+            | TypedExprKind::GenericFunctionCall {
                 function,
                 arguments,
                 ..
@@ -2706,6 +5025,43 @@ impl ExpansionEvaluator {
                 self.evaluate_function_call(
                     expression, *function, arguments, constants, functions, values,
                 )
+            }
+            TypedExprKind::Sequence(elements) => {
+                self.charge_node()?;
+                let mut evaluated = Vec::with_capacity(elements.len());
+                for element in elements {
+                    evaluated
+                        .push(self.evaluate_expression(element, constants, functions, values)?);
+                }
+                Ok(Some(EvalValue::Sequence(evaluated)))
+            }
+            TypedExprKind::At { at, payload } => {
+                self.charge_node()?;
+                let at_value = self.evaluate_expression(at, constants, functions, values)?;
+                let payload_value =
+                    self.evaluate_expression(payload, constants, functions, values)?;
+                match at_value {
+                    Some(EvalValue::U64(at)) => Ok(Some(EvalValue::Timed {
+                        at,
+                        payload: Box::new(payload_value),
+                    })),
+                    _ => Ok(Some(EvalValue::runtime())),
+                }
+            }
+            TypedExprKind::OptionSome(payload) => {
+                self.charge_node()?;
+                let payload = self.evaluate_expression(payload, constants, functions, values)?;
+                Ok(Some(EvalValue::Option {
+                    some: true,
+                    payload: Box::new(payload),
+                }))
+            }
+            TypedExprKind::OptionNone => {
+                self.charge_node()?;
+                Ok(Some(EvalValue::Option {
+                    some: false,
+                    payload: Box::new(None),
+                }))
             }
             TypedExprKind::Unary { operand, .. } => {
                 self.charge_node()?;
@@ -2805,12 +5161,16 @@ impl ExpansionEvaluator {
                         let diagnostic = invalid_lifted_float(expression.span);
                         return Err(self.with_call_chain(diagnostic, expression.span));
                     }
+                    return Ok(Some(EvalValue::Sig(converted)));
                 }
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::LiftFloatToSig64(inner) => {
                 self.charge_node()?;
-                self.evaluate_expression(inner, constants, functions, values)?;
+                let value = self.evaluate_expression(inner, constants, functions, values)?;
+                if let Some(value) = value.and_then(|value| value.as_float()) {
+                    return Ok(Some(EvalValue::Sig64(value)));
+                }
                 Ok(Some(EvalValue::runtime()))
             }
             TypedExprKind::Feedback {
@@ -2865,6 +5225,8 @@ impl ExpansionEvaluator {
             TypedExprKind::Record { .. }
             | TypedExprKind::Variant { .. }
             | TypedExprKind::FieldAccess { .. }
+            | TypedExprKind::TimedFieldAccess { .. }
+            | TypedExprKind::EventFieldAccess { .. }
             | TypedExprKind::Match { .. } => {
                 self.evaluate_structured_expression(expression, constants, functions, values)
             }
@@ -2910,12 +5272,26 @@ impl ExpansionEvaluator {
                     return Ok(None);
                 };
                 let EvalValue::Record { fields, .. } = target else {
-                    panic!("field projection requires a record value");
+                    return Ok(None);
                 };
                 Ok(fields
                     .into_iter()
                     .find(|(candidate, _)| candidate == field)
                     .and_then(|(_, value)| value))
+            }
+            TypedExprKind::TimedFieldAccess { target, field, .. } => {
+                let target = self.evaluate_expression(target, constants, functions, values)?;
+                let Some(EvalValue::Timed { at, payload }) = target else {
+                    return Ok(None);
+                };
+                match field {
+                    TimedField::At => Ok(Some(EvalValue::U64(at))),
+                    TimedField::Payload => Ok(*payload),
+                }
+            }
+            TypedExprKind::EventFieldAccess { target, .. } => {
+                self.evaluate_expression(target, constants, functions, values)?;
+                Ok(None)
             }
             TypedExprKind::Match { scrutinee, arms } => {
                 let value = self.evaluate_expression(scrutinee, constants, functions, values)?;
@@ -2923,6 +5299,9 @@ impl ExpansionEvaluator {
                     return self
                         .evaluate_unknown_match_arms(arms, None, constants, functions, values);
                 };
+                if matches!(value, EvalValue::RuntimeVariant) {
+                    return Ok(Some(EvalValue::runtime()));
+                }
 
                 for arm in arms {
                     let mut saved = Vec::new();
@@ -3037,11 +5416,21 @@ impl ExpansionEvaluator {
             .get(function.index())
             .expect("a resolved function must have a typed definition");
         let mut saved = Vec::with_capacity(arguments.len());
+        let mut saved_lambdas = Vec::with_capacity(arguments.len());
         let result = (|| {
             for (argument, parameter) in arguments.iter().zip(&definition.parameters) {
                 let value = self.evaluate_expression(argument, constants, functions, values)?;
                 saved.push((parameter.id, values.get(&parameter.id).cloned()));
                 values.insert(parameter.id, value);
+                saved_lambdas.push((
+                    parameter.id,
+                    self.inline_lambdas.get(&parameter.id).cloned(),
+                ));
+                if let TypedExprKind::InlineFunction(reducer) = &argument.kind {
+                    self.inline_lambdas.insert(parameter.id, reducer.clone());
+                } else {
+                    self.inline_lambdas.remove(&parameter.id);
+                }
             }
 
             self.call_stack.push(expression.span);
@@ -3055,6 +5444,13 @@ impl ExpansionEvaluator {
                 values.insert(id, previous);
             } else {
                 values.remove(&id);
+            }
+        }
+        for (id, previous) in saved_lambdas.into_iter().rev() {
+            if let Some(previous) = previous {
+                self.inline_lambdas.insert(id, previous);
+            } else {
+                self.inline_lambdas.remove(&id);
             }
         }
         self.call_depth -= 1;
@@ -3124,6 +5520,23 @@ fn bind_eval_pattern(
             values.insert(*id, value.cloned());
             EvalPatternMatch::Match
         }
+        TypedPatternKind::OptionNone => match value {
+            None => EvalPatternMatch::Unknown,
+            Some(EvalValue::Option { some: false, .. }) => EvalPatternMatch::Match,
+            _ => EvalPatternMatch::Mismatch,
+        },
+        TypedPatternKind::OptionSome(pattern) => match value {
+            None => {
+                let matched = bind_eval_pattern(pattern, None, values, saved);
+                debug_assert_ne!(matched, EvalPatternMatch::Mismatch);
+                EvalPatternMatch::Unknown
+            }
+            Some(EvalValue::Option {
+                some: true,
+                payload,
+            }) => bind_eval_pattern(pattern, payload.as_ref().as_ref(), values, saved),
+            _ => EvalPatternMatch::Mismatch,
+        },
         TypedPatternKind::Record {
             record: expected,
             fields: patterns,

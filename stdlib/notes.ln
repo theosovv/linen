@@ -1,0 +1,138 @@
+export type NoteId = {
+  value: U64,
+};
+
+export type NoteEvent =
+  | NoteOn { note_id: NoteId, frequency_hz: Sig, velocity: Sig }
+  | NoteOff { note_id: NoteId }
+  | NoteReset;
+
+export type MonoState = {
+  active_note: Option<NoteId>,
+  frequency_hz: Sig,
+  velocity: Sig,
+  gate: Bool,
+  trigger: Bool,
+};
+
+type MonoWrite =
+  | StoreMono
+  | KeepMono;
+
+let both_bool = (left: Bool, right: Bool): Bool =>
+  select_u64(left, select_u64(right, u64(1), u64(0)), u64(0)) == u64(1);
+
+let same_note_option = (left: Option<NoteId>, right: Option<NoteId>): Bool =>
+  match left {
+    | None => match right {
+        | None => true,
+        | Some(other_note) => false,
+      },
+    | Some(left_id) => match right {
+        | None => false,
+        | Some(right_id) => left_id.value == right_id.value,
+      },
+  };
+
+let same_mono = (left: MonoState, right: MonoState): Bool => {
+  let notes_match = same_note_option(left.active_note, right.active_note);
+  let frequency_match = left.frequency_hz == right.frequency_hz;
+  let velocity_match = left.velocity == right.velocity;
+  let gate_match = select_u64(left.gate, u64(1), u64(0)) == select_u64(right.gate, u64(1), u64(0));
+  let trigger_match =
+    select_u64(left.trigger, u64(1), u64(0)) == select_u64(right.trigger, u64(1), u64(0));
+  both_bool(
+    both_bool(notes_match, frequency_match),
+    both_bool(velocity_match, both_bool(gate_match, trigger_match))
+  )
+};
+
+export let A4: Float = 440;
+export let C4: Float = 261.6255653005986;
+export let E4: Float = 329.6275569128699;
+export let G4: Float = 391.99543598174927;
+
+export let mono_idle = (frequency_hz: Sig): MonoState => {
+  let active_note: Option<NoteId> = None;
+  let state: MonoState = MonoState {
+    active_note: active_note,
+    frequency_hz: frequency_hz,
+    velocity: 0,
+    gate: false,
+    trigger: false,
+  };
+  state
+};
+
+export let fold_mono = (previous: MonoState, occurrence: NoteEvent): MonoState => {
+  let inactive: Option<NoteId> = None;
+  match occurrence {
+    | NoteOn { note_id, frequency_hz, velocity } => {
+      let checked_frequency = ensure_finite32(frequency_hz);
+      let positive_frequency = ensure(checked_frequency > 0);
+      let checked_velocity = ensure_finite32(velocity);
+      let nonnegative_velocity = ensure(checked_velocity >= 0);
+      let bounded_velocity = ensure(checked_velocity <= 1);
+      MonoState {
+        active_note: Some(note_id),
+        frequency_hz: checked_frequency,
+        velocity: checked_velocity,
+        gate: true,
+        trigger: true,
+      }
+    },
+    | NoteOff { note_id } => {
+      let matching = match previous.active_note {
+        | Some(active) => active.value == note_id.value,
+        | None => false,
+      };
+      let cleared = MonoState {
+        active_note: inactive,
+        frequency_hz: previous.frequency_hz,
+        velocity: previous.velocity,
+        gate: false,
+        trigger: false,
+      };
+      select_value(matching, cleared, previous)
+    },
+    | NoteReset => MonoState {
+        active_note: inactive,
+        frequency_hz: previous.frequency_hz,
+        velocity: previous.velocity,
+        gate: false,
+        trigger: false,
+      },
+  }
+};
+
+export let latch_mono = <const N: U64>(
+  input: Events<NoteEvent, N>,
+  initial: MonoState
+): MonoState => {
+  let persistent: Store<MonoState, 1> = store_from_seq([initial]);
+  let saved = store_get(persistent, u64(0));
+  let checked_frequency = ensure_finite32(saved.frequency_hz);
+  let positive_frequency = ensure(checked_frequency > 0);
+  let checked_velocity = ensure_finite32(saved.velocity);
+  let nonnegative_velocity = ensure(checked_velocity >= 0);
+  let bounded_velocity = ensure(checked_velocity <= 1);
+  let gate = match saved.active_note {
+    | None => false,
+    | Some(active) => true,
+  };
+  let transient = MonoState {
+    active_note: saved.active_note,
+    frequency_hz: checked_frequency,
+    velocity: checked_velocity,
+    gate: gate,
+    trigger: false,
+  };
+  let folded: MonoState = fold_events(input, transient, (state, occurrence) =>
+    fold_mono(state, occurrence.payload)
+  );
+  let write_gate = select_value(same_mono(saved, folded), KeepMono, StoreMono);
+  match write_gate {
+    | StoreMono => store_set(persistent, u64(0), folded),
+    | KeepMono => folded,
+  }
+};

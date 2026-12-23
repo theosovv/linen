@@ -8,8 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use linen::kernel::FrameKernelIr;
 use linen::module::ModuleSourceSet;
 use linen::vm::VmConfig;
-use linen::{RealtimeCallback, RenderConfig, compile, compile_executable_modules, compile_modules};
-use linen_frame_kernel_cranelift::{CompiledKernel, create_engine, create_owned_engine};
+use linen::{
+    EngineConfig, EventConfig, EventScalar, OfflineEventInput, QueueId, RealtimeCallback,
+    RenderConfig, compile, compile_executable_modules, compile_modules,
+};
+use linen_frame_kernel_cranelift::{
+    CompiledKernel, ExecutionBackend, create_engine, create_engine_with_backend_and_event_config,
+    create_owned_engine,
+};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -332,4 +338,330 @@ fn spec_10_1_stage8b_compiled_pm_render_and_reset_have_zero_allocations() {
 
     exercise(&mut kernel, &mut output);
     assert_eq!(measure(|| exercise(&mut kernel, &mut output)), 0);
+}
+
+#[test]
+fn spec_4_11_compiled_current_events_have_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let sources = ModuleSourceSet::new(
+        "main.ln",
+        "event input notes: Events<Sig, 2>;\nevent output control: Events<Sig, 3>;\nlet copied = each_events(notes, (occurrence) => emit(control, occurrence.payload));\nlet extra = emit(control, 1.0);\nlet out: Sig = fold_events(control, 0.0, (state, occurrence) => state + occurrence.payload);\nrender 0.375ms;",
+    )
+    .unwrap();
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(6),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::with_capacity(2);
+    input
+        .push(QueueId::new(0), 0, vec![EventScalar::sig(0.5)])
+        .unwrap();
+    input
+        .push(QueueId::new(0), 2, vec![EventScalar::sig(1.5)])
+        .unwrap();
+    let mut block = [0.0; 2];
+    kernel
+        .render_with_events_into(&mut input, &mut block[..1])
+        .unwrap();
+    kernel.reset();
+    input.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+}
+
+#[test]
+fn spec_4_11_compiled_scheduler_has_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let sources = ModuleSourceSet::new(
+        "main.ln",
+        "let pending = scheduler<Sig, 3>();\nlet other = scheduler<Sig, 1>();\nlet scheduled = schedule(pending, u64(2), 1.5);\nlet moved = schedule(pending, u64(4), 2.0);\nlet rescheduled = reschedule(pending, moved.id, u64(4));\nlet cancelled = cancel(pending, moved.id);\nlet found: Sig = match find(pending, scheduled.id) {\n  | None => 0.0,\n  | Some(occurrence) => occurrence.payload,\n};\nlet extra = schedule(other, u64(4), 1.0);\nlet removed = clear(other);\nlet current: Sig = fold_events(events(pending), 0.0, (state, occurrence) => state + occurrence.payload);\nlet out = current + found + narrow_u64(removed) + select32(cancelled, 0.0, 1.0);\nrender 0.375ms;",
+    )
+    .unwrap();
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 8_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(16),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+}
+
+#[test]
+fn spec_4_11_compiled_pattern_automation_has_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08c7-pattern-automation.ln"),
+    )
+    .unwrap();
+    for (path, source) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/envelopes.ln",
+            include_str!("../../../stdlib/envelopes.ln"),
+        ),
+        (
+            "stdlib/events.ln",
+            include_str!("../../../stdlib/events.ln"),
+        ),
+        ("stdlib/notes.ln", include_str!("../../../stdlib/notes.ln")),
+        (
+            "stdlib/automation.ln",
+            include_str!("../../../stdlib/automation.ln"),
+        ),
+        (
+            "stdlib/sequencers.ln",
+            include_str!("../../../stdlib/sequencers.ln"),
+        ),
+    ] {
+        sources.add_module(path, source).unwrap();
+    }
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 48_000,
+            block_size: 2,
+            ..VmConfig::default()
+        },
+        &EventConfig {
+            trace_capacity: Some(128),
+            ..EventConfig::default()
+        },
+    )
+    .unwrap();
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 2];
+    for count in [2, 1, 0] {
+        kernel
+            .render_with_events_into(&mut input, &mut block[..count])
+            .unwrap();
+    }
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            for count in [2, 1, 0] {
+                kernel
+                    .render_with_events_into(&mut input, &mut block[..count])
+                    .unwrap();
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+}
+
+#[test]
+fn spec_4_11_compiled_event_audio_stress_has_zero_steady_state_allocations() {
+    let _guard = test_lock();
+    let mut sources = ModuleSourceSet::new(
+        "main.ln",
+        include_str!("../../../fixtures/valid/stage-08c8-event-audio-stress.ln"),
+    )
+    .unwrap();
+    for (path, source) in [
+        (
+            "stdlib/constants.ln",
+            include_str!("../../../stdlib/constants.ln"),
+        ),
+        (
+            "stdlib/oscillators.ln",
+            include_str!("../../../stdlib/oscillators.ln"),
+        ),
+        (
+            "stdlib/envelopes.ln",
+            include_str!("../../../stdlib/envelopes.ln"),
+        ),
+        (
+            "stdlib/events.ln",
+            include_str!("../../../stdlib/events.ln"),
+        ),
+        ("stdlib/notes.ln", include_str!("../../../stdlib/notes.ln")),
+        (
+            "stdlib/automation.ln",
+            include_str!("../../../stdlib/automation.ln"),
+        ),
+        (
+            "stdlib/sequencers.ln",
+            include_str!("../../../stdlib/sequencers.ln"),
+        ),
+        (
+            "stdlib/filters.ln",
+            include_str!("../../../stdlib/filters.ln"),
+        ),
+    ] {
+        sources.add_module(path, source).unwrap();
+    }
+    let program = compile_executable_modules(
+        &sources,
+        Default::default(),
+        RenderConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..RenderConfig::default()
+        },
+    )
+    .unwrap()
+    .result
+    .unwrap();
+    let config = EventConfig {
+        trace_capacity: Some(256),
+        ..EventConfig::default()
+    };
+    let lengths = [128, 3, 64, 1, 0];
+    let mut input = OfflineEventInput::default();
+    let mut block = [0.0; 128];
+    let ir = FrameKernelIr::lower(&program.as_compiled().bytecode).unwrap();
+    let mut kernel = CompiledKernel::new_with_event_config(
+        &ir,
+        VmConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..VmConfig::default()
+        },
+        &config,
+    )
+    .unwrap();
+    for _ in 0..50 {
+        for count in lengths {
+            kernel
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    kernel.reset();
+    assert_eq!(
+        measure(|| {
+            for _ in 0..50 {
+                for count in lengths {
+                    kernel
+                        .render_with_events_into(&mut input, &mut block[..count])
+                        .unwrap();
+                }
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| kernel.reset()), 0);
+
+    let mut engine = create_engine_with_backend_and_event_config(
+        &program,
+        EngineConfig {
+            sample_rate: 48_000,
+            block_size: 128,
+            ..EngineConfig::default()
+        },
+        ExecutionBackend::Cranelift,
+        &config,
+    )
+    .unwrap();
+    for _ in 0..50 {
+        for count in lengths {
+            engine
+                .render_with_events_into(&mut input, &mut block[..count])
+                .unwrap();
+        }
+    }
+    engine.reset();
+    assert_eq!(
+        measure(|| {
+            for _ in 0..50 {
+                for count in lengths {
+                    engine
+                        .render_with_events_into(&mut input, &mut block[..count])
+                        .unwrap();
+                }
+            }
+        }),
+        0
+    );
+    assert_eq!(measure(|| engine.reset()), 0);
 }

@@ -1,0 +1,429 @@
+use "stdlib/automation.ln" as automation;
+use "stdlib/events.ln" as events;
+use "stdlib/notes.ln" as notes;
+
+export type PatternMode =
+  | OneShot
+  | Loop { period: U64 };
+
+export type SequencerControl =
+  | Cancel
+  | Reset
+  | Restart { start: U64 };
+
+export type NoteStep =
+  | Rest
+  | Note { frequency_hz: Sig, velocity: Sig, duration: U64 };
+
+type ScoreRegistration =
+  | ScoreFresh
+  | ScoreRegistered;
+
+type Playback =
+  | Fresh
+  | Armed { start: U64 }
+  | Waiting { next: U64 }
+  | Stopped
+  | Finished;
+
+type PlaybackGate =
+  | PlayNow
+  | WaitForStart;
+
+type NoteIdLimit =
+  | AdvanceNoteId
+  | ExhaustNoteId;
+
+let validate_pattern = <T, const P: U64>(
+  mode: PatternMode,
+  pattern: Seq<Timed<T>, P>
+): Bool => match mode {
+  | OneShot => true,
+  | Loop { period } => {
+    let positive_period = ensure(period > u64(0));
+    let valid_offsets = fold_seq(pattern, u64(1), (valid, occurrence) =>
+      select_u64(occurrence.at < period, valid, u64(0))
+    );
+    let checked_offsets = ensure(valid_offsets == u64(1));
+    true
+  },
+};
+
+let apply_control = <T, const N: U64>(
+  scheduler: Scheduler<T, N>,
+  playback: Store<Playback, 1>,
+  clock: U64,
+  command: SequencerControl
+): U64 => match command {
+  | Cancel => {
+    let cleared = clear(scheduler);
+    let stopped = store_set(playback, u64(0), Stopped);
+    cleared
+  },
+  | Reset => {
+    let cleared = clear(scheduler);
+    let stopped = store_set(playback, u64(0), Stopped);
+    cleared
+  },
+  | Restart { start } => {
+    let current_or_future = ensure(start >= clock);
+    let cleared = clear(scheduler);
+    let armed = store_set(playback, u64(0), Armed { start: start });
+    cleared
+  },
+};
+
+let sync_pattern = <T, const N: U64, const P: U64>(
+  scheduler: Scheduler<T, N>,
+  playback: Store<Playback, 1>,
+  clock: U64,
+  start: U64,
+  mode: PatternMode,
+  pattern: Seq<Timed<T>, P>
+): U64 => match store_get(playback, u64(0)) {
+  | Fresh => {
+    let current_or_future = ensure(start >= clock);
+    let valid_pattern = validate_pattern<T, P>(mode, pattern);
+    let gate = select_value(clock == start, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => {
+        let waiting = store_set(playback, u64(0), Waiting { next: start });
+        u64(0)
+      },
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule(scheduler, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = start + period;
+          let checked_iteration = ensure(next_iteration > start);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = start + occurrence.at;
+            let checked_at = ensure(at >= start);
+            schedule(scheduler, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Armed { start: armed_start } => {
+    let current_or_future = ensure(armed_start >= clock);
+    let valid_pattern = validate_pattern<T, P>(mode, pattern);
+    let gate = select_value(clock == armed_start, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => {
+        let waiting = store_set(playback, u64(0), Waiting { next: armed_start });
+        u64(0)
+      },
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule(scheduler, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = armed_start + period;
+          let checked_iteration = ensure(next_iteration > armed_start);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = armed_start + occurrence.at;
+            let checked_at = ensure(at >= armed_start);
+            schedule(scheduler, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Waiting { next } => {
+    let gate = select_value(clock == next, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => u64(0),
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule(scheduler, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = next + period;
+          let checked_iteration = ensure(next_iteration > next);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = next + occurrence.at;
+            let checked_at = ensure(at >= next);
+            schedule(scheduler, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Stopped => u64(0),
+  | Finished => u64(0),
+};
+
+let schedule_note_step = <const N: U64>(
+  scheduler: Scheduler<notes.NoteEvent, N>,
+  next_note_id: Store<U64, 1>,
+  at: U64,
+  step: NoteStep
+): U64 => match step {
+  | Rest => u64(0),
+  | Note { frequency_hz, velocity, duration } => {
+    let off_at = at + duration;
+    let checked_off_at = ensure(off_at >= at);
+    let next = store_get(next_note_id, u64(0));
+    let available = ensure(next != u64(0));
+    let note_id = notes.NoteId { value: next };
+    let limit = select_value(next == 0xffffffffffffffff, ExhaustNoteId, AdvanceNoteId);
+    let advanced = match limit {
+      | ExhaustNoteId => store_set(next_note_id, u64(0), u64(0)),
+      | AdvanceNoteId => store_set(next_note_id, u64(0), next + u64(1)),
+    };
+    let started = schedule(scheduler, at, notes.NoteOn {
+      note_id: note_id,
+      frequency_hz: frequency_hz,
+      velocity: velocity,
+    });
+    let stopped = schedule(scheduler, off_at, notes.NoteOff { note_id: note_id });
+    u64(2)
+  },
+};
+
+let sync_notes = <const N: U64, const P: U64>(
+  scheduler: Scheduler<notes.NoteEvent, N>,
+  playback: Store<Playback, 1>,
+  clock: U64,
+  start: U64,
+  mode: PatternMode,
+  pattern: Seq<Timed<NoteStep>, P>,
+  next_note_id: Store<U64, 1>
+): U64 => match store_get(playback, u64(0)) {
+  | Fresh => {
+    let current_or_future = ensure(start >= clock);
+    let valid_pattern = validate_pattern<NoteStep, P>(mode, pattern);
+    let gate = select_value(clock == start, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => {
+        let waiting = store_set(playback, u64(0), Waiting { next: start });
+        u64(0)
+      },
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule_note_step<N>(scheduler, next_note_id, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = start + period;
+          let checked_iteration = ensure(next_iteration > start);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = start + occurrence.at;
+            let checked_at = ensure(at >= start);
+            schedule_note_step<N>(scheduler, next_note_id, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Armed { start: armed_start } => {
+    let current_or_future = ensure(armed_start >= clock);
+    let valid_pattern = validate_pattern<NoteStep, P>(mode, pattern);
+    let gate = select_value(clock == armed_start, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => {
+        let waiting = store_set(playback, u64(0), Waiting { next: armed_start });
+        u64(0)
+      },
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule_note_step<N>(scheduler, next_note_id, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = armed_start + period;
+          let checked_iteration = ensure(next_iteration > armed_start);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = armed_start + occurrence.at;
+            let checked_at = ensure(at >= armed_start);
+            schedule_note_step<N>(scheduler, next_note_id, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Waiting { next } => {
+    let gate = select_value(clock == next, PlayNow, WaitForStart);
+    match gate {
+      | WaitForStart => u64(0),
+      | PlayNow => match mode {
+        | OneShot => {
+          let scheduled = each_seq(pattern, (occurrence) =>
+            schedule_note_step<N>(scheduler, next_note_id, occurrence.at, occurrence.payload)
+          );
+          let finished = store_set(playback, u64(0), Finished);
+          u64(1)
+        },
+        | Loop { period } => {
+          let next_iteration = next + period;
+          let checked_iteration = ensure(next_iteration > next);
+          let scheduled = each_seq(pattern, (occurrence) => {
+            let at = next + occurrence.at;
+            let checked_at = ensure(at >= next);
+            schedule_note_step<N>(scheduler, next_note_id, at, occurrence.payload)
+          });
+          let waiting = store_set(playback, u64(0), Waiting { next: next_iteration });
+          u64(1)
+        },
+      },
+    }
+  },
+  | Stopped => u64(0),
+  | Finished => u64(0),
+};
+
+export let schedule_score = <T, const N: U64, const P: U64>(
+  scheduler: Scheduler<T, N>,
+  score: Seq<Timed<T>, P>
+): Events<T, N> => {
+  let registration: Store<ScoreRegistration, 1> = store_from_seq([ScoreFresh]);
+  let registered = match store_get(registration, u64(0)) {
+    | ScoreFresh => {
+      let scheduled = each_seq(score, (occurrence) =>
+        schedule(scheduler, occurrence.at, occurrence.payload)
+      );
+      let completed = store_set(registration, u64(0), ScoreRegistered);
+      u64(1)
+    },
+    | ScoreRegistered => u64(0),
+  };
+  events(scheduler)
+};
+
+export let play = <T, const N: U64, const C: U64, const P: U64>(
+  scheduler: Scheduler<T, N>,
+  control: Events<SequencerControl, C>,
+  start: U64,
+  mode: PatternMode,
+  pattern: Seq<Timed<T>, P>
+): Events<T, N> => {
+  let playback: Store<Playback, 1> = store_from_seq([Fresh]);
+  let clock = feedback(previous: U64, u64(0)) { previous + u64(1) } - u64(1);
+  let handled = each_events(control, (occurrence) =>
+    apply_control(scheduler, playback, clock, occurrence.payload)
+  );
+  let synchronized = sync_pattern<T, N, P>(
+    scheduler,
+    playback,
+    clock,
+    start,
+    mode,
+    pattern
+  );
+  events(scheduler)
+};
+
+export let play_notes = <const N: U64, const C: U64, const P: U64>(
+  scheduler: Scheduler<notes.NoteEvent, N>,
+  control: Events<SequencerControl, C>,
+  start: U64,
+  mode: PatternMode,
+  pattern: Seq<Timed<NoteStep>, P>
+): Events<notes.NoteEvent, N> => {
+  let playback: Store<Playback, 1> = store_from_seq([Fresh]);
+  let clock = feedback(previous: U64, u64(0)) { previous + u64(1) } - u64(1);
+  let next_note_id: Store<U64, 1> = store_from_seq([u64(1)]);
+  let handled = each_events(control, (occurrence) => {
+    let controlled = apply_control(scheduler, playback, clock, occurrence.payload);
+    match occurrence.payload {
+      | Cancel => u64(0),
+      | Reset => {
+        let reset_cursor = store_set(next_note_id, u64(0), u64(1));
+        u64(1)
+      },
+      | Restart { start: _ } => {
+        let reset_cursor = store_set(next_note_id, u64(0), u64(1));
+        u64(1)
+      },
+    }
+  });
+  let synchronized = sync_notes<N, P>(
+    scheduler,
+    playback,
+    clock,
+    start,
+    mode,
+    pattern,
+    next_note_id
+  );
+  events(scheduler)
+};
+
+export let note_resets = <const C: U64, const N: U64>(
+  control: Events<SequencerControl, C>,
+  output: Events<notes.NoteEvent, N>
+): Events<notes.NoteEvent, N> => {
+  let applied = each_events(control, (occurrence) => match occurrence.payload {
+    | Reset => {
+      let emitted = emit(output, notes.NoteReset);
+      u64(1)
+    },
+    | Cancel => u64(0),
+    | Restart { start: _ } => u64(0),
+  });
+  output
+};
+
+export let parameter_resets = <const C: U64, const P: U64, const N: U64>(
+  control: Events<SequencerControl, C>,
+  initial: Seq<automation.ParameterState, P>,
+  output: Events<automation.ParameterEvent, N>
+): Events<automation.ParameterEvent, N> => {
+  let applied = each_events(control, (occurrence) => match occurrence.payload {
+    | Reset => {
+      let resets = each_seq(initial, (parameter) =>
+        emit(output, automation.ParameterReset { parameter: parameter.parameter })
+      );
+      u64(1)
+    },
+    | Cancel => u64(0),
+    | Restart { start: _ } => u64(0),
+  });
+  output
+};
+
+export let transpose = <const N: U64, const M: U64>(
+  input: Events<notes.NoteEvent, N>,
+  output: Events<notes.NoteEvent, M>,
+  ratio: Sig
+): Events<notes.NoteEvent, M> => events.map(input, output, (occurrence) =>
+  match occurrence {
+    | notes.NoteOn { note_id, frequency_hz, velocity } => notes.NoteOn {
+      note_id: note_id,
+      frequency_hz: frequency_hz * ratio,
+      velocity: velocity,
+    },
+    | notes.NoteOff { note_id } => notes.NoteOff { note_id: note_id },
+    | notes.NoteReset => notes.NoteReset,
+  }
+);

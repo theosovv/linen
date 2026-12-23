@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use crate::{
     Diagnostic, DiagnosticLabel, ErrorCode, SourceMap, SourceSpan,
-    ir::{Node, NodeOp, StateGroupId},
+    event::{EventDirection, EventScalarType},
+    ir::{ControlId, Node, NodeOp, StateGroupId},
 };
 
 use super::{Graph, LazyRegion, NodeId, ValueType, graph::const_float_value};
@@ -58,6 +59,26 @@ pub enum IrVerifyError {
     InvalidFeedbackGroup {
         node: NodeId,
         group: StateGroupId,
+    },
+    InvalidStore {
+        node: NodeId,
+        store: usize,
+    },
+    InvalidSequence {
+        node: NodeId,
+        sequence: usize,
+    },
+    InvalidControl {
+        node: NodeId,
+        control: ControlId,
+    },
+    InvalidEvent {
+        node: NodeId,
+        stream: usize,
+    },
+    InvalidEmit {
+        node: NodeId,
+        call: usize,
     },
     MissingFeedbackGroupCommit {
         group: StateGroupId,
@@ -130,6 +151,15 @@ fn expect_input(
     Ok(())
 }
 
+fn event_value_type(ty: EventScalarType) -> ValueType {
+    match ty {
+        EventScalarType::Sig => ValueType::Sig,
+        EventScalarType::Sig64 => ValueType::Sig64,
+        EventScalarType::U64 => ValueType::U64,
+        EventScalarType::Bool => ValueType::Bool,
+    }
+}
+
 fn expect_result(node: &Node, expected: ValueType) -> Result<(), IrVerifyError> {
     if node.result_type != expected {
         return Err(IrVerifyError::ResultTypeMismatch {
@@ -197,6 +227,7 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         NodeOp::LiftFloatToSig(input)
         | NodeOp::LiftFloatToSig64(input)
         | NodeOp::Wide(input)
+        | NodeOp::WideU64(input)
         | NodeOp::Narrow(input)
         | NodeOp::NarrowU64(input)
         | NodeOp::U64FromFloat(input)
@@ -209,7 +240,13 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
         | NodeOp::PhaseStep(input)
         | NodeOp::Neg(input)
         | NodeOp::Ensure(input)
+        | NodeOp::BoundsCheck { index: input, .. }
+        | NodeOp::StoreGet { index: input, .. }
         | NodeOp::FeedbackGroupRead { initial: input, .. } => visit(*input),
+        NodeOp::PhaseWithReset { reset, frequency } => {
+            visit(*reset);
+            visit(*frequency);
+        }
         NodeOp::Min(left, right)
         | NodeOp::Max(left, right)
         | NodeOp::Compare { left, right, .. }
@@ -230,6 +267,64 @@ fn for_each_input(op: &NodeOp, mut visit: impl FnMut(NodeId)) {
             visit(*state);
             visit(*value);
         }
+        NodeOp::StoreSet { index, values, .. } => {
+            visit(*index);
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::SeqWrite { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::SeqGet { index, .. } => visit(*index),
+        NodeOp::Emit { values, .. } => {
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::Schedule { at, values, .. } => {
+            visit(*at);
+            for value in values {
+                visit(*value);
+            }
+        }
+        NodeOp::Cancel { id, .. } | NodeOp::Find { id, .. } => visit(*id),
+        NodeOp::Reschedule { id, new_at, .. } => {
+            visit(*id);
+            visit(*new_at);
+        }
+        NodeOp::EventLength { .. }
+        | NodeOp::EventRead { .. }
+        | NodeOp::EmitResult { .. }
+        | NodeOp::Clear { .. }
+        | NodeOp::EventResultPayload { .. } => {}
+        NodeOp::BoundedLoop {
+            length,
+            initial,
+            body,
+            ..
+        } => {
+            visit(*length);
+            for input in initial.iter().chain(&body.roots).chain(&body.outputs) {
+                visit(*input);
+            }
+        }
+        NodeOp::RuntimeMatch { arms, .. } => {
+            for arm in arms {
+                if let Some(condition) = arm.condition {
+                    visit(condition);
+                }
+                for input in arm.region.roots.iter().chain(&arm.region.outputs) {
+                    visit(*input);
+                }
+            }
+        }
+        NodeOp::LoopIndex { .. }
+        | NodeOp::LoopAccumulator { .. }
+        | NodeOp::LoopResult { .. }
+        | NodeOp::MatchResult { .. } => {}
         NodeOp::FeedbackGroupCommit {
             fields, outputs, ..
         } => {
@@ -269,18 +364,44 @@ fn flatten_region(
     seen: &mut std::collections::BTreeSet<NodeId>,
 ) {
     for node in &region.nodes {
-        if let NodeOp::LazySelect {
+        flatten_node_regions(node, nodes, seen);
+    }
+}
+
+fn flatten_control_region(
+    region: &super::ControlRegion,
+    nodes: &mut Vec<super::Node>,
+    seen: &mut std::collections::BTreeSet<NodeId>,
+) {
+    for node in &region.nodes {
+        flatten_node_regions(node, nodes, seen);
+    }
+}
+
+fn flatten_node_regions(
+    node: &super::Node,
+    nodes: &mut Vec<super::Node>,
+    seen: &mut std::collections::BTreeSet<NodeId>,
+) {
+    match &node.op {
+        NodeOp::LazySelect {
             when_true,
             when_false,
             ..
-        } = &node.op
-        {
+        } => {
             flatten_region(when_true, nodes, seen);
             flatten_region(when_false, nodes, seen);
         }
-        if seen.insert(node.id) {
-            nodes.push(node.clone());
+        NodeOp::BoundedLoop { body, .. } => flatten_control_region(body, nodes, seen),
+        NodeOp::RuntimeMatch { arms, .. } => {
+            for arm in arms {
+                flatten_control_region(&arm.region, nodes, seen);
+            }
         }
+        _ => {}
+    }
+    if seen.insert(node.id) {
+        nodes.push(node.clone());
     }
 }
 
@@ -288,15 +409,7 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
     let mut nodes = graph.nodes.clone();
     let mut seen = nodes.iter().map(|node| node.id).collect();
     for node in &graph.nodes {
-        if let NodeOp::LazySelect {
-            when_true,
-            when_false,
-            ..
-        } = &node.op
-        {
-            flatten_region(when_true, &mut nodes, &mut seen);
-            flatten_region(when_false, &mut nodes, &mut seen);
-        }
+        flatten_node_regions(node, &mut nodes, &mut seen);
     }
     if nodes.len() == graph.nodes.len() {
         return Ok(graph.clone());
@@ -342,11 +455,39 @@ fn expand_lazy_graph(graph: &Graph) -> Result<Graph, IrVerifyError> {
         .get(&graph.output)
         .copied()
         .ok_or(IrVerifyError::UnknownOutput(graph.output))?;
+    let stores = graph
+        .stores
+        .iter()
+        .map(|store| {
+            Ok(super::StoreDescriptor {
+                capacity: store.capacity,
+                leaves_per_element: store.leaves_per_element,
+                leaf_types: store.leaf_types.clone(),
+                initial: store
+                    .initial
+                    .iter()
+                    .map(|initial| {
+                        replacements
+                            .get(initial)
+                            .copied()
+                            .ok_or(IrVerifyError::UnknownInput {
+                                node: output,
+                                input: *initial,
+                            })
+                    })
+                    .collect::<Result<_, IrVerifyError>>()?,
+            })
+        })
+        .collect::<Result<_, IrVerifyError>>()?;
     Ok(Graph {
         nodes: remapped,
         roots,
         output,
         render_samples: graph.render_samples,
+        stores,
+        sequences: graph.sequences.clone(),
+        events: graph.events.clone(),
+        event_memory_bytes: graph.event_memory_bytes,
     })
 }
 
@@ -365,10 +506,155 @@ pub(crate) fn graph_has_lazy_select(graph: &Graph) -> bool {
         .any(|node| matches!(node.op, NodeOp::LazySelect { .. }))
 }
 
+pub(crate) fn graph_has_bounded_control(graph: &Graph) -> bool {
+    graph.nodes.iter().any(|node| {
+        matches!(
+            node.op,
+            NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+enum ControlKind {
+    Loop(usize, Option<usize>),
+    Match(usize),
+}
+
+fn read_only_region(region: &super::ControlRegion) -> bool {
+    region.nodes.iter().all(|node| match &node.op {
+        NodeOp::Phase(_)
+        | NodeOp::PhaseWithReset { .. }
+        | NodeOp::Delay { .. }
+        | NodeOp::FeedbackRead { .. }
+        | NodeOp::FeedbackWrite { .. }
+        | NodeOp::FeedbackGroupRead { .. }
+        | NodeOp::FeedbackGroupWrite { .. }
+        | NodeOp::FeedbackGroupCommit { .. }
+        | NodeOp::StoreSet { .. }
+        | NodeOp::Emit { .. }
+        | NodeOp::Schedule { .. }
+        | NodeOp::Cancel { .. }
+        | NodeOp::Reschedule { .. }
+        | NodeOp::Clear { .. } => false,
+        NodeOp::BoundedLoop {
+            body, read_only, ..
+        } => *read_only && read_only_region(body),
+        NodeOp::RuntimeMatch { arms, .. } => arms.iter().all(|arm| read_only_region(&arm.region)),
+        _ => true,
+    })
+}
+
 pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
     let expanded = expand_lazy_graph(graph)?;
     let graph = &expanded;
+    for (store_index, store) in graph.stores.iter().enumerate() {
+        let expected = usize::try_from(store.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(store.leaves_per_element));
+        if store.leaves_per_element != store.leaf_types.len()
+            || expected != Some(store.initial.len())
+        {
+            return Err(IrVerifyError::InvalidStore {
+                node: graph.output,
+                store: store_index,
+            });
+        }
+        for (index, initial) in store.initial.iter().enumerate() {
+            let leaf = index % store.leaves_per_element.max(1);
+            let expected_type = store.leaf_types[leaf];
+            if expected_type == ValueType::Bool {
+                if !matches!(graph.nodes[initial.index()].op, NodeOp::ConstBool(_)) {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: *initial,
+                        store: store_index,
+                    });
+                }
+                continue;
+            }
+            let verification_node = Node {
+                id: NodeId::new(graph.nodes.len()),
+                result_type: expected_type,
+                ..graph.nodes[graph.output.index()].clone()
+            };
+            if expect_feedback_initial(graph, &verification_node, *initial).is_err() {
+                return Err(IrVerifyError::InvalidStore {
+                    node: *initial,
+                    store: store_index,
+                });
+            }
+        }
+    }
+    for (sequence_index, sequence) in graph.sequences.iter().enumerate() {
+        if sequence.leaves_per_element != sequence.leaf_types.len()
+            || sequence.leaf_types.iter().any(|ty| {
+                !matches!(
+                    ty,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                )
+            })
+        {
+            return Err(IrVerifyError::InvalidSequence {
+                node: graph.output,
+                sequence: sequence_index,
+            });
+        }
+    }
+    let mut event_ids = BTreeMap::new();
+    for (stream, descriptor) in graph.events.iter().enumerate() {
+        let valid_capacity = usize::try_from(descriptor.capacity)
+            .ok()
+            .and_then(|capacity| capacity.checked_mul(descriptor.leaves_per_event()));
+        if valid_capacity.is_none() || event_ids.insert(descriptor.id, stream).is_some() {
+            return Err(IrVerifyError::InvalidEvent {
+                node: graph.output,
+                stream,
+            });
+        }
+    }
+    let mut controls = BTreeMap::new();
+    for node in &graph.nodes {
+        let (control, kind) = match &node.op {
+            NodeOp::BoundedLoop {
+                control,
+                initial,
+                event,
+                ..
+            } => (*control, ControlKind::Loop(initial.len(), *event)),
+            NodeOp::RuntimeMatch { control, arms } => (
+                *control,
+                ControlKind::Match(arms.first().map_or(0, |arm| arm.region.outputs.len())),
+            ),
+            _ => continue,
+        };
+        if controls.insert(control, kind).is_some() {
+            return Err(IrVerifyError::InvalidControl {
+                node: node.id,
+                control,
+            });
+        }
+    }
+    if controls
+        .keys()
+        .enumerate()
+        .any(|(index, control)| control.index() != index)
+    {
+        let node = graph
+            .nodes
+            .iter()
+            .find(|node| {
+                matches!(
+                    node.op,
+                    NodeOp::BoundedLoop { .. } | NodeOp::RuntimeMatch { .. }
+                )
+            })
+            .map_or(graph.output, |node| node.id);
+        let control = controls.keys().next().copied().unwrap_or(ControlId::new(0));
+        return Err(IrVerifyError::InvalidControl { node, control });
+    }
     let mut feedback_writes = Vec::new();
+    let mut emits = BTreeMap::new();
+    let mut find_calls = BTreeMap::new();
     let mut groups: BTreeMap<StateGroupId, GroupProtocol> = BTreeMap::new();
     for (index, node) in graph.nodes.iter().enumerate() {
         let expected = NodeId::new(index);
@@ -395,6 +681,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
             }
             NodeOp::Wide(input) => {
                 expect_input(graph, node, *input, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
+            NodeOp::WideU64(input) => {
+                expect_input(graph, node, *input, ValueType::U64)?;
                 expect_result(node, ValueType::Sig64)?;
             }
             NodeOp::Narrow(input) => {
@@ -450,6 +740,11 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                 expect_input(graph, node, *frequency, ValueType::Sig)?;
                 expect_result(node, ValueType::Sig64)?;
             }
+            NodeOp::PhaseWithReset { reset, frequency } => {
+                expect_input(graph, node, *reset, ValueType::Bool)?;
+                expect_input(graph, node, *frequency, ValueType::Sig)?;
+                expect_result(node, ValueType::Sig64)?;
+            }
             NodeOp::Select {
                 condition,
                 when_true,
@@ -457,7 +752,10 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
             } => {
                 expect_input(graph, node, *condition, ValueType::Bool)?;
                 let result = input_type(graph, node, *when_true)?;
-                if !matches!(result, ValueType::Sig | ValueType::Sig64 | ValueType::U64) {
+                if !matches!(
+                    result,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) {
                     return Err(IrVerifyError::UnsupportedStereoOperation { node: node.id });
                 }
                 expect_input(graph, node, *when_false, result)?;
@@ -568,6 +866,383 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
                     return Err(IrVerifyError::InvalidOrigin {
                         node: node.id,
                         span: *seconds_span,
+                    });
+                }
+            }
+            NodeOp::BoundsCheck { index, .. } => {
+                expect_input(graph, node, *index, ValueType::U64)?;
+                expect_result(node, ValueType::U64)?;
+            }
+            NodeOp::StoreGet { store, index, leaf } => {
+                let Some(descriptor) = graph.stores.get(*store) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_result(node, *expected)?;
+            }
+            NodeOp::StoreSet {
+                store,
+                index,
+                values,
+            } => {
+                let Some(descriptor) = graph.stores.get(*store) else {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                expect_result(node, ValueType::Unit)?;
+                if values.len() != descriptor.leaf_types.len()
+                    || descriptor.leaves_per_element != descriptor.leaf_types.len()
+                {
+                    return Err(IrVerifyError::InvalidStore {
+                        node: node.id,
+                        store: *store,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    expect_input(graph, node, *value, *expected)?;
+                }
+            }
+            NodeOp::SeqWrite {
+                sequence,
+                element,
+                values,
+            } => {
+                let Some(descriptor) = graph.sequences.get(*sequence) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_result(node, ValueType::Unit)?;
+                if *element >= descriptor.capacity
+                    || values.len() != descriptor.leaf_types.len()
+                    || descriptor.leaves_per_element != descriptor.leaf_types.len()
+                {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                }
+                for (value, expected) in values.iter().zip(&descriptor.leaf_types) {
+                    expect_input(graph, node, *value, *expected)?;
+                }
+            }
+            NodeOp::SeqGet {
+                sequence,
+                index,
+                leaf,
+            } => {
+                let Some(descriptor) = graph.sequences.get(*sequence) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_input(graph, node, *index, ValueType::U64)?;
+                let Some(expected) = descriptor.leaf_types.get(*leaf) else {
+                    return Err(IrVerifyError::InvalidSequence {
+                        node: node.id,
+                        sequence: *sequence,
+                    });
+                };
+                expect_result(node, *expected)?;
+            }
+            NodeOp::BoundedLoop {
+                control,
+                length,
+                initial,
+                body,
+                read_only,
+                event,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *length, ValueType::U64)?;
+                if initial.len() != body.outputs.len()
+                    || (*read_only && !read_only_region(body))
+                    || !matches!(controls.get(control), Some(ControlKind::Loop(..)))
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+                if let Some(stream) = event {
+                    if !event_ids.values().any(|candidate| candidate == stream) {
+                        return Err(IrVerifyError::InvalidEvent {
+                            node: node.id,
+                            stream: *stream,
+                        });
+                    }
+                    let length_node = graph
+                        .nodes
+                        .get(length.index())
+                        .expect("length input was checked");
+                    if !matches!(length_node.op, NodeOp::EventLength { stream: length_stream } if length_stream == *stream)
+                    {
+                        return Err(IrVerifyError::InvalidEvent {
+                            node: node.id,
+                            stream: *stream,
+                        });
+                    }
+                }
+                for (initial, output) in initial.iter().zip(&body.outputs) {
+                    let ty = input_type(graph, node, *initial)?;
+                    expect_input(graph, node, *output, ty)?;
+                }
+                for root in &body.roots {
+                    input_type(graph, node, *root)?;
+                }
+            }
+            NodeOp::EventLength { stream } => {
+                expect_result(node, ValueType::U64)?;
+                if !event_ids.values().any(|candidate| candidate == stream) {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                }
+            }
+            NodeOp::EventRead { control, leaf } => {
+                let Some(ControlKind::Loop(_, Some(stream))) = controls.get(control) else {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                };
+                let descriptor = &graph.events[*stream];
+                let expected = descriptor.leaf_types().nth(*leaf).map(event_value_type);
+                if expected != Some(node.result_type) {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                }
+            }
+            NodeOp::Emit {
+                call,
+                stream,
+                values,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                let Some(descriptor) = graph.events.get(*stream) else {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *stream,
+                    });
+                };
+                if values.len() != descriptor.payload_leaves.len()
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(&descriptor.payload_leaves) {
+                    expect_input(graph, node, *value, event_value_type(*ty))?;
+                }
+            }
+            NodeOp::EmitResult { call, leaf } => {
+                expect_result(node, ValueType::U64)?;
+                if *leaf >= crate::event::EVENT_RESULT_LEAVES || !emits.contains_key(call) {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
+            NodeOp::Schedule {
+                call,
+                scheduler,
+                at,
+                values,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *at, ValueType::U64)?;
+                let Some(descriptor) = graph.events.get(*scheduler) else {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                };
+                if descriptor.direction != EventDirection::Scheduler
+                    || values.len() != descriptor.payload_leaves.len()
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                for (value, ty) in values.iter().zip(&descriptor.payload_leaves) {
+                    expect_input(graph, node, *value, event_value_type(*ty))?;
+                }
+            }
+            NodeOp::Cancel { scheduler, id } => {
+                expect_result(node, ValueType::Bool)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                }
+            }
+            NodeOp::Reschedule {
+                call,
+                scheduler,
+                id,
+                new_at,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                expect_input(graph, node, *new_at, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
+            NodeOp::Find {
+                call,
+                scheduler,
+                id,
+            } => {
+                expect_result(node, ValueType::Unit)?;
+                expect_input(graph, node, *id, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                    || emits.insert(*call, node.id).is_some()
+                {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+                find_calls.insert(*call, *scheduler);
+            }
+            NodeOp::Clear { scheduler } => {
+                expect_result(node, ValueType::U64)?;
+                if graph
+                    .events
+                    .get(*scheduler)
+                    .is_none_or(|descriptor| descriptor.direction != EventDirection::Scheduler)
+                {
+                    return Err(IrVerifyError::InvalidEvent {
+                        node: node.id,
+                        stream: *scheduler,
+                    });
+                }
+            }
+            NodeOp::EventResultPayload { call, leaf } => {
+                let Some(scheduler) = find_calls.get(call).copied() else {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                };
+                let expected = graph.events[scheduler]
+                    .payload_leaves
+                    .get(*leaf)
+                    .copied()
+                    .map(event_value_type);
+                if expected != Some(node.result_type) {
+                    return Err(IrVerifyError::InvalidEmit {
+                        node: node.id,
+                        call: *call,
+                    });
+                }
+            }
+            NodeOp::LoopIndex { control } => {
+                expect_result(node, ValueType::U64)?;
+                if !matches!(controls.get(control), Some(ControlKind::Loop(..))) {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+            }
+            NodeOp::LoopAccumulator { control, leaf } | NodeOp::LoopResult { control, leaf } => {
+                if !matches!(
+                    node.result_type,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) || !matches!(controls.get(control), Some(ControlKind::Loop(count, _)) if leaf < count)
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+            }
+            NodeOp::RuntimeMatch { control, arms } => {
+                expect_result(node, ValueType::Unit)?;
+                let Some(first) = arms.first() else {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                };
+                if !matches!(controls.get(control), Some(ControlKind::Match(_))) {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
+                    });
+                }
+                let mut result_types = Vec::new();
+                for output in &first.region.outputs {
+                    result_types.push(input_type(graph, node, *output)?);
+                }
+                for arm in arms {
+                    if let Some(condition) = arm.condition {
+                        expect_input(graph, node, condition, ValueType::Bool)?;
+                    }
+                    if arm.region.outputs.len() != result_types.len() {
+                        return Err(IrVerifyError::InvalidControl {
+                            node: node.id,
+                            control: *control,
+                        });
+                    }
+                    for (output, expected) in arm.region.outputs.iter().zip(&result_types) {
+                        expect_input(graph, node, *output, *expected)?;
+                    }
+                    for root in &arm.region.roots {
+                        input_type(graph, node, *root)?;
+                    }
+                }
+            }
+            NodeOp::MatchResult { control, leaf } => {
+                if !matches!(
+                    node.result_type,
+                    ValueType::Sig | ValueType::Sig64 | ValueType::U64 | ValueType::Bool
+                ) || !matches!(controls.get(control), Some(ControlKind::Match(count)) if leaf < count)
+                {
+                    return Err(IrVerifyError::InvalidControl {
+                        node: node.id,
+                        control: *control,
                     });
                 }
             }
@@ -813,32 +1488,49 @@ pub fn verify(graph: &Graph, sources: &SourceMap) -> Result<(), IrVerifyError> {
 }
 
 pub fn verify_delay_budget(graph: &Graph, limit: usize) -> Result<(), Diagnostic> {
-    let mut remaining = limit;
+    fn visit(nodes: &[Node], remaining: &mut usize, limit: usize) -> Result<(), Diagnostic> {
+        for node in nodes {
+            if let NodeOp::Delay {
+                frames,
+                seconds_span,
+                ..
+            } = &node.op
+            {
+                let Some(bytes) = frames.checked_mul(size_of::<f32>()) else {
+                    let diagnostic = delay_buffer_overflow(*seconds_span);
+                    return Err(with_delay_origins(diagnostic, node));
+                };
 
-    for node in &graph.nodes {
-        let NodeOp::Delay {
-            frames,
-            seconds_span,
-            ..
-        } = &node.op
-        else {
-            continue;
-        };
+                if bytes > *remaining {
+                    let diagnostic = delay_budget_exceeded(*seconds_span, bytes, *remaining, limit);
+                    return Err(with_delay_origins(diagnostic, node));
+                }
 
-        let Some(bytes) = frames.checked_mul(size_of::<f32>()) else {
-            let diagnostic = delay_buffer_overflow(*seconds_span);
-            return Err(with_delay_origins(diagnostic, node));
-        };
-
-        if bytes > remaining {
-            let diagnostic = delay_budget_exceeded(*seconds_span, bytes, remaining, limit);
-            return Err(with_delay_origins(diagnostic, node));
+                *remaining -= bytes;
+            }
+            match &node.op {
+                NodeOp::LazySelect {
+                    when_true,
+                    when_false,
+                    ..
+                } => {
+                    visit(&when_true.nodes, remaining, limit)?;
+                    visit(&when_false.nodes, remaining, limit)?;
+                }
+                NodeOp::BoundedLoop { body, .. } => visit(&body.nodes, remaining, limit)?,
+                NodeOp::RuntimeMatch { arms, .. } => {
+                    for arm in arms {
+                        visit(&arm.region.nodes, remaining, limit)?;
+                    }
+                }
+                _ => {}
+            }
         }
-
-        remaining -= bytes;
+        Ok(())
     }
 
-    Ok(())
+    let mut remaining = limit;
+    visit(&graph.nodes, &mut remaining, limit)
 }
 
 fn delay_buffer_overflow(span: SourceSpan) -> Diagnostic {

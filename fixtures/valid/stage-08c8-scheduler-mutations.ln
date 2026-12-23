@@ -1,0 +1,37 @@
+use "stdlib/envelopes.ln" as envelopes;
+use "stdlib/oscillators.ln" as oscillators;
+
+let pending = scheduler<Sig, 16>();
+let clock = feedback(previous: U64, u64(0)) { previous + u64(1) } - u64(1);
+let first = schedule(pending, clock + u64(2), 1.0);
+let second = schedule(pending, clock + u64(2), 2.0);
+let third = schedule(pending, clock + u64(2), 3.0);
+let fourth = schedule(pending, clock + u64(2), 4.0);
+let first_payload: Sig = match find(pending, first.id) {
+  | None => 0.0,
+  | Some(occurrence) => occurrence.payload,
+};
+let second_payload: Sig = match find(pending, second.id) {
+  | None => 0.0,
+  | Some(occurrence) => occurrence.payload,
+};
+let third_payload: Sig = match find(pending, third.id) {
+  | None => 0.0,
+  | Some(occurrence) => occurrence.payload,
+};
+let fourth_payload: Sig = match find(pending, fourth.id) {
+  | None => 0.0,
+  | Some(occurrence) => occurrence.payload,
+};
+let first_moved = reschedule(pending, first.id, clock + u64(3));
+let second_moved = reschedule(pending, second.id, clock + u64(3));
+let third_cancelled = cancel(pending, third.id);
+let fourth_cancelled = cancel(pending, fourth.id);
+let removed = clear(pending);
+let event_sum = first_payload + second_payload + third_payload + fourth_payload + narrow_u64(removed);
+let position = phase(5) * 9600;
+let frequency = select32(position < 2400.5, 174.61, select32(position < 4800.5, 220.0, select32(position < 7200.5, 261.63, 349.23)));
+let envelope = envelopes.adsr(position < 9000.5, 0.003, 0.01, 0.7, 0.015);
+let out = oscillators.sine(frequency) * envelope * (0.04 + event_sum * 0.002);
+
+render 200ms;

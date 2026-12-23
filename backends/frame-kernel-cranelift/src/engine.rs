@@ -3,6 +3,7 @@ use std::{error::Error, fmt, sync::Arc};
 use linen::{
     CompiledProgram, Engine, EngineConfig, EngineCreateError, EngineExecutor, ExecutableProgram,
     OwnedEngine,
+    event::{EventConfig, EventState, OfflineEventInput},
     kernel::{FrameKernelIr, KernelLowerError},
     vm::VmRuntimeError,
 };
@@ -77,17 +78,37 @@ impl EngineExecutor for CompiledKernel {
             Err(error) => Err(self.map_runtime_error(error)),
         }
     }
+
+    fn event_state(&self) -> Option<&EventState> {
+        Some(CompiledKernel::event_state(self))
+    }
+
+    fn event_state_mut(&mut self) -> Option<&mut EventState> {
+        Some(CompiledKernel::event_state_mut(self))
+    }
+
+    fn render_with_events_into(
+        &mut self,
+        input: &mut OfflineEventInput,
+        output: &mut [f32],
+    ) -> Result<(), VmRuntimeError> {
+        match CompiledKernel::render_with_events_into(self, input, output) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.map_runtime_error(error)),
+        }
+    }
 }
 
 fn compile_executor(
     program: &CompiledProgram,
     config: EngineConfig,
+    event_config: &EventConfig,
 ) -> Result<Box<dyn EngineExecutor>, CreateError> {
     if !cfg!(all(target_arch = "x86_64", target_os = "linux")) {
         return Err(CompiledError::UnsupportedTarget.into());
     }
     let ir = FrameKernelIr::lower(&program.bytecode)?;
-    let kernel = CompiledKernel::new(&ir, config.into())?;
+    let kernel = CompiledKernel::new_with_event_config(&ir, config.into(), event_config)?;
     Ok(Box::new(kernel))
 }
 
@@ -118,20 +139,57 @@ pub fn create_engine_with_backend(
     config: EngineConfig,
     backend: ExecutionBackend,
 ) -> Result<Engine<'_>, CreateError> {
+    create_engine_with_backend_and_event_config(program, config, backend, &EventConfig::default())
+}
+
+pub fn create_engine_with_event_config<'program>(
+    program: &'program ExecutableProgram,
+    config: EngineConfig,
+    event_config: &EventConfig,
+) -> Result<Engine<'program>, CreateError> {
+    create_engine_with_backend_and_event_config(
+        program,
+        config,
+        ExecutionBackend::default(),
+        event_config,
+    )
+}
+
+pub fn create_engine_with_backend_and_event_config<'program>(
+    program: &'program ExecutableProgram,
+    config: EngineConfig,
+    backend: ExecutionBackend,
+    event_config: &EventConfig,
+) -> Result<Engine<'program>, CreateError> {
     if !compiled_by_default(backend) {
-        return Ok(program.create_engine(config)?);
+        return Ok(program.create_engine_with_event_config(config, event_config)?);
     }
-    let executor = compile_executor(program.as_compiled(), config)?;
-    Ok(program.create_engine_with_executor(config, executor)?)
+    let executor = compile_executor(program.as_compiled(), config, event_config)?;
+    Ok(program.create_engine_with_executor_and_event_config(config, executor, event_config)?)
 }
 
 pub fn create_cranelift_engine_from_compiled(
     program: &CompiledProgram,
     config: EngineConfig,
 ) -> Result<Engine<'_>, CreateError> {
-    let executor = compile_executor(program, config)?;
-    Ok(Engine::from_compiled_with_executor(
-        program, config, executor,
+    create_cranelift_engine_from_compiled_with_event_config(
+        program,
+        config,
+        &EventConfig::default(),
+    )
+}
+
+pub fn create_cranelift_engine_from_compiled_with_event_config<'program>(
+    program: &'program CompiledProgram,
+    config: EngineConfig,
+    event_config: &EventConfig,
+) -> Result<Engine<'program>, CreateError> {
+    let executor = compile_executor(program, config, event_config)?;
+    Ok(Engine::from_compiled_with_executor_and_event_config(
+        program,
+        config,
+        executor,
+        event_config,
     )?)
 }
 
@@ -147,11 +205,42 @@ pub fn create_owned_engine_with_backend(
     config: EngineConfig,
     backend: ExecutionBackend,
 ) -> Result<OwnedEngine, CreateError> {
+    create_owned_engine_with_backend_and_event_config(
+        program,
+        config,
+        backend,
+        &EventConfig::default(),
+    )
+}
+
+pub fn create_owned_engine_with_event_config(
+    program: &Arc<ExecutableProgram>,
+    config: EngineConfig,
+    event_config: &EventConfig,
+) -> Result<OwnedEngine, CreateError> {
+    create_owned_engine_with_backend_and_event_config(
+        program,
+        config,
+        ExecutionBackend::default(),
+        event_config,
+    )
+}
+
+pub fn create_owned_engine_with_backend_and_event_config(
+    program: &Arc<ExecutableProgram>,
+    config: EngineConfig,
+    backend: ExecutionBackend,
+    event_config: &EventConfig,
+) -> Result<OwnedEngine, CreateError> {
     if !compiled_by_default(backend) {
-        return Ok(program.create_owned_engine(config)?);
+        return Ok(program.create_owned_engine_with_event_config(config, event_config)?);
     }
-    let executor = compile_executor(program.as_compiled(), config)?;
-    Ok(program.create_owned_engine_with_executor(config, executor)?)
+    let executor = compile_executor(program.as_compiled(), config, event_config)?;
+    Ok(program.create_owned_engine_with_executor_and_event_config(
+        config,
+        executor,
+        event_config,
+    )?)
 }
 
 pub const fn target() -> &'static str {

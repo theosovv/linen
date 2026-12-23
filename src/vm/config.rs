@@ -6,6 +6,7 @@ pub struct VmConfig {
     pub block_size: usize,
     pub max_delay_buffer_bytes: usize,
     pub max_vm_memory_bytes: usize,
+    pub max_event_memory_bytes: usize,
 }
 
 impl VmConfig {
@@ -27,6 +28,7 @@ impl Default for VmConfig {
             block_size: 128,
             max_delay_buffer_bytes: 64 * 1024 * 1024,
             max_vm_memory_bytes: 64 * 1024 * 1024,
+            max_event_memory_bytes: 64 * 1024 * 1024,
         }
     }
 }

@@ -1,14 +1,19 @@
-use crate::{Diagnostic, DiagnosticLabel, ErrorCode};
+use crate::{
+    Diagnostic, DiagnosticLabel, ErrorCode,
+    syntax::{Identifier, TypeAnnotation, TypeName},
+};
 
 use super::{
-    PatternLimits, SymbolStorage, Type, TypeId, TypedFieldDecl, TypedMatchArm, TypedPattern,
-    TypedPatternKind, VariantId,
+    FieldId, OptionTypeId, PatternLimits, SymbolStorage, Type, TypeId, TypedFieldDecl,
+    TypedMatchArm, TypedPattern, TypedPatternKind, VariantId,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Constructor {
     Record(TypeId),
     Variant(VariantId),
+    OptionNone,
+    OptionSome(OptionTypeId),
 }
 
 struct ConstructorInfo {
@@ -209,6 +214,18 @@ impl Analyzer<'_> {
                 }
                 self.order_patterns(fields, &info.fields)
             }
+            TypedPatternKind::OptionNone => {
+                if constructor != Constructor::OptionNone {
+                    return None;
+                }
+                Vec::new()
+            }
+            TypedPatternKind::OptionSome(pattern) => {
+                if !matches!(constructor, Constructor::OptionSome(_)) {
+                    return None;
+                }
+                vec![(**pattern).clone()]
+            }
         };
         result.extend_from_slice(&row[1..]);
         Some(result)
@@ -242,13 +259,15 @@ impl Analyzer<'_> {
 
     fn combine(
         &self,
-        _constructor: Constructor,
+        constructor: Constructor,
         info: &ConstructorInfo,
         witness: Vec<String>,
     ) -> Vec<String> {
         let payload = witness[..info.fields.len()].to_vec();
         let mut result = Vec::with_capacity(witness.len() + 1);
-        if info.fields.is_empty() {
+        if matches!(constructor, Constructor::OptionSome(_)) {
+            result.push(format!("Some({})", payload[0]));
+        } else if info.fields.is_empty() {
             result.push(info.name.clone());
         } else {
             let fields = info
@@ -270,9 +289,6 @@ impl Analyzer<'_> {
 
     fn default_pattern(&self, ty: Type) -> String {
         match ty {
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
-                "_".to_string()
-            }
             Type::Record(record) => {
                 let info = self.constructor_info(Constructor::Record(record));
                 let fields = vec!["_".to_string(); info.fields.len()];
@@ -293,6 +309,14 @@ impl Analyzer<'_> {
                 let fields = vec!["_".to_string(); info.fields.len()];
                 self.combine(constructor, &info, fields).join(" | ")
             }
+            Type::Option(_) => self
+                .combine(
+                    Constructor::OptionNone,
+                    &self.constructor_info(Constructor::OptionNone),
+                    Vec::new(),
+                )
+                .join(" | "),
+            _ => "_".to_string(),
         }
     }
 
@@ -309,7 +333,8 @@ impl Analyzer<'_> {
                 };
                 variants.len()
             }
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => 0,
+            Type::Option(_) => 2,
+            _ => 0,
         }
     }
 
@@ -329,9 +354,9 @@ impl Analyzer<'_> {
                 };
                 Constructor::Variant(variants[index].id)
             }
-            Type::Float | Type::Sig | Type::Sig64 | Type::U64 | Type::Bool | Type::Stereo => {
-                panic!("primitive types have no pattern constructors")
-            }
+            Type::Option(_) if index == 0 => Constructor::OptionNone,
+            Type::Option(id) if index == 1 => Constructor::OptionSome(id),
+            _ => panic!("primitive types have no pattern constructors"),
         }
     }
 
@@ -354,6 +379,8 @@ impl Analyzer<'_> {
                     .expect("a variant constructor must have a stored declaration");
                 declaration.fields.as_ref().map_or(0, Vec::len)
             }
+            Constructor::OptionNone => 0,
+            Constructor::OptionSome(_) => 1,
         }
     }
 
@@ -380,6 +407,26 @@ impl Analyzer<'_> {
                 ConstructorInfo {
                     name: declaration.name.name.clone(),
                     fields: declaration.fields.clone().unwrap_or_default(),
+                }
+            }
+            Constructor::OptionNone => ConstructorInfo {
+                name: "None".to_string(),
+                fields: Vec::new(),
+            },
+            Constructor::OptionSome(id) => {
+                let payload = self.symbols.option(id).expect("interned Option").payload;
+                ConstructorInfo {
+                    name: "Some".to_string(),
+                    fields: vec![TypedFieldDecl {
+                        id: FieldId::new(usize::MAX),
+                        name: Identifier::new("payload", self.match_span),
+                        annotation: TypeAnnotation {
+                            kind: TypeName::Bool,
+                            span: self.match_span,
+                        },
+                        ty: payload,
+                        span: self.match_span,
+                    }],
                 }
             }
         }
@@ -410,6 +457,8 @@ fn pattern_matches_constructor(pattern: &TypedPattern, constructor: Constructor)
         TypedPatternKind::Wildcard | TypedPatternKind::Binding { .. } => true,
         TypedPatternKind::Record { record, .. } => Constructor::Record(*record) == constructor,
         TypedPatternKind::Variant { variant, .. } => Constructor::Variant(*variant) == constructor,
+        TypedPatternKind::OptionNone => constructor == Constructor::OptionNone,
+        TypedPatternKind::OptionSome(_) => matches!(constructor, Constructor::OptionSome(_)),
     }
 }
 
@@ -417,6 +466,11 @@ fn constructor_of(pattern: &TypedPattern) -> Option<Constructor> {
     match &pattern.kind {
         TypedPatternKind::Record { record, .. } => Some(Constructor::Record(*record)),
         TypedPatternKind::Variant { variant, .. } => Some(Constructor::Variant(*variant)),
+        TypedPatternKind::OptionNone => Some(Constructor::OptionNone),
+        TypedPatternKind::OptionSome(_) => match pattern.ty {
+            Type::Option(id) => Some(Constructor::OptionSome(id)),
+            _ => None,
+        },
         TypedPatternKind::Wildcard | TypedPatternKind::Binding { .. } => None,
     }
 }

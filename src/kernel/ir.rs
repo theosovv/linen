@@ -1,5 +1,6 @@
 use crate::{
-    bytecode::{BinaryOp, MinMaxOp, StateId, UnaryMathOp},
+    bytecode::{BinaryOp, BytecodeSequence, BytecodeStore, MinMaxOp, StateId, UnaryMathOp},
+    event::{EventLoopDescriptor, EventScalarType, EventStreamDescriptor},
     ir::{CompareOp, NodeOrigin, StateGroupId, WordOp},
 };
 
@@ -133,6 +134,7 @@ pub enum ConversionOp {
     Copy,
     F64ToF32,
     F32ToF64,
+    U64ToF64,
     F64ToU64,
     U64ToF32,
 }
@@ -163,6 +165,13 @@ impl KernelOutput {
 pub struct KernelGroupField {
     pub state: StateId,
     pub value: ValueId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KernelMatchArm {
+    pub condition: Option<ValueId>,
+    pub body: BlockId,
+    pub outputs: Vec<ValueId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +242,12 @@ pub enum KernelOp {
         frequency: ValueId,
         state: StateId,
     },
+    PhaseWithReset {
+        dst: ValueId,
+        reset: ValueId,
+        frequency: ValueId,
+        state: StateId,
+    },
     PhaseStep {
         dst: ValueId,
         frequency: ValueId,
@@ -268,6 +283,101 @@ pub enum KernelOp {
         group: StateGroupId,
         fields: Vec<KernelGroupField>,
         outputs: Vec<ValueId>,
+    },
+    BoundsCheck {
+        dst: ValueId,
+        index: ValueId,
+        store: Option<usize>,
+        capacity: u64,
+    },
+    StoreGet {
+        dst: ValueId,
+        store: usize,
+        index: ValueId,
+        leaf: usize,
+    },
+    StoreSet {
+        store: usize,
+        index: ValueId,
+        values: Vec<ValueId>,
+    },
+    SeqWrite {
+        sequence: usize,
+        element: u64,
+        values: Vec<ValueId>,
+    },
+    SeqGet {
+        dst: ValueId,
+        sequence: usize,
+        index: ValueId,
+        leaf: usize,
+    },
+    BoundedLoop {
+        control: usize,
+        length: ValueId,
+        index: ValueId,
+        initial: Vec<ValueId>,
+        accumulators: Vec<ValueId>,
+        next: Vec<ValueId>,
+        body: BlockId,
+        body_outputs: Vec<ValueId>,
+        read_only: bool,
+        event: Option<usize>,
+    },
+    EventLength {
+        dst: ValueId,
+        stream: usize,
+    },
+    EventRead {
+        dst: ValueId,
+        index: ValueId,
+        control: usize,
+        leaf: usize,
+    },
+    Emit {
+        call: usize,
+        stream: usize,
+        values: Vec<ValueId>,
+    },
+    EmitResult {
+        dst: ValueId,
+        call: usize,
+        leaf: usize,
+    },
+    Schedule {
+        call: usize,
+        scheduler: usize,
+        at: ValueId,
+        values: Vec<ValueId>,
+    },
+    Cancel {
+        dst: ValueId,
+        scheduler: usize,
+        id: ValueId,
+    },
+    Reschedule {
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+        new_at: ValueId,
+    },
+    Find {
+        call: usize,
+        scheduler: usize,
+        id: ValueId,
+    },
+    Clear {
+        dst: ValueId,
+        scheduler: usize,
+    },
+    EventResultPayload {
+        dst: ValueId,
+        call: usize,
+        leaf: usize,
+    },
+    RuntimeMatch {
+        arms: Vec<KernelMatchArm>,
+        results: Vec<ValueId>,
     },
     SetOutput {
         src: ValueId,
@@ -315,14 +425,32 @@ impl KernelOp {
             | Self::Select { dst, .. }
             | Self::LazySelect { dst, .. }
             | Self::Phase { dst, .. }
+            | Self::PhaseWithReset { dst, .. }
             | Self::PhaseStep { dst, .. }
             | Self::Delay { dst, .. }
             | Self::FeedbackRead { dst, .. }
             | Self::FeedbackWrite { dst, .. }
             | Self::FeedbackGroupRead { dst, .. }
             | Self::Ensure { dst, .. }
+            | Self::BoundsCheck { dst, .. }
+            | Self::StoreGet { dst, .. }
+            | Self::SeqGet { dst, .. }
+            | Self::EventLength { dst, .. }
+            | Self::EventRead { dst, .. }
+            | Self::EmitResult { dst, .. }
+            | Self::Cancel { dst, .. }
+            | Self::Clear { dst, .. }
+            | Self::EventResultPayload { dst, .. }
             | Self::FeedbackGroupWrite { dst, .. } => Some(dst),
             Self::FeedbackGroupCommit { .. }
+            | Self::StoreSet { .. }
+            | Self::SeqWrite { .. }
+            | Self::Emit { .. }
+            | Self::Schedule { .. }
+            | Self::Reschedule { .. }
+            | Self::Find { .. }
+            | Self::BoundedLoop { .. }
+            | Self::RuntimeMatch { .. }
             | Self::SetOutput { .. }
             | Self::SetStereoOutput { .. } => None,
         }
@@ -347,6 +475,12 @@ pub struct FrameKernelIr {
     pub entry: BlockId,
     pub blocks: Vec<KernelBlock>,
     pub states: Vec<StateDescriptor>,
+    pub stores: Vec<BytecodeStore>,
+    pub sequences: Vec<BytecodeSequence>,
+    pub events: Vec<EventStreamDescriptor>,
+    pub event_loops: Vec<EventLoopDescriptor>,
+    pub emit_payloads: Vec<Vec<EventScalarType>>,
+    pub event_memory_bytes: usize,
     pub output: KernelOutput,
     pub source_instruction_count: usize,
     pub source_instructions: Vec<usize>,

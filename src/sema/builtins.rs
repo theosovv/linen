@@ -44,6 +44,7 @@ pub struct ResourceModel {
 pub struct BuiltinDescriptor {
     pub id: BuiltinId,
     pub name: &'static str,
+    pub generic: bool,
     pub signature: BuiltinSignature,
     pub purity: Purity,
     pub determinism: Determinism,
@@ -106,6 +107,24 @@ const PREDICATE_RESOURCE: ResourceModel = ResourceModel {
     ..NO_RESOURCES
 };
 
+const fn bounded_builtin(id: BuiltinId, name: &'static str) -> BuiltinDescriptor {
+    BuiltinDescriptor {
+        id,
+        name,
+        generic: true,
+        signature: BuiltinSignature {
+            parameters: &[],
+            result: Type::Bool,
+        },
+        purity: Purity::NoSideEffects,
+        determinism: Determinism::Deterministic,
+        statefulness: Statefulness::Stateless,
+        capability: RuntimeCapability::CoreAudio,
+        resources: NO_RESOURCES,
+        documentation_name: name,
+    }
+}
+
 const fn stage7g_builtin(
     id: BuiltinId,
     name: &'static str,
@@ -117,6 +136,7 @@ const fn stage7g_builtin(
     BuiltinDescriptor {
         id,
         name,
+        generic: false,
         signature: BuiltinSignature { parameters, result },
         purity: Purity::NoSideEffects,
         determinism: Determinism::Deterministic,
@@ -127,10 +147,11 @@ const fn stage7g_builtin(
     }
 }
 
-pub static BUILTINS: [BuiltinDescriptor; 28] = [
+pub static BUILTINS: [BuiltinDescriptor; 48] = [
     BuiltinDescriptor {
         id: BuiltinId::STEREO,
         name: "stereo",
+        generic: false,
         signature: BuiltinSignature {
             parameters: &[Type::Sig, Type::Sig],
             result: Type::Stereo,
@@ -145,6 +166,7 @@ pub static BUILTINS: [BuiltinDescriptor; 28] = [
     BuiltinDescriptor {
         id: BuiltinId::DELAY,
         name: "delay",
+        generic: false,
         signature: BuiltinSignature {
             parameters: &[Type::Sig, Type::Float],
             result: Type::Sig,
@@ -364,6 +386,40 @@ pub static BUILTINS: [BuiltinDescriptor; 28] = [
         Statefulness::Stateless,
         PREDICATE_RESOURCE,
     ),
+    bounded_builtin(BuiltinId::SEQ_GET, "seq_get"),
+    bounded_builtin(BuiltinId::STORE_FROM_SEQ, "store_from_seq"),
+    bounded_builtin(BuiltinId::STORE_GET, "store_get"),
+    bounded_builtin(BuiltinId::STORE_SET, "store_set"),
+    bounded_builtin(BuiltinId::AT, "at"),
+    bounded_builtin(BuiltinId::FOLD_SEQ, "fold_seq"),
+    bounded_builtin(BuiltinId::FOLD_EVENTS, "fold_events"),
+    bounded_builtin(BuiltinId::EACH_SEQ, "each_seq"),
+    bounded_builtin(BuiltinId::EACH_EVENTS, "each_events"),
+    bounded_builtin(BuiltinId::EMIT, "emit"),
+    bounded_builtin(BuiltinId::SCHEDULER, "scheduler"),
+    bounded_builtin(BuiltinId::SCHEDULE, "schedule"),
+    bounded_builtin(BuiltinId::CANCEL, "cancel"),
+    bounded_builtin(BuiltinId::RESCHEDULE, "reschedule"),
+    bounded_builtin(BuiltinId::FIND, "find"),
+    bounded_builtin(BuiltinId::CLEAR, "clear"),
+    bounded_builtin(BuiltinId::EVENTS, "events"),
+    stage7g_builtin(
+        BuiltinId::WIDE_U64,
+        "wide_u64",
+        &[Type::U64],
+        Type::Sig64,
+        Statefulness::Stateless,
+        WIDE_RESOURCE,
+    ),
+    stage7g_builtin(
+        BuiltinId::PHASE_WITH_RESET,
+        "phase_with_reset",
+        &[Type::Bool, Type::Sig],
+        Type::Sig64,
+        Statefulness::Stateful,
+        PHASE_STATE_RESOURCE,
+    ),
+    bounded_builtin(BuiltinId::SELECT_VALUE, "select_value"),
 ];
 
 pub fn builtin_descriptor(id: BuiltinId) -> Option<&'static BuiltinDescriptor> {
